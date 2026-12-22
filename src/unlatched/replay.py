@@ -1,0 +1,349 @@
+"""Send recorded requests again: with a login, without one, and with an old one.
+
+Only GET, and only to the sandbox of this run.
+"""
+
+import re
+import secrets
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from urllib.parse import unquote, urlsplit
+
+import httpx
+
+from unlatched.addon import REPLAY_HEADER
+from unlatched.classify import (
+    Answer,
+    Result,
+    Verdict,
+    classify,
+    contains,
+    is_listing,
+)
+from unlatched.record import BEFORE_LOGIN, Exchange, Phase
+
+HARMLESS_HEADERS = {
+    "accept",
+    "accept-language",
+    "host",
+    "sec-fetch-dest",
+    "sec-fetch-mode",
+    "sec-fetch-site",
+    "user-agent",
+    "x-requested-with",
+}
+NEVER_WITHOUT_LOGIN = {"cookie", "authorization", "proxy-authorization", "referer"}
+# These belong to one connection, or ask the app for less than the whole page.
+NOT_REPEATED = {
+    "accept-encoding",
+    "connection",
+    "content-length",
+    "if-match",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "if-unmodified-since",
+    "keep-alive",
+    "range",
+    "te",
+    "transfer-encoding",
+    "upgrade",
+}
+CREDENTIAL_PARAMETERS = re.compile(
+    r"(access|auth|refresh|id|session|api|x)?[_-]?(token|api[_-]?key|apikey|jwt|sig|signature)"
+    r"|auth|session|session[_-]?id|sid|password|secret",
+    re.IGNORECASE,
+)
+LOGOUT = re.compile(r"(?<![a-z])(log|sign)[-_]?(out|off)(?![a-z])", re.IGNORECASE)
+
+Recorded = dict[Phase, list[Exchange]]
+
+
+class Replayer:
+    """Sends one GET request at a time to the sandbox."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        timeout: float = 10,
+        max_size: int = 5 * 1024 * 1024,
+        pause: float = 5,
+    ):
+        # Hard rule 1: only test what we started. The sandbox always listens on this address.
+        if urlsplit(url).hostname != "127.0.0.1":
+            raise ValueError(f"not a sandbox address: {url}")
+        self.url = httpx.URL(url)
+        self.timeout = timeout
+        self.max_size = max_size
+        self.pause = pause
+        self.client = httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False)
+
+    def get(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
+        """Return the answer, or None if there was none."""
+        answer = self._get_once(path, headers)
+        if answer and answer.status == 429:
+            wait = answer.header("Retry-After")
+            time.sleep(min(int(wait), 30) if wait.isdigit() else self.pause)
+            answer = self._get_once(path, headers)
+        return answer
+
+    def _get_once(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
+        if not path.startswith("/"):
+            raise ValueError(f"not a path: {path!r}")
+        # httpx tidies up addresses, such as `/a/../b`. This sends it exactly as the browser did.
+        exact = {"target": path.encode()}
+        body = b""
+        deadline = time.monotonic() + self.timeout
+        response = None
+        try:
+            with self.client.stream(
+                "GET", self.url, headers=[*headers, (REPLAY_HEADER, "1")], extensions=exact
+            ) as response:
+                # A page can be endless, such as live updates. The start is enough.
+                for chunk in response.iter_bytes():
+                    body += chunk
+                    if len(body) > self.max_size or time.monotonic() > deadline:
+                        break
+        except (httpx.TransportError, httpx.DecodingError):
+            if response is None:
+                return None
+        finally:
+            # httpx remembers cookies, which would turn the next request into a logged-in one.
+            self.client.cookies.clear()
+        return Answer(path, response.status_code, response.headers.multi_items(), body)
+
+
+# --- Which requests, and with what ------------------------------------------
+
+
+def is_logout(path: str) -> bool:
+    return bool(LOGOUT.search(unquote(path)))
+
+
+def without_credentials(path: str, *, secrets: set[str]) -> str:
+    """Remove the parameters that log someone in, by name or because the value is a known secret."""
+    base, question, query = path.partition("?")
+    kept = []
+    for parameter in query.split("&"):
+        name, _, value = parameter.partition("=")
+        if not CREDENTIAL_PARAMETERS.fullmatch(unquote(name)) and unquote(value) not in secrets:
+            kept.append(parameter)
+    return base + question + "&".join(kept) if any(kept) else base
+
+
+def without_login(exchange: Exchange, before: list[Exchange]) -> list[tuple[str, str]]:
+    """Keep only what can't log anyone in: known headers, and what was sent before login too."""
+    known = {(name.lower(), value) for e in before for name, value in e.request_headers}
+    return [
+        (name, value)
+        for name, value in exchange.request_headers
+        if name.lower() not in NEVER_WITHOUT_LOGIN | NOT_REPEATED
+        and (name.lower() in HARMLESS_HEADERS or (name.lower(), value) in known)
+    ]
+
+
+class Session:
+    """The newest cookies and token of one account. Many apps replace them all the time."""
+
+    def __init__(self, exchanges: list[Exchange]):
+        self.cookies: dict[str, str] = {}
+        self.authorization: str | None = None
+        for exchange in exchanges:
+            for name, value in exchange.request_headers:
+                if name.lower() == "cookie":
+                    self.cookies.update(_cookies(value))
+                elif name.lower() == "authorization":
+                    self.authorization = value
+            self.learn(exchange.response_headers)
+
+    def learn(self, response_headers: list[tuple[str, str]]) -> None:
+        for header, value in response_headers:
+            if header.lower() == "set-cookie":
+                name, _, content = value.partition(";")[0].partition("=")
+                if content.strip('" '):
+                    self.cookies[name.strip()] = content.strip()
+
+    def headers(self, exchange: Exchange) -> list[tuple[str, str]]:
+        """Return the headers of this request with the newest credentials filled in."""
+        headers = []
+        for name, value in exchange.request_headers:
+            if name.lower() in NOT_REPEATED:
+                continue
+            if name.lower() == "cookie":
+                newest = {n: self.cookies.get(n, v) for n, v in _cookies(value).items()}
+                value = "; ".join(f"{n}={v}" for n, v in newest.items())
+            elif name.lower() == "authorization" and self.authorization:
+                value = self.authorization
+            headers.append((name, value))
+        return headers
+
+    @property
+    def secrets(self) -> set[str]:
+        token = (self.authorization or "").rpartition(" ")[2]
+        # Short values, such as `theme=1`, are not secrets and could be in any address.
+        return {unquote(v) for v in [*self.cookies.values(), token] if len(v) > 7}
+
+
+def _cookies(header: str) -> dict[str, str]:
+    pairs = (part.strip().partition("=") for part in header.split(";"))
+    return {name: value for name, equals, value in pairs if equals}
+
+
+def with_login(exchange: Exchange, exchanges: list[Exchange]) -> list[tuple[str, str]]:
+    return Session(exchanges).headers(exchange)
+
+
+# --- Check 1: answers without a login ---------------------------------------
+
+
+@dataclass
+class LoggedOutCheck:
+    results: list[Result] = field(default_factory=list)
+    skipped: Counter = field(default_factory=Counter)
+    session_ended: bool = False
+
+
+def check_logged_out(
+    replayer: Replayer, recorded: Recorded, *, canary: str, started: float
+) -> LoggedOutCheck:
+    """Request every page that was opened while logged in once more, with and without a login."""
+    before = before_login(recorded)
+    public = {e.path for e in before if e.method == "GET" and (e.status or 500) < 300}
+    pages = _KnownPages(replayer, before)
+    report = LoggedOutCheck()
+
+    for phase, exchanges in recorded.items():
+        if phase.account is None:
+            continue
+        session = Session(exchanges)
+        still_works = None  # a page that proves the session is alive
+        for exchange in _unique_pages(exchanges, report.skipped):
+            control = replayer.get(exchange.path, session.headers(exchange))
+            if control:
+                session.learn(control.headers)
+            path = without_credentials(exchange.path, secrets=session.secrets)
+            headers = without_login(exchange, before)
+            anonymous = known = None
+            echoes = []
+            if control and control.status < 400:
+                anonymous = replayer.get(path, headers)
+                known = pages.like(path, headers)
+                if anonymous and contains(anonymous, canary) and canary in unquote(path):
+                    echoes = _echoes(replayer, path, headers, canary)
+            result = classify(
+                control,
+                anonymous,
+                canary=canary,
+                started=started,
+                public_before=exchange.path in public,
+                known_pages=known or [],
+                echoes=echoes,
+            )
+            report.results.append(Result(path, result.verdict, result.reason, phase.account))
+            if result.verdict == Verdict.PROTECTED and control.ok and not still_works:
+                still_works = (exchange, control.status)
+        if still_works:
+            exchange, status = still_works
+            again = replayer.get(exchange.path, session.headers(exchange))
+            report.session_ended |= again is None or again.status != status
+    return report
+
+
+def before_login(recorded: Recorded) -> list[Exchange]:
+    return [e for phase, group in recorded.items() if phase.name == BEFORE_LOGIN for e in group]
+
+
+def _unique_pages(exchanges: list[Exchange], skipped: Counter) -> list[Exchange]:
+    """Return the newest request for each page, and count the ones we never send again."""
+    pages = {}
+    for exchange in exchanges:
+        if exchange.why_skipped:
+            skipped[exchange.why_skipped] += 1
+        elif exchange.method != "GET":
+            skipped["asked for headers only (HEAD)"] += 1
+        elif is_logout(exchange.path):
+            skipped["would end your session"] += 1
+        else:
+            pages[exchange.path] = exchange
+    return list(pages.values())
+
+
+def _echoes(replayer: Replayer, path: str, headers: list, canary: str) -> list[Answer]:
+    """Request the same address with made-up names, to see if the app just repeats the name."""
+    answers = []
+    for _ in range(2):
+        made_up = f"unlatched-{secrets.token_hex(4)}"
+        answers.append(replayer.get(re.sub(re.escape(canary), made_up, path), headers))
+    return [] if None in answers else answers
+
+
+class _KnownPages:
+    """Samples of what the app shows to people without access. Each page is requested twice."""
+
+    def __init__(self, replayer: Replayer, before: list[Exchange]):
+        self.replayer = replayer
+        self.cache: dict[tuple[str, str], list[Answer]] = {}
+        self.login_pages = []
+        for path, exchange in {e.path: e for e in before}.items():
+            kind = dict((n.lower(), v) for n, v in exchange.response_headers).get(
+                "content-type", ""
+            )
+            is_page = exchange.method == "GET" and exchange.status == 200 and "html" in kind
+            if is_page and len(self.login_pages) < 5:
+                headers = without_login(exchange, [])
+                self._add(self.login_pages, [path, path], headers)
+
+    def like(self, path: str, headers: list) -> list[list[Answer]]:
+        """Return the login pages, and the page for a path that can't exist next to this one."""
+        folder, _, name = path.partition("?")[0].rpartition("/")
+        suffix = "." + name.rpartition(".")[2] if "." in name else ""
+        key = (folder, suffix)
+        if key not in self.cache:
+            self.cache[key] = []
+            made_up = [f"{folder}/{secrets.token_hex(8)}{suffix}" for _ in range(2)]
+            self._add(self.cache[key], made_up, headers)
+        return [*self.login_pages, *self.cache[key]]
+
+    def _add(self, pages: list, paths: list[str], headers: list) -> None:
+        answers = [self.replayer.get(path, headers) for path in paths]
+        if None not in answers:
+            pages.append(answers)
+
+
+# --- Check 2: open folder listings ------------------------------------------
+
+
+def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> list[Result]:
+    """Request the folders above every recorded file, without a login."""
+    before = before_login(recorded)
+    results = []
+    for phase, exchanges in recorded.items():
+        if phase.account is None:
+            continue
+        files = [
+            e
+            for e in exchanges
+            if e.method == "GET" and "." in e.path.partition("?")[0].rpartition("/")[2]
+        ]
+        # The app may have given our file another name. It is still ours if it has the canary.
+        names = [canary]
+        for file in files:
+            if file.canary_received:
+                names.append(unquote(file.path.partition("?")[0].rpartition("/")[2]))
+        folders = {folder: file for file in files for folder in _folders_above(file.path)}
+        for folder, file in sorted(folders.items(), key=lambda item: item[0]):
+            answer = replayer.get(folder, without_login(file, before))
+            if answer is None or not is_listing(answer):
+                continue
+            ours = next((name for name in names if contains(answer, name)), None)
+            verdict = Verdict.CONFIRMED if ours else Verdict.REVIEW
+            reason = f"the list of files contains {ours}" if ours else "shows a list of files"
+            results.append(Result(folder, verdict, reason, phase.account))
+    return results
+
+
+def _folders_above(path: str) -> list[str]:
+    parts = path.partition("?")[0].split("/")[1:-1]
+    return ["/" + "/".join(parts[: i + 1]) + "/" for i in range(len(parts)) if all(parts)]

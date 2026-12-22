@@ -161,3 +161,16 @@ def is_listing(answer: Answer) -> bool:
     title = r"<(title|h1)>\s*(index of|directory listing|listing directory|directory:)\s"
     parent = r"<a [^>]*href=\"?(\.\./?\"|[^>]*>\s*parent directory)"
     return answer.ok and any(re.search(p, text, re.IGNORECASE) for p in (title, parent))
+
+
+# --- Results ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Result:
+    """What we found out about one address. The address never contains credentials."""
+
+    path: str
+    verdict: Verdict
+    reason: str
+    account: str | None
