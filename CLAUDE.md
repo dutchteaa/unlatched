@@ -21,7 +21,7 @@ These protect the person running the tool. Don't work around them, even to make 
 
 1. Read the compose file, show what will be removed or changed, and ask to continue.
 2. Start the app and print the local address to open.
-3. **Before login:** the user opens the login page, then presses Enter. Anything loaded here is public by design.
+3. **Before login:** the user opens the login page in a private window, then presses Enter. Anything loaded here is public by design. The private window matters: browsers share cookies between all ports on `127.0.0.1`, so cookies from the user's other apps would reach the sandbox and be recorded. Warn if the first request already has cookies.
 4. **Logged in:** the user signs up or logs in, adds the canary (see Checks) and clicks around, then presses Enter.
 5. Run the logged-out check while the session is still valid.
 6. **After logout:** the user logs out in the browser, then presses Enter. Run the logout check.
@@ -109,7 +109,7 @@ Containers are not a perfect security boundary. The README must recommend runnin
 
 ## Checks
 
-**Canary.** Each run creates a random text such as `unlatched-3f9c1a7e`. Ask the user to use it as the name of something they create, and to upload a file containing it. The addon serves that file at `/__unlatched__/canary.txt` and `.png`, so it works when the browser is on another machine. A logged-out response containing the canary proves a leak.
+**Canary.** Each run creates a random text such as `unlatched-3f9c1a7e`. Ask the user to use it as the name of something they create, and to upload a file containing it. The addon serves that file at `/__unlatched__/canary.txt` and `.png`, so it works when the browser is on another machine. The download is named after the canary (`unlatched-3f9c1a7e.txt`), because check 2 looks for that name in folder listings and `canary.txt` could be anyone's file. A logged-out response containing the canary proves a leak.
 
 **Credentials.** For logged-out requests, remove all cookies, `Authorization`, common API key headers, and query parameters such as `token`, `api_key` and `access_token`. Learn others by comparing requests from before and after login.
 
