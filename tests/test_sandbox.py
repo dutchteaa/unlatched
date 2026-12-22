@@ -1,0 +1,93 @@
+"""The isolation check and cleanup."""
+
+import pytest
+from conftest import docker, docker_objects
+
+from unlatched import sandbox
+from unlatched.compose import LABEL
+from unlatched.sandbox import SandboxError
+
+IPV4 = {"family": "inet", "local": "172.18.0.1"}
+LINK_LOCAL = {"family": "inet6", "local": "fe80::1"}
+
+
+@pytest.mark.parametrize("addresses", [[], [LINK_LOCAL]])
+def test_a_bridge_without_a_usable_address_is_fine(addresses):
+    assert sandbox.reachable_addresses(addresses) == []
+
+
+@pytest.mark.parametrize(
+    "address", [IPV4, {"family": "inet6", "local": "fd00::1"}, {"family": "inet6", "local": "::1"}]
+)
+def test_any_other_address_on_the_bridge_is_a_problem(address):
+    assert sandbox.reachable_addresses([LINK_LOCAL, address]) == [address["local"]]
+
+
+@pytest.mark.parametrize("run_id", ["", "*", "../..", "0123456789ab\n", "ABCDEF012345"])
+def test_cleanup_refuses_anything_that_is_not_a_run_id(run_id):
+    with pytest.raises(ValueError):
+        sandbox.cleanup(run_id)
+
+
+def test_run_folders_are_private(state_dir):
+    folder = sandbox.create_run_dir(sandbox.new_run_id())
+    assert folder.is_relative_to(state_dir)
+    assert folder.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.docker
+def test_this_docker_isolates_the_sandbox_and_the_check_cleans_up(run_id):
+    sandbox.pull_images([sandbox.PROXY_IMAGE])
+    sandbox.check_isolation(run_id)
+    assert docker_objects(run_id) == []
+
+
+@pytest.mark.docker
+def test_the_check_fails_when_docker_ignores_the_isolated_option(run_id, monkeypatch):
+    # What Docker 26.1 does: the network is created, but the host still gets an address.
+    monkeypatch.setattr(sandbox, "ISOLATED_NETWORK", {"internal": True, "driver_opts": {}})
+    with pytest.raises(SandboxError, match="update Docker"):
+        sandbox.check_isolation(run_id)
+    assert docker_objects(run_id) == []
+
+
+@pytest.mark.docker
+def test_the_check_fails_when_the_bridge_is_not_on_this_machine(run_id, monkeypatch):
+    # For example when Docker runs in a VM or on another machine.
+    monkeypatch.setattr(sandbox, "bridge_name", lambda network_id: "br-doesnotexist")
+    with pytest.raises(SandboxError, match="on this machine"):
+        sandbox.check_isolation(run_id)
+    assert docker_objects(run_id) == []
+
+
+@pytest.mark.docker
+def test_cleanup_removes_only_this_run(run_id, state_dir):
+    other = sandbox.new_run_id()
+    try:
+        for owner in (run_id, other):
+            label = f"{LABEL}={owner}"
+            docker("network", "create", "--label", label, f"unlatched-{owner}")
+            docker("volume", "create", "--label", label, f"unlatched-{owner}")
+            # The image has a VOLUME line, which makes a volume without our label.
+            docker(
+                *("run", "-d", "--label", label, "--name", f"unlatched-{owner}"),
+                *("--network", f"unlatched-{owner}", "--entrypoint", "sleep"),
+                *("-v", f"unlatched-{owner}:/x", "-v", "/anonymous", sandbox.PROXY_IMAGE, "60"),
+            )
+            sandbox.create_run_dir(owner)
+        mounts = "{{range .Mounts}}{{.Name}} {{end}}"
+        volumes = docker("inspect", "-f", mounts, f"unlatched-{run_id}").split()
+        assert len(volumes) >= 2
+
+        assert {run_id, other} <= set(sandbox.leftover_runs())
+        sandbox.cleanup(run_id)
+
+        assert docker_objects(run_id) == []
+        assert not set(volumes) & set(docker("volume", "ls", "-q").split())
+        assert not (state_dir / run_id).exists()
+        assert len(docker_objects(other)) == 3
+        assert (state_dir / other).exists()
+        assert run_id not in sandbox.leftover_runs()
+        sandbox.cleanup(run_id)  # a second time is harmless
+    finally:
+        sandbox.cleanup(other)
