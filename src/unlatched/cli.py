@@ -1,6 +1,8 @@
 """Commands and prompts."""
 
 import contextlib
+import getpass
+import os
 import signal
 import traceback
 from pathlib import Path
@@ -87,7 +89,7 @@ def run_app(
         except SandboxError:
             _explain_failure(person, run_id, built)
             raise
-        person.show(f"\nThe app is ready. Open http://{public}")
+        _show_address(person, public)
         person.wait("Press Enter when you are done. ")
         finished = True
     finally:
@@ -143,12 +145,39 @@ def _ask_replacements(person: Prompts, project: dict, public: str) -> dict:
     if found:
         person.show("\nThese settings look like addresses of your real app or other servers. With")
         person.show("these values, the app could send your browser there. Press Enter to accept")
-        person.show("the suggestion.")
+        person.show("the suggestion. The new address does not work yet: the app starts after this.")
     replacements = {}
     for address in found:
         person.show(f"\n  {address.service}  {address.key} = {address.value}")
         replacements[address.service, address.key] = person.ask("  Use", address.suggestion)
     return replacements
+
+
+def _show_address(person: Prompts, public: str) -> None:
+    person.show(f"\nThe app is ready. Open http://{public}")
+    port = int(public.rpartition(":")[2])
+    command = tunnel_command(os.environ.get("SSH_CONNECTION", ""), getpass.getuser(), port)
+    if command:
+        person.show(
+            "\nYou are connected over SSH, so this address only works on the server. To open"
+        )
+        person.show(
+            "it on your own computer, run this there in a second terminal and leave it open:"
+        )
+        person.show(f"\n  {command}\n")
+
+
+def tunnel_command(ssh_connection: str, user: str, port: int) -> str | None:
+    """Build the command that makes the address work on the computer the user sits at.
+
+    We keep listening on 127.0.0.1, so the test app is never open to the whole network.
+    """
+    parts = ssh_connection.split()
+    if len(parts) != 4:
+        return None
+    _, _, server, ssh_port = parts
+    option = "" if ssh_port == "22" else f"-p {ssh_port} "
+    return f"ssh -N -L {port}:127.0.0.1:{port} {option}{user}@{server}"
 
 
 def _explain_failure(person: Prompts, run_id: str, built: Sandbox) -> None:

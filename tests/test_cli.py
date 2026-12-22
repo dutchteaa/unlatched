@@ -15,7 +15,7 @@ from test_start import TINY
 from typer.testing import CliRunner
 
 from unlatched import sandbox
-from unlatched.cli import Prompts, app, run_app
+from unlatched.cli import Prompts, app, run_app, tunnel_command
 from unlatched.compose import ComposeError
 
 UNLATCHED = [sys.executable, "-m", "unlatched.cli"]
@@ -87,11 +87,24 @@ def test_options_work_before_the_file_name():
     assert "gone.yml" in result.output
 
 
+@pytest.mark.parametrize(
+    ("connection", "command"),
+    [
+        ("", None),
+        ("10.0.0.2 50000 10.0.0.1 22", "ssh -N -L 4000:127.0.0.1:4000 me@10.0.0.1"),
+        ("10.0.0.2 50000 10.0.0.1 2222", "ssh -N -L 4000:127.0.0.1:4000 -p 2222 me@10.0.0.1"),
+    ],
+)
+def test_people_on_ssh_get_a_tunnel_command(connection, command):
+    assert tunnel_command(connection, "me", 4000) == command
+
+
 # --- The whole flow ---------------------------------------------------------
 
 
 @pytest.mark.docker
-def test_the_whole_flow(state_dir):
+def test_the_whole_flow(state_dir, monkeypatch):
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 50000 10.0.0.1 22")
     seen = {}
 
     def browse(url):
@@ -109,6 +122,10 @@ def test_the_whole_flow(state_dir):
     assert seen["redirect"] == seen["url"] + "/login"
     assert "https://tiny.example.com" in person.screen
     assert "server.py" in person.screen
+    # The address is on the screen before it works, and on SSH it is not the browser's machine.
+    before, ready = person.screen.split("The app is ready")
+    assert "does not work yet" in before
+    assert f"ssh -N -L {seen['url'].rpartition(':')[2]}:127.0.0.1" in ready
     assert seen["objects"]
     assert docker_objects(seen["run"]) == []
     assert list(state_dir.iterdir()) == []
