@@ -1,0 +1,249 @@
+"""The whole flow, with `httpx` in place of a person, and what happens when it is cut short."""
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+import httpx
+import pytest
+from conftest import docker_objects
+from test_start import TINY
+from typer.testing import CliRunner
+
+from unlatched import sandbox
+from unlatched.cli import Prompts, app, run_app
+from unlatched.compose import ComposeError
+
+UNLATCHED = [sys.executable, "-m", "unlatched.cli"]
+
+
+class FakePerson(Prompts):
+    """Accepts every suggestion and remembers what was on the screen."""
+
+    def __init__(self, agree=True, answers=(), on_wait=lambda url: None):
+        self.agree, self.answers, self.on_wait = agree, list(answers), on_wait
+        self.screen, self.questions = "", []
+
+    def show(self, text=""):
+        self.screen += text + "\n"
+
+    def confirm(self, question):
+        return self.agree
+
+    def ask(self, question, default=None):
+        self.questions.append((question, default))
+        return self.answers.pop(0) if self.answers else default
+
+    def wait(self, text):
+        self.on_wait(re.search(r"http://127\.0\.0\.1:\d+", self.screen)[0])
+
+
+@pytest.fixture
+def compose_file(tmp_path):
+    def _write(services):
+        path = tmp_path / "docker-compose.yml"
+        path.write_text(json.dumps({"services": services}))
+        return path
+
+    return _write
+
+
+# --- Before anything starts -------------------------------------------------
+
+
+@pytest.mark.docker
+def test_saying_no_starts_nothing(compose_file, state_dir):
+    person = FakePerson(agree=False)
+    path = compose_file({"web": {"image": "a", "privileged": True, "restart": "always"}})
+    with pytest.raises(KeyboardInterrupt):
+        run_app(path, person)
+    assert "privileged" in person.screen
+    assert "restart" in person.screen
+    assert not state_dir.exists() or not list(state_dir.iterdir())
+
+
+@pytest.mark.docker
+def test_errors_exit_with_2(compose_file):
+    # 1 means "found something", so a failure must never use it.
+    path = compose_file({"web": {"build": "."}})
+    for args in ([str(path)], ["gone.yml"], ["clean", "not-a-run"], ["--nope"]):
+        assert CliRunner().invoke(app, args).exit_code == 2, args
+
+
+@pytest.mark.docker
+def test_unexpected_errors_and_closed_input_exit_with_2(compose_file, monkeypatch):
+    path = compose_file({"web": {"image": "a"}})
+    assert CliRunner().invoke(app, [str(path)], input="").exit_code == 2
+    monkeypatch.setattr(sandbox, "parse_compose", lambda *a: 1 / 0)
+    assert CliRunner().invoke(app, [str(path)]).exit_code == 2
+
+
+def test_options_work_before_the_file_name():
+    result = CliRunner().invoke(app, ["--keep", "gone.yml"])
+    assert "gone.yml" in result.output
+
+
+# --- The whole flow ---------------------------------------------------------
+
+
+@pytest.mark.docker
+def test_the_whole_flow(state_dir):
+    seen = {}
+
+    def browse(url):
+        seen["page"] = httpx.get(url).text
+        # APP_URL was the live address. The replacement must point at the sandbox.
+        seen["redirect"] = httpx.get(f"{url}/away").headers.get("location")
+        seen["url"] = url
+        [seen["run"]] = [p.name for p in state_dir.iterdir()]
+        seen["objects"] = docker_objects(seen["run"])
+
+    person = FakePerson(on_wait=browse)
+    run_app(TINY, person)
+
+    assert seen["page"] == "hello from tiny"
+    assert seen["redirect"] == seen["url"] + "/login"
+    assert "https://tiny.example.com" in person.screen
+    assert "server.py" in person.screen
+    assert seen["objects"]
+    assert docker_objects(seen["run"]) == []
+    assert list(state_dir.iterdir()) == []
+
+
+@pytest.mark.docker
+def test_keep_leaves_the_app_running_until_clean(state_dir):
+    person = FakePerson()
+    run_app(TINY, person, keep=True)
+    [run] = [p.name for p in state_dir.iterdir()]
+    try:
+        url = re.search(r"http://127\.0\.0\.1:\d+", person.screen)[0]
+        assert httpx.get(url).text == "hello from tiny"
+        assert f"unlatched clean {run}" in person.screen
+        assert CliRunner().invoke(app, ["clean", run], input="n\n").exit_code == 0
+        assert docker_objects(run)
+        assert CliRunner().invoke(app, ["clean", run], input="y\n").exit_code == 0
+        assert docker_objects(run) == []
+    finally:
+        sandbox.cleanup(run)
+
+
+@pytest.mark.docker
+def test_a_failed_start_shows_logs_and_a_cause_and_cleans_up(compose_file, state_dir):
+    path = compose_file(
+        {
+            "web": {
+                "image": "python:3-alpine",
+                "command": ["sh", "-c", "echo mount: Operation not permitted; exit 1"],
+                "cap_add": ["SYS_ADMIN"],
+                "expose": ["80"],
+            }
+        }
+    )
+    person = FakePerson()
+    with pytest.raises(sandbox.SandboxError):
+        run_app(path, person, keep=True)
+    assert "mount: Operation not permitted" in person.screen
+    assert "cap_add" in person.screen.split("Likely cause")[1]
+    assert list(state_dir.iterdir()) == []
+
+
+@pytest.mark.docker
+def test_the_user_chooses_when_the_entry_is_unclear(compose_file):
+    path = compose_file({"a": {"image": "x", "ports": ["1:80", "2:81"]}, "b": {"image": "y"}})
+    person = FakePerson(answers=["nonsense", "9"])
+    with pytest.raises(ComposeError, match="--service and --port"):
+        run_app(path, person)
+    assert "a, port 80" in person.screen
+    assert "a, port 81" in person.screen
+
+
+# --- Cut short --------------------------------------------------------------
+
+
+def launch(state_dir):
+    """Start the real command, with answers for its questions, and wait for the run folder."""
+    process = subprocess.Popen(
+        [*UNLATCHED, str(TINY)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={**os.environ, "PYTHONUNBUFFERED": "1"},
+    )
+    process.stdin.write("y\n\n")  # continue, and accept the suggested address
+    process.stdin.flush()
+    return process, eventually(lambda: [p.name for p in state_dir.glob("*")])[0]
+
+
+def eventually(check, timeout=40):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if result := check():
+            return result
+        time.sleep(0.05)
+    raise AssertionError("this never happened")
+
+
+def read_until(process, text):
+    output = ""
+    while text not in output:
+        character = process.stdout.read(1)
+        assert character, f"ended early:\n{output}"
+        output += character
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("signal_number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_stopping_while_the_app_runs_cleans_up(state_dir, signal_number):
+    process, run = launch(state_dir)
+    try:
+        read_until(process, "Press Enter when you are done")
+        assert docker_objects(run)
+        process.send_signal(signal_number)
+        time.sleep(0.1)
+        process.send_signal(signal.SIGINT)  # impatient people press it twice
+        assert process.wait(30) == 2
+        assert docker_objects(run) == []
+        assert list(state_dir.iterdir()) == []
+    finally:
+        process.kill()
+        sandbox.cleanup(run)
+
+
+@pytest.mark.docker
+def test_ctrl_c_while_starting_cleans_up(state_dir):
+    process, run = launch(state_dir)
+    try:
+        # The compose file is written right before `docker compose up`.
+        eventually((state_dir / run / "compose.json").exists)
+        time.sleep(0.4)
+        process.send_signal(signal.SIGINT)
+        assert process.wait(30) == 2
+        time.sleep(1)  # Docker could still finish something in the background
+        assert docker_objects(run) == []
+        assert list(state_dir.iterdir()) == []
+    finally:
+        process.kill()
+        sandbox.cleanup(run)
+
+
+@pytest.mark.docker
+def test_clean_removes_what_a_crash_left_behind(state_dir):
+    process, run = launch(state_dir)
+    try:
+        read_until(process, "Press Enter when you are done")
+        process.kill()
+        process.wait(10)
+        assert docker_objects(run)
+        assert run in sandbox.leftover_runs()
+        result = CliRunner().invoke(app, ["clean", run], input="y\n")
+        assert result.exit_code == 0, result.output
+        assert docker_objects(run) == []
+        assert list(state_dir.iterdir()) == []
+    finally:
+        process.kill()
+        sandbox.cleanup(run)
