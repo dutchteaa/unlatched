@@ -16,12 +16,14 @@ from pathlib import Path
 
 import httpx
 
+from unlatched.addon import REPLAY_HEADER
 from unlatched.compose import (
     DROPPED_CAPABILITIES,
     ISOLATED_NETWORK,
     LABEL,
     PROXY_IMAGE,
     PROXY_SERVICE,
+    RECORDING_NAME,
     Change,
     ComposeError,
     FileCopy,
@@ -156,6 +158,10 @@ def new_run_id() -> str:
     return secrets.token_hex(6)
 
 
+def new_canary() -> str:
+    return f"unlatched-{secrets.token_hex(4)}"
+
+
 def _check_run_id(run_id: str) -> None:
     # Cleanup deletes whatever matches this, so never let an empty or odd value through.
     if not re.fullmatch(r"[0-9a-f]{12}", run_id):
@@ -176,7 +182,12 @@ def create_run_dir(run_id: str) -> Path:
     path = run_dir(run_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.mkdir(mode=0o700)
+    recording_file(run_id).parent.mkdir(mode=0o700)
     return path
+
+
+def recording_file(run_id: str) -> Path:
+    return run_dir(run_id) / "recordings" / RECORDING_NAME
 
 
 # --- Isolation check --------------------------------------------------------
@@ -278,10 +289,13 @@ def wait_until_ready(run_id: str, url: str, service: str, timeout: float = 120) 
     while time.monotonic() < deadline:
         with contextlib.suppress(httpx.TransportError):
             # trust_env=False: never send this through a proxy from the user's settings.
-            if httpx.get(url, timeout=5, trust_env=False).status_code not in (502, 503, 504):
+            # The header keeps our own requests out of the recording.
+            response = httpx.get(url, timeout=5, trust_env=False, headers={REPLAY_HEADER: "1"})
+            if response.status_code not in (502, 503, 504):
                 return
-        if any(state in ("exited", "dead") for state in _states(run_id, service)):
-            raise SandboxError(f"The app stopped: service `{service}` is no longer running.")
+        for name in (service, PROXY_SERVICE):
+            if any(state in ("exited", "dead") for state in _states(run_id, name)):
+                raise SandboxError(f"Service `{name}` stopped, so the app can't be used.")
         time.sleep(0.5)
     raise SandboxError(f"The app did not answer within {timeout:.0f} seconds.")
 

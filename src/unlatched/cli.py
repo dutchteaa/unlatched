@@ -72,6 +72,9 @@ def run_app(
         built.compose,
         run_id=run_id,
         addon=sandbox.ADDON,
+        recordings=sandbox.recording_file(run_id).parent,
+        user=f"{os.getuid()}:{os.getgid()}",
+        canary=sandbox.new_canary(),
         entry=entry,
         port=int(public.rpartition(":")[2]),
     )

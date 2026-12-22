@@ -1,11 +1,15 @@
 """mitmproxy addon. Runs inside the proxy container, so it can't import the rest of unlatched."""
 
 import html
+import json
 import os
 import re
+import struct
+import zlib
 from urllib.parse import urlsplit
 
 REPLAY_HEADER = "X-Unlatched-Replay"
+OUR_PATH = "/__unlatched__/"
 
 BLOCKED_PAGE = """<!doctype html>
 <title>Blocked by unlatched</title>
@@ -40,25 +44,123 @@ def leads_away(location: str, host: str) -> bool:
     return netloc.lower() != host.lower()
 
 
+class Scanner:
+    """Look for the canary in a response that comes in pieces, and count its size."""
+
+    def __init__(self, canary: str):
+        self.canary = canary.encode()
+        self.size = 0
+        self.found = False
+        self.tail = b""
+
+    def found_in(self, chunk: bytes) -> bool:
+        """Return True once: for the chunk that completes the canary."""
+        self.size += len(chunk)
+        if self.found:
+            return False
+        # The canary can be split over two chunks, so keep the end of the last one.
+        text = self.tail + chunk
+        self.found = self.canary in text
+        self.tail = text[-len(self.canary) + 1 :]
+        return self.found
+
+
+def canary_png(canary: str) -> bytes:
+    """Draw a small image with the canary as a text comment."""
+
+    def part(kind: bytes, body: bytes) -> bytes:
+        checksum = zlib.crc32(kind + body)
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", checksum)
+
+    side = 64
+    row = b"\0" + b"\x2f\x6f\xb0" * side  # no filter, then one blue pixel after another
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + part(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
+        + part(b"tEXt", b"Comment\0" + canary.encode())
+        + part(b"IDAT", zlib.compress(row * side))
+        + part(b"IEND", b"")
+    )
+
+
 class Unlatched:
     def __init__(self):
         name, _, port = os.environ["UNLATCHED_UPSTREAM"].rpartition(":")
         self.upstream = (name, int(port))
+        self.canary = os.environ["UNLATCHED_CANARY"]
+        self.files = {
+            "/__unlatched__/canary.txt": ("text/plain; charset=utf-8", self.canary.encode()),
+            "/__unlatched__/canary.png": ("image/png", canary_png(self.canary)),
+        }
+        # Open it now: if we can't record, the proxy must stop instead of losing requests.
+        self.recording = open(os.environ["UNLATCHED_RECORDING"], "a", buffering=1)  # noqa: SIM115
+
+    def record(self, flow, **values):
+        """Add what we just learned about a request. `record.py` joins the lines by id."""
+        if flow.metadata["record"]:
+            self.recording.write(json.dumps({"id": flow.id, **values}) + "\n")
 
     def requestheaders(self, flow):
         # Remember replays, but don't let the app see that this is one.
-        flow.metadata["replay"] = flow.request.headers.pop(REPLAY_HEADER, None) == "1"
+        replay = flow.request.headers.pop(REPLAY_HEADER, None) == "1"
+        ours = flow.request.path.startswith(OUR_PATH)
+        flow.metadata.update(replay=replay, ours=ours, record=not replay and not ours)
+        # Compressed responses would hide the canary from us.
+        flow.request.headers["Accept-Encoding"] = "identity"
+
+    def request(self, flow):
+        if flow.metadata["ours"]:
+            self.serve_our_file(flow)
+            return
+        body = flow.request.get_content(strict=False) or b""
+        self.record(
+            flow,
+            started=flow.request.timestamp_start,
+            method=flow.request.method,
+            path=flow.request.path,
+            request_headers=list(flow.request.headers.items(multi=True)),
+            canary_sent=self.canary in flow.request.path or self.canary.encode() in body,
+        )
+
+    def serve_our_file(self, flow):
+        from mitmproxy import http  # only exists inside the proxy container
+
+        path = flow.request.path.partition("?")[0]
+        if path not in self.files:
+            flow.response = http.Response.make(404, "unlatched has no such file")
+            return
+        kind, content = self.files[path]
+        name = self.canary + os.path.splitext(path)[1]
+        headers = {"Content-Type": kind, "Content-Disposition": f'attachment; filename="{name}"'}
+        flow.response = http.Response.make(200, content, headers)
 
     def server_connect(self, data):
         # The app can reach this proxy too. Never let it be a way to the internet.
         if data.server.address != self.upstream:
             data.server.error = "unlatched only connects to the app in the sandbox"
 
-    def response(self, flow):
-        location = flow.response.headers.get("Location")
-        if location is None or flow.metadata["replay"]:
+    def responseheaders(self, flow):
+        self.record(
+            flow,
+            status=flow.response.status_code,
+            response_headers=list(flow.response.headers.items(multi=True)),
+        )
+        if self.blocked_redirect(flow) or flow.response.status_code == 101:
             return
-        if leads_away(location, flow.request.headers.get("Host", "")):
+        # Without this, mitmproxy waits for the whole response and live updates never arrive.
+        scanner = flow.metadata["scanner"] = Scanner(self.canary)
+
+        def pass_on(chunk):
+            if scanner.found_in(chunk):
+                self.record(flow, canary_received=True)
+            return chunk
+
+        flow.response.stream = pass_on
+
+    def response(self, flow):
+        self.finish(flow)
+        location = self.blocked_redirect(flow)
+        if location is not None:
             print(f"blocked a redirect to {location}", flush=True)
             page = BLOCKED_PAGE.format(target=html.escape(location))
             flow.response.status_code = 403
@@ -66,6 +168,24 @@ class Unlatched:
             flow.response.headers["Content-Type"] = "text/html; charset=utf-8"
             flow.response.headers.pop("Content-Encoding", None)
             flow.response.text = page
+
+    def error(self, flow):
+        # For example when the browser closes a page that still gets live updates.
+        self.finish(flow)
+
+    def finish(self, flow):
+        scanner = flow.metadata.get("scanner")
+        if scanner:
+            self.record(flow, size=scanner.size)
+        elif flow.response:
+            self.record(flow, size=len(flow.response.raw_content or b""))
+
+    def blocked_redirect(self, flow):
+        """Return where this response leads, if that is outside the sandbox."""
+        location = flow.response.headers.get("Location")
+        if location is None or flow.metadata["replay"] or flow.metadata["ours"]:
+            return None
+        return location if leads_away(location, flow.request.headers.get("Host", "")) else None
 
 
 # mitmproxy looks for this name. The tests import this file without a proxy around it.

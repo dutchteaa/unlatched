@@ -535,21 +535,44 @@ def test_an_unknown_service_is_an_error():
 # --- Proxy ------------------------------------------------------------------
 
 
-def test_only_the_proxy_has_a_published_port(build, tmp_path):
-    compose = add_proxy(
-        build().compose, run_id=RUN, addon=tmp_path / "addon.py", entry=("web", 80), port=4000
+def with_proxy(sandbox, tmp_path):
+    return add_proxy(
+        sandbox.compose,
+        run_id=RUN,
+        addon=tmp_path / "addon.py",
+        recordings=tmp_path / "recordings",
+        user="1234:1234",
+        canary="unlatched-0a1b2c3d",
+        entry=("web", 80),
+        port=4000,
     )
+
+
+def test_only_the_proxy_has_a_published_port(build, tmp_path):
+    compose = with_proxy(build(), tmp_path)
     published = {n: s["ports"] for n, s in compose["services"].items() if "ports" in s}
     assert published == {"unlatched-proxy": ["127.0.0.1:4000:8080"]}
-    proxy = compose["services"]["unlatched-proxy"]
-    assert set(proxy["networks"]) == {"app", "outside"}
-    assert "@sha256:" in proxy["image"]
-    assert proxy["volumes"][0]["read_only"] is True
-    assert set(web_networks := compose["services"]["web"]["networks"]) == {"app"}, web_networks
+    assert set(compose["services"]["web"]["networks"]) == {"app"}
     assert compose["networks"]["outside"]["labels"] == {LABEL: RUN}
 
 
+def test_the_proxy_service(build, tmp_path):
+    proxy = with_proxy(build(), tmp_path)["services"]["unlatched-proxy"]
+    assert set(proxy["networks"]) == {"app", "outside"}
+    assert "@sha256:" in proxy["image"]
+    # It writes the recordings as the person who runs unlatched, into a folder only they can open.
+    assert proxy["user"] == "1234:1234"
+    assert {v["source"]: v.get("read_only", False) for v in proxy["volumes"]} == {
+        str(tmp_path / "addon.py"): True,
+        str(tmp_path / "recordings"): False,
+    }
+
+
+def test_only_the_proxy_can_see_the_recordings(build, tmp_path):
+    compose = with_proxy(build(), tmp_path)
+    assert "recordings" not in json.dumps(compose["services"]["web"])
+
+
 def test_a_service_with_the_name_of_our_proxy_is_refused(build, tmp_path):
-    sandbox = build(others={"unlatched-proxy": {"image": "x"}})
     with pytest.raises(ComposeError, match="unlatched-proxy"):
-        add_proxy(sandbox.compose, run_id=RUN, addon=tmp_path / "a", entry=("web", 80), port=1)
+        with_proxy(build(others={"unlatched-proxy": {"image": "x"}}), tmp_path)

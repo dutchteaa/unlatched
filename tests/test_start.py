@@ -4,52 +4,16 @@ import json
 import socket
 import subprocess
 from contextlib import contextmanager
-from pathlib import Path
 
 import httpx
 import pytest
-from conftest import docker
+from conftest import TINY, container, docker, start
 
 from unlatched import sandbox
-from unlatched.compose import LABEL, Change, add_proxy, build_sandbox
+from unlatched.compose import LABEL, Change
 from unlatched.sandbox import SandboxError
 
 pytestmark = pytest.mark.docker
-TINY = Path(__file__).parent / "apps" / "tiny" / "docker-compose.yml"
-
-
-def start(run_id, compose_file=TINY, entry=("web", 8000), timeout=60):
-    folder = sandbox.create_run_dir(run_id)
-    parsed = sandbox.parse_compose(compose_file)
-    built = build_sandbox(
-        parsed.project, compose_dir=compose_file.parent, run_id=run_id, run_dir=folder
-    )
-    port = sandbox.free_port()
-    compose = add_proxy(built.compose, run_id=run_id, addon=sandbox.ADDON, entry=entry, port=port)
-    sandbox.pull_images([s["image"] for s in compose["services"].values()])
-    sandbox.start(run_id, compose, built.copies)
-    url = f"http://127.0.0.1:{port}"
-    sandbox.wait_until_ready(run_id, url, entry[0], timeout=timeout)
-    return url
-
-
-@pytest.fixture(scope="module")
-def tiny(tmp_path_factory):
-    """One running app for all tests that only look at it."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
-        run_id = sandbox.new_run_id()
-        try:
-            yield run_id, start(run_id)
-        finally:
-            sandbox.cleanup(run_id)
-
-
-def container(run_id, service):
-    return docker(
-        *("ps", "-q", "--filter", f"label={LABEL}={run_id}"),
-        *("--filter", f"label=com.docker.compose.service={service}"),
-    )
 
 
 def python_in(container_id, code, *args):

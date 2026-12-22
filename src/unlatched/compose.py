@@ -17,6 +17,7 @@ APP_NETWORK = "app"
 OUTSIDE_NETWORK = "outside"
 PROXY_SERVICE = "unlatched-proxy"
 PROXY_PORT = 8080
+RECORDING_NAME = "requests.jsonl"
 # Version 12.3.2. Pinned by digest, so nobody can swap the image under us.
 PROXY_IMAGE = (
     "mitmproxy/mitmproxy@sha256:1287b9c8624fb66542863408db36775f990404ad3963df85557ad430057e7687"
@@ -411,17 +412,31 @@ def _exposed_ports(service: dict) -> list[int]:
 
 
 def add_proxy(
-    compose: dict, *, run_id: str, addon: Path, entry: tuple[str, int], port: int
+    compose: dict,
+    *,
+    run_id: str,
+    addon: Path,
+    recordings: Path,
+    user: str,
+    canary: str,
+    entry: tuple[str, int],
+    port: int,
 ) -> dict:
-    """Return the compose file with our proxy added: the only way in, and no way out."""
+    """Return the compose file with our proxy added: the only way in, and no way out.
+
+    `user` is the "uid:gid" of the person who runs unlatched. The recordings hold working
+    sessions, so the proxy writes them as that person into a folder nobody else can open.
+    """
     if PROXY_SERVICE in compose["services"]:
         raise ComposeError(f"The service name `{PROXY_SERVICE}` is reserved. Rename it first.")
     labels = {LABEL: run_id}
     service, service_port = entry
     proxy = {
         "image": PROXY_IMAGE,
+        "user": user,
+        # The image normally switches to its own user first, which only works for root.
+        "entrypoint": ["mitmdump"],
         "command": [
-            "mitmdump",
             "--mode",
             f"reverse:http://{service}:{service_port}",
             "--listen-port",
@@ -430,10 +445,18 @@ def add_proxy(
             "keep_host_header=true",
             "--set",
             "onboarding=false",
+            "--set",
+            "confdir=/tmp/mitmproxy",
+            "--set",
+            "flow_detail=0",
             "--scripts",
             "/unlatched/addon.py",
         ],
-        "environment": {"UNLATCHED_UPSTREAM": f"{service}:{service_port}"},
+        "environment": {
+            "UNLATCHED_UPSTREAM": f"{service}:{service_port}",
+            "UNLATCHED_CANARY": canary,
+            "UNLATCHED_RECORDING": f"/unlatched/recordings/{RECORDING_NAME}",
+        },
         "ports": [f"127.0.0.1:{port}:{PROXY_PORT}"],
         "volumes": [
             {
@@ -442,7 +465,13 @@ def add_proxy(
                 "target": "/unlatched/addon.py",
                 "read_only": True,
                 "bind": {"create_host_path": False},
-            }
+            },
+            {
+                "type": "bind",
+                "source": _escape(str(recordings)),
+                "target": "/unlatched/recordings",
+                "bind": {"create_host_path": False},
+            },
         ],
         "networks": {APP_NETWORK: {}, OUTSIDE_NETWORK: {}},
         "cap_drop": DROPPED_CAPABILITIES,

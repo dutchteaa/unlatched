@@ -10,8 +10,7 @@ import time
 
 import httpx
 import pytest
-from conftest import docker_objects
-from test_start import TINY
+from conftest import TINY, docker_objects
 from typer.testing import CliRunner
 
 from unlatched import sandbox
