@@ -71,7 +71,9 @@ This network setup was tested on Docker 29.10 and works:
 - The proxy container joins the app's network plus a normal bridge network, and is the only one with a published port. It runs `mitmdump --mode reverse:http://<service>:<port> --set keep_host_header=true`.
 - Replays go through the same proxy with the header `X-Unlatched-Replay: 1`. The addon removes it before forwarding and doesn't record that request.
 
-At startup, create a throwaway network with these options and check that the host has no address on its bridge (`br-` plus the first 12 characters of the network ID). Don't rely on `docker network create` failing: Docker 26.1 accepts `isolated` without an error and ignores it. If the host has an address, stop and explain that Docker needs updating. Don't fall back to a weaker setup. Distro packages can be too old for it.
+- Every app container gets `cap_drop: [NET_RAW]`. The host always has an IPv6 link-local address (`fe80::`) on the bridge once a container joins, and with Docker's default capabilities a raw packet from the app reaches it, even with IPv6 off in the container.
+
+At startup, create a throwaway network with these options, attach a container, and check the host's addresses on its bridge (`br-` plus the first 12 characters of the network ID). Any IPv4 address or any IPv6 address outside `fe80::/10` is a failure, and so is a bridge we can't find. An idle bridge shows no address at all, so the check means nothing without a container. Don't rely on `docker network create` failing: Docker 26.1 accepts `isolated` without an error and ignores it. If the check fails, stop and explain that Docker needs updating. Don't fall back to a weaker setup. Distro packages can be too old for it.
 
 **Reading the compose file.** Use Docker's own parser with a clean environment:
 
@@ -92,7 +94,8 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 | `ports` | Dropped. Used to guess which service and port to open; ask if unclear, or use `--service` and `--port` |
 | `container_name` and network aliases | Dropped, but added as aliases on the sandbox network, because apps use them as hostnames (`DB_HOST=my_db`) |
 | Named or external volumes | New empty volumes |
-| Bind mount of a small regular file inside the compose folder | Mounted from a copy. Resolve symlinks first and refuse any that lead outside |
+| Bind mount of a small regular file (up to 1 MB) inside the compose folder | Mounted from a copy, and listed before starting. Resolve symlinks first and refuse any that lead outside |
+| Bind mount of an env file (`.env`, `.env.*`, `*.env`, or anything listed in `env_file`) | Never copied, because it holds real secrets (rule 3). New empty volume, with a warning |
 | Any other bind mount | New empty volume, with a warning |
 | `docker.sock`, `privileged`, `cap_add`, `devices`, host network, PID or IPC | Dropped and listed in the report, because the user should know the app asks for them |
 | `build` without `image` | Stop with a clear message. v1 needs a published image |
