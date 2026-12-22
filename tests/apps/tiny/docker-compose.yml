@@ -1,0 +1,27 @@
+# A small app to test the sandbox itself. The apps with bugs to find are `leaky` and `tight`.
+services:
+  web:
+    image: python:3-alpine
+    container_name: tiny_web
+    command: ["python3", "/srv/server.py"]
+    environment:
+      APP_URL: https://tiny.example.com
+      CACHE_HOST: tiny_cache
+    ports: ["8000:8000"]
+    restart: unless-stopped
+    volumes:
+      - ./server.py:/srv/server.py:ro
+      - data:/data
+    depends_on:
+      cache:
+        condition: service_healthy
+  cache:
+    image: python:3-alpine
+    container_name: tiny_cache
+    command: ["python3", "-m", "http.server", "9000", "--directory", "/tmp"]
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "9000"]
+      interval: 1s
+
+volumes:
+  data:

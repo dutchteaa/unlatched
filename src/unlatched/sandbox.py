@@ -7,21 +7,29 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import httpx
+
 from unlatched.compose import (
     DROPPED_CAPABILITIES,
     ISOLATED_NETWORK,
     LABEL,
     PROXY_IMAGE,
+    PROXY_SERVICE,
+    Change,
     ComposeError,
+    FileCopy,
     check_raw,
     env_file_paths,
 )
+
+ADDON = Path(__file__).with_name("addon.py")
 
 
 class SandboxError(Exception):
@@ -225,6 +233,90 @@ def _host_addresses(bridge: str) -> list[dict]:
             "machine. unlatched needs Docker to run directly on this Linux system."
         )
     return [address for link in json.loads(result.stdout) for address in link.get("addr_info", [])]
+
+
+# --- Starting ---------------------------------------------------------------
+
+
+def free_port() -> int:
+    """Pick the port before starting, so we can suggest the address as a replacement."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        return server.getsockname()[1]
+
+
+def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
+    folder = run_dir(run_id)
+    for copy in copies:
+        copy.target.parent.mkdir(exist_ok=True)
+        shutil.copy(copy.source, copy.target)
+    file = folder / "compose.json"
+    file.write_text(json.dumps(compose, indent=2))
+
+    with _clean_environment() as env:
+        # The clean environment also hides which Docker the user has selected.
+        env["DOCKER_HOST"] = docker("context", "inspect", "-f", "{{.Endpoints.docker.Host}}")
+        result = _run(
+            [
+                *("docker", "compose", "--env-file", "/dev/null", "-f", str(file)),
+                *("-p", f"unlatched-{run_id}", "up", "--detach", "--pull", "never"),
+            ],
+            env=env,
+        )
+    if result.returncode:
+        raise SandboxError(f"The app did not start:\n{result.stderr.strip()}")
+
+
+def wait_until_ready(run_id: str, url: str, service: str, timeout: float = 120) -> None:
+    """Wait until the app answers through the proxy. Until then the proxy says 502."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with contextlib.suppress(httpx.TransportError):
+            # trust_env=False: never send this through a proxy from the user's settings.
+            if httpx.get(url, timeout=5, trust_env=False).status_code not in (502, 503, 504):
+                return
+        if any(state in ("exited", "dead") for state in _states(run_id, service)):
+            raise SandboxError(f"The app stopped: service `{service}` is no longer running.")
+        time.sleep(0.5)
+    raise SandboxError(f"The app did not answer within {timeout:.0f} seconds.")
+
+
+def _states(run_id: str, service: str) -> list[str]:
+    return docker(
+        *("ps", "--all", "--format", "{{.State}}"),
+        *("--filter", f"label={LABEL}={run_id}"),
+        *("--filter", f"label=com.docker.compose.service={service}"),
+    ).split()
+
+
+def app_logs(run_id: str, lines: int = 20) -> str:
+    """Return the last log lines of every container except our proxy."""
+    form = '{{.ID}} {{.Label "com.docker.compose.service"}}'
+    listing = docker("ps", "--all", "--format", form, "--filter", f"label={LABEL}={run_id}")
+    parts = []
+    for line in listing.splitlines():
+        container, _, service = line.partition(" ")
+        if service != PROXY_SERVICE:
+            result = _run(["docker", "logs", "--tail", str(lines), container])
+            parts.append(f"--- {service} ---\n{(result.stdout + result.stderr).strip()}")
+    return "\n".join(parts)
+
+
+def likely_cause(logs: str, changes: list[Change]) -> Change | None:
+    """Guess which removed setting the app misses. It is a hint, so it may be wrong."""
+    host_power = [c for c in changes if c.host_power]
+    warnings = [c for c in changes if c.warning]
+    by_key = {c.key: c for c in reversed(changes)}
+
+    guesses = []
+    if re.search(r"/run/secrets", logs):
+        guesses.append(by_key.get("secrets"))
+    if re.search(r"permission denied|not permitted", logs, re.IGNORECASE):
+        guesses += host_power
+    if re.search(r"no such file|not found|is a directory", logs, re.IGNORECASE):
+        guesses += [c for c in warnings if c.key == "volumes"] + [by_key.get("configs")]
+    if re.search(r"not set|required|missing|undefined", logs, re.IGNORECASE):
+        guesses.append(by_key.get("env_file"))
+    return next((c for c in [*guesses, *host_power, *warnings] if c), None)
 
 
 # --- Cleanup ----------------------------------------------------------------
