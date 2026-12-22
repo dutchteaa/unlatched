@@ -2,7 +2,7 @@
 
 Find out what your self-hosted apps leave open, before someone else does.
 
-`unlatched docker-compose.yml` starts an app in an isolated sandbox, records what you do in it while logged in, then replays those requests without a login and reports what still answers. It is for homelab users deciding whether to trust an app. They have no API spec and no security background, so never ask them for either.
+`unlatched docker-compose.yml` starts an app in an isolated sandbox, signs up and clicks around in it with an automatic browser, then replays those requests without a login and reports what still answers. It is for homelab users deciding whether to trust an app. They have no API spec and no security background, so never ask them for either.
 
 ## Hard rules
 
@@ -19,21 +19,28 @@ These protect the person running the tool. Don't work around them, even to make 
 
 ## Version 1
 
-1. Read the compose file, show what will be removed or changed, and ask to continue.
-2. Start the app and print the local address to open.
-3. **Before login:** the user opens the login page in a private window, then presses Enter. Anything loaded here is public by design. The private window matters: browsers share cookies between all ports on `127.0.0.1`, so cookies from the user's other apps would reach the sandbox and be recorded. Warn if the first request already has cookies.
-4. **Logged in:** the user signs up or logs in, adds the canary (see Checks) and clicks around, then presses Enter.
+The user answers one question and gets a report. By default, a browser in the sandbox does the work:
+
+1. Read the compose file, show what will be removed or changed, and ask to continue (`--yes` skips the question).
+2. Start the app.
+3. **Before login:** open the start page and the login and sign-up pages. Anything loaded here is public by design.
+4. **Logged in:** sign up, finish a setup page, or log in with credentials from the compose file or `--user` and `--password`. Then create something with the canary (see Checks), upload the canary files and click around.
 5. Run the logged-out check while the session is still valid.
-6. **After logout:** the user logs out in the browser, then presses Enter. Run the logout check.
+6. **After logout:** log out. Run the logout check.
 7. Print the report, save it, and remove everything.
 
-Not in v1: comparing two accounts, automatic crawling, a web UI, POST requests, linting compose files (other tools do that), CVE lookups. Two accounts comes first in v2, so don't hardcode "one user" into the data model.
+If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies.
+
+Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result.
+
+Not in v1: comparing two accounts, a web UI, replaying POST requests, linting compose files (other tools do that), CVE lookups. Two accounts comes first in v2, so don't hardcode "one user" into the data model.
 
 ## Stack
 
 - Python 3.12+, `uv`, `typer` for the CLI, `httpx` for replay, `pyyaml` to check the raw compose file, `pytest`, `ruff`. Ask before adding a runtime dependency.
 - Docker through the `docker` CLI with `subprocess` and argument lists. Never `shell=True`.
 - mitmproxy runs as a container, pinned by digest, with our addon mounted read-only. It is not a Python dependency.
+- The automatic browser is Playwright's own image, pinned by digest, with our script mounted read-only. It is not a Python dependency either.
 - Linux only. License: MIT.
 
 ```bash
@@ -52,6 +59,7 @@ src/unlatched/
   compose.py    read the compose file, build the sandbox version (pure functions)
   sandbox.py    start, wait until ready, clean up
   addon.py      mitmproxy addon, standalone: it runs inside the proxy container
+  browser.py    automatic browser, standalone: it runs inside the browser container
   record.py     load recordings, split them by phase
   replay.py     send requests with, without and with old credentials
   classify.py   decide what a response means (pure functions)
@@ -69,6 +77,8 @@ This network setup was tested on Docker 29.10 and works:
 
 - The app's networks are `internal: true` **and** use the driver option `com.docker.network.bridge.gateway_mode_ipv4: isolated`. `internal` alone is not enough: the app can still reach services on the host through the bridge address.
 - The proxy container joins the app's network plus a normal bridge network, and is the only one with a published port. It runs `mitmdump --mode reverse:http://<service>:<port> --set keep_host_header=true`.
+- The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It opens the same `127.0.0.1` address as the user would and goes through the same proxy.
+- It may fill in and send forms, because it only ever talks to the sandbox. It never clicks on anything that looks like delete, and only logs out in step 6.
 - Replays go through the same proxy with the header `X-Unlatched-Replay: 1`. The addon removes it before forwarding and doesn't record that request.
 
 - Every app container gets `cap_drop: [NET_RAW]`. The host always has an IPv6 link-local address (`fe80::`) on the bridge once a container joins, and with Docker's default capabilities a raw packet from the app reaches it, even with IPv6 off in the container.
@@ -161,17 +171,17 @@ Only use URLs that check 1 found to be protected. Replay them with the old crede
 
 ## Build order
 
-One milestone at a time. After each, run all tests, show how to try it by hand, and wait for approval before starting the next.
+One milestone at a time, with all tests passing before the next one starts. Don't wait for approval in between: the goal is a usable product. Still stop and ask when a hard rule is in the way, and never push, publish or tag without being asked.
 
 1. **Sandbox:** compose handling, isolated start, proxy address that works in a browser, cleanup.
 2. **Recording:** the three phases, and the canary files.
 3. **Logged-out check:** checks 1 and 2, with `leaky` and `tight`.
 4. **Logout check:** check 3.
-5. **Release:** reports, README with an example, GitHub Actions, PyPI package.
+5. **Automatic browser:** sign up, canary, clicking around and logging out.
+6. **Release:** reports, README with an example, GitHub Actions, PyPI package.
 
 ## Working style
 
-- Start each milestone with a short plan: files, main functions, and anything unclear here.
 - Prefer simple code that a student can read and explain. Comment on why, not what.
 - Small commits, one change each. Never push, publish or tag without being asked.
 - If this file turns out to be wrong, say so and suggest an edit instead of quietly doing something else.
