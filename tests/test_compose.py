@@ -1,0 +1,555 @@
+"""Tests for the pure part: what the sandbox version of a compose file looks like.
+
+`project` is what `docker compose config --format json` returns, so no Docker is needed here.
+"""
+
+import json
+import os
+
+import pytest
+
+from unlatched.compose import (
+    LABEL,
+    ComposeError,
+    add_proxy,
+    build_sandbox,
+    check_raw,
+    entry_candidates,
+    env_file_paths,
+    find_real_addresses,
+)
+
+RUN = "0123456789ab"
+
+
+@pytest.fixture
+def folder(tmp_path):
+    path = tmp_path / "app"
+    path.mkdir()
+    return path
+
+
+@pytest.fixture
+def build(folder, tmp_path):
+    """Build the sandbox version of a project with one service called `web`."""
+
+    def _build(web=None, others=None, volumes=None, **options):
+        services = {"web": {"image": "app:1", **(web or {})}, **(others or {})}
+        project = {"name": "app", "services": services, "volumes": volumes or {}}
+        return build_sandbox(
+            project, compose_dir=folder, run_id=RUN, run_dir=tmp_path / "run", **options
+        )
+
+    return _build
+
+
+def web(sandbox):
+    return sandbox.compose["services"]["web"]
+
+
+def change(sandbox, key):
+    found = [c for c in sandbox.changes if c.key == key]
+    assert found, f"{key} is not in the list of changes"
+    return found[0]
+
+
+def bind(source, target="/data", **extra):
+    return {"type": "bind", "source": str(source), "target": target, **extra}
+
+
+# --- The raw file -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "include: [other.yml]\nservices: {}",
+        "x-a: &a {include: [other.yml]}\n<<: *a\nservices: {}",
+        "x-a: &a {include: [other.yml]}\n<<: [*a]\nservices: {}",
+        "x-a: &a {include: [o.yml]}\nx-b: &b {<<: *a}\n<<: *b\nservices: {}",
+        "services: {}\n---\ninclude: [other.yml]",
+    ],
+    ids=["plain", "merge", "merge list", "nested merge", "second document"],
+)
+def test_include_is_refused(text):
+    with pytest.raises(ComposeError, match="include"):
+        check_raw(text)
+
+
+def test_include_elsewhere_is_fine():
+    check_raw("services: {web: {image: a, environment: {include: x}}}")
+
+
+def test_compose_only_yaml_tags_are_accepted():
+    check_raw("services: {web: {image: a, ports: !reset []}}")
+
+
+@pytest.mark.parametrize("text", ["", "- a\n- b", "a: [", "just text"])
+def test_files_that_are_not_compose_files_get_a_clear_error(text):
+    with pytest.raises(ComposeError):
+        check_raw(text)
+
+
+# --- Keys -------------------------------------------------------------------
+
+
+def test_allowed_keys_are_copied(build):
+    kept = {
+        "command": ["serve"],
+        "entrypoint": ["/start"],
+        "environment": {"A": "1"},
+        "expose": ["80"],
+        "healthcheck": {"test": ["CMD", "true"]},
+        "depends_on": {"db": {"condition": "service_started", "required": True}},
+        "working_dir": "/srv",
+        "user": "1000",
+        "tmpfs": ["/run"],
+        "shm_size": "64m",
+        "ulimits": {"nofile": 1024},
+    }
+    result = web(build(kept, others={"db": {"image": "db:1"}}))
+    assert {k: result[k] for k in kept} == kept
+    assert result["image"] == "app:1"
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("privileged", True),
+        ("cap_add", ["NET_ADMIN"]),
+        ("devices", [{"source": "/dev/x", "target": "/dev/x"}]),
+        ("network_mode", "host"),
+        ("pid", "host"),
+        ("ipc", "host"),
+    ],
+)
+def test_keys_that_ask_for_host_power_are_dropped_and_flagged(build, key, value):
+    sandbox = build({key: value})
+    assert key not in web(sandbox)
+    assert change(sandbox, key).host_power
+
+
+@pytest.mark.parametrize("key", ["restart", "extra_hosts", "sysctls", "some_new_key"])
+def test_any_other_key_is_dropped_and_listed(build, key):
+    sandbox = build({key: {"a": "b"}})
+    assert key not in web(sandbox)
+    assert not change(sandbox, key).host_power
+
+
+def test_the_users_labels_are_replaced_by_ours(build):
+    sandbox = build({"labels": {"a": "b"}})
+    assert web(sandbox)["labels"] == {LABEL: RUN}
+    assert change(sandbox, "labels")
+
+
+def test_an_empty_entrypoint_is_kept(build):
+    # `entrypoint: []` means "ignore the one in the image", which is not the same as no value.
+    assert web(build({"entrypoint": []}))["entrypoint"] == []
+
+
+def test_empty_keys_are_not_listed(build):
+    sandbox = build({"command": None, "entrypoint": None, "privileged": False, "labels": {}})
+    assert sandbox.changes == []
+    assert "command" not in web(sandbox)
+
+
+def test_ports_are_dropped(build):
+    sandbox = build({"ports": [{"target": 80, "published": "8080", "protocol": "tcp"}]})
+    assert "ports" not in web(sandbox)
+    assert change(sandbox, "ports")
+
+
+def test_build_without_image_stops(build):
+    with pytest.raises(ComposeError, match="web.*published image"):
+        build({"image": None, "build": {"context": "."}})
+
+
+def test_build_next_to_an_image_is_dropped(build):
+    sandbox = build({"build": {"context": "."}})
+    assert "build" not in web(sandbox)
+    assert change(sandbox, "build")
+
+
+def test_the_sandbox_file_has_no_top_level_keys_we_did_not_choose(build):
+    assert set(build().compose) == {"services", "networks", "volumes"}
+
+
+# --- Network ----------------------------------------------------------------
+
+
+def test_the_app_network_is_isolated(build):
+    network = build().compose["networks"]["app"]
+    assert network["internal"] is True
+    assert network["enable_ipv6"] is False
+    assert network["driver_opts"] == {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+    }
+
+
+def test_every_app_container_loses_raw_sockets(build):
+    sandbox = build(others={"db": {"image": "db:1"}})
+    assert all(s["cap_drop"] == ["NET_RAW"] for s in sandbox.compose["services"].values())
+
+
+def test_old_names_become_aliases(build):
+    sandbox = build(
+        {
+            "container_name": "my_web",
+            "networks": {"front": {"aliases": ["www"]}, "back": {"aliases": ["www", "api"]}},
+        }
+    )
+    assert web(sandbox)["networks"] == {"app": {"aliases": ["my_web", "www", "api"]}}
+    assert "container_name" not in web(sandbox)
+
+
+def test_the_hosts_dns_search_domain_does_not_reach_the_app(build):
+    assert web(build())["dns_search"] == ["."]
+
+
+def test_everything_we_create_has_the_run_label(build):
+    sandbox = build({"volumes": [{"type": "volume", "source": "data", "target": "/d"}]})
+    compose = sandbox.compose
+    for thing in ("services", "networks", "volumes"):
+        assert compose[thing]
+        assert all(t["labels"] == {LABEL: RUN} for t in compose[thing].values())
+
+
+# --- Volumes and files ------------------------------------------------------
+
+
+def test_external_and_named_volumes_become_new_ones(build):
+    sandbox = build(
+        {
+            "volumes": [
+                {"type": "volume", "source": "data", "target": "/d", "volume": {"subpath": "x"}},
+                {"type": "volume", "source": "cache", "target": "/c", "read_only": True},
+            ]
+        },
+        volumes={
+            "data": {"name": "realdata", "external": True},
+            # A "volume" that is really a bind mount of a folder on the host.
+            "cache": {"driver_opts": {"type": "none", "o": "bind", "device": "/srv/real"}},
+        },
+    )
+    assert web(sandbox)["volumes"] == [
+        {"type": "volume", "source": "vol1", "target": "/d"},
+        {"type": "volume", "source": "vol2", "target": "/c", "read_only": True},
+    ]
+    assert list(sandbox.compose["volumes"]) == ["vol1", "vol2"]
+    text = json.dumps(sandbox.compose)
+    assert "realdata" not in text
+    assert "/srv/real" not in text
+
+
+def test_services_that_shared_a_volume_still_share_it(build):
+    data = {"type": "volume", "source": "data", "target": "/d"}
+    sandbox = build({"volumes": [data]}, others={"job": {"image": "j", "volumes": [data]}})
+    services = sandbox.compose["services"]
+    assert services["web"]["volumes"] == services["job"]["volumes"]
+
+
+def test_anonymous_volumes_do_not_share(build):
+    sandbox = build({"volumes": [{"type": "volume", "target": t} for t in ("/a", "/b")]})
+    assert [v["source"] for v in web(sandbox)["volumes"]] == ["vol1", "vol2"]
+
+
+def test_a_tmpfs_mount_stays_a_tmpfs(build):
+    sandbox = build({"volumes": [{"type": "tmpfs", "target": "/t"}]})
+    assert web(sandbox)["volumes"] == [{"type": "tmpfs", "target": "/t"}]
+
+
+def test_a_small_file_is_mounted_from_a_copy(build, folder, tmp_path):
+    (folder / "app.conf").write_text("x")
+    sandbox = build({"volumes": [bind(folder / "app.conf", "/etc/app.conf", read_only=True)]})
+    [copy] = sandbox.copies
+    assert copy.source == folder / "app.conf"
+    assert copy.target.is_relative_to(tmp_path / "run")
+    assert web(sandbox)["volumes"] == [
+        {
+            "type": "bind",
+            "source": str(copy.target),
+            "target": "/etc/app.conf",
+            "read_only": True,
+            "bind": {"create_host_path": False},
+        }
+    ]
+    assert "app.conf" in change(sandbox, "volumes").what
+
+
+def test_files_with_the_same_name_get_separate_copies(build, folder):
+    for name in ("a", "b"):
+        (folder / name).mkdir()
+        (folder / name / "app.conf").write_text(name)
+    sandbox = build({"volumes": [bind(folder / n / "app.conf", f"/{n}.conf") for n in ("a", "b")]})
+    assert len({c.target for c in sandbox.copies}) == 2
+
+
+def assert_replaced_by_an_empty_volume(sandbox):
+    assert sandbox.copies == []
+    assert web(sandbox)["volumes"] == [{"type": "volume", "source": "vol1", "target": "/data"}]
+    assert change(sandbox, "volumes").warning
+
+
+def test_a_symlink_to_a_file_inside_the_folder_is_copied(build, folder):
+    (folder / "real.conf").write_text("x")
+    (folder / "link.conf").symlink_to("real.conf")
+    sandbox = build({"volumes": [bind(folder / "link.conf")]})
+    assert sandbox.copies[0].source == folder / "real.conf"
+
+
+def test_a_symlink_that_leads_outside_is_refused(build, folder, tmp_path):
+    (tmp_path / "private.conf").write_text("x")
+    (folder / "link.conf").symlink_to(tmp_path / "private.conf")
+    sandbox = build({"volumes": [bind(folder / "link.conf")]})
+    assert_replaced_by_an_empty_volume(sandbox)
+    assert "outside" in change(sandbox, "volumes").what
+
+
+def test_a_file_behind_a_symlinked_folder_is_refused(build, folder, tmp_path):
+    (tmp_path / "private").mkdir()
+    (tmp_path / "private" / "app.conf").write_text("x")
+    (folder / "conf").symlink_to(tmp_path / "private")
+    assert_replaced_by_an_empty_volume(
+        build({"volumes": [bind(folder / "conf" / "app.conf")]}),
+    )
+
+
+def test_a_compose_folder_reached_through_a_symlink_still_works(folder, tmp_path):
+    (folder / "app.conf").write_text("x")
+    link = tmp_path / "link"
+    link.symlink_to(folder)
+    sandbox = build_sandbox(
+        {"services": {"web": {"image": "a", "volumes": [bind(link / "app.conf")]}}},
+        compose_dir=link,
+        run_id=RUN,
+        run_dir=tmp_path / "run",
+    )
+    assert len(sandbox.copies) == 1
+
+
+def test_a_file_outside_the_folder_is_not_copied(build, tmp_path):
+    (tmp_path / "private.conf").write_text("x")
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(tmp_path / "private.conf")]}))
+
+
+def test_a_folder_is_not_mounted(build, folder):
+    (folder / "photos").mkdir()
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "photos")]}))
+
+
+def test_a_big_file_is_not_copied(build, folder):
+    (folder / "big.db").write_bytes(b"x" * (1024 * 1024 + 1))
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "big.db")]}))
+
+
+def test_a_missing_file_becomes_an_empty_volume(build, folder):
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "gone")]}))
+
+
+def test_a_pipe_is_not_copied(build, folder):
+    os.mkfifo(folder / "pipe")
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "pipe")]}))
+
+
+@pytest.mark.parametrize("name", [".env", ".env.local", "prod.env"])
+def test_env_files_are_never_copied(build, folder, name):
+    (folder / name).write_text("SECRET=1")
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / name)]}))
+
+
+def test_an_env_file_behind_a_harmless_name_is_never_copied(build, folder):
+    (folder / ".env").write_text("SECRET=1")
+    (folder / "settings.conf").symlink_to(".env")
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "settings.conf")]}))
+
+
+def test_a_file_listed_in_env_file_is_never_copied(build, folder):
+    (folder / "settings").write_text("SECRET=1")
+    sandbox = build(
+        {"volumes": [bind(folder / "settings")]},
+        others={"job": {"image": "j", "env_file": [{"path": str(folder / "settings")}]}},
+    )
+    assert_replaced_by_an_empty_volume(sandbox)
+
+
+@pytest.mark.parametrize(
+    "mount",
+    [
+        bind("/var/run/docker.sock", "/var/run/docker.sock"),
+        bind("/run/docker.sock", "/tmp/d"),
+        bind("/run/user/1000/podman/podman.sock", "/var/run/docker.sock"),
+    ],
+)
+def test_the_docker_socket_is_dropped_and_flagged(build, mount):
+    sandbox = build({"volumes": [mount]})
+    assert "volumes" not in web(sandbox)
+    assert change(sandbox, "docker.sock").host_power
+
+
+def test_dollar_signs_in_paths_are_handled(build, folder):
+    # Compose writes $ as $$ in its output, so the real name has to be restored to find the file.
+    (folder / "a$b.conf").write_text("x")
+    sandbox = build({"volumes": [bind(folder / "a$$b.conf")]})
+    assert sandbox.copies[0].source == folder / "a$b.conf"
+    source = web(sandbox)["volumes"][0]["source"]
+    assert source.replace("$$", "$") == str(sandbox.copies[0].target)
+
+
+# --- Environment ------------------------------------------------------------
+
+
+def test_variables_without_a_value_are_left_out(build):
+    # Otherwise Compose would fill them from the environment of the person running the tool.
+    assert web(build({"environment": {"A": None, "B": ""}}))["environment"] == {"B": ""}
+
+
+def test_test_values_go_to_services_with_an_env_file_only(build):
+    sandbox = build(
+        {"env_file": [{"path": "/x/app.env"}], "environment": {"A": "from compose"}},
+        others={"db": {"image": "db"}},
+        test_env={"A": "test", "B": "test"},
+    )
+    assert web(sandbox)["environment"] == {"A": "from compose", "B": "test"}
+    assert "environment" not in sandbox.compose["services"]["db"]
+    assert "/x/app.env" in change(sandbox, "env_file").what
+
+
+def test_replacements_are_used_literally(build):
+    sandbox = build(
+        {"environment": {"APP_URL": "https://cloud.example.com"}},
+        replacements={("web", "APP_URL"): "http://127.0.0.1:1/$x"},
+    )
+    assert web(sandbox)["environment"] == {"APP_URL": "http://127.0.0.1:1/$$x"}
+
+
+def test_env_file_paths(folder):
+    project = {
+        "services": {
+            "a": {"env_file": [{"path": "/x/a.env"}, {"path": "/x/b.env", "required": False}]},
+            "b": {"image": "b"},
+        }
+    }
+    assert env_file_paths(project) == {"a": ["/x/a.env", "/x/b.env"]}
+
+
+def addresses(environment, **other):
+    project = {
+        "services": {
+            "web": {"image": "a", "container_name": "my.web", "environment": environment},
+            "db": {"image": "b"},
+        }
+    }
+    return {a.key: a.suggestion for a in find_real_addresses(project, "127.0.0.1:4000")}
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "suggestion"),
+    [
+        ("APP_URL", "https://cloud.example.com", "http://127.0.0.1:4000"),
+        ("APP_URL", "https://cloud.example.com:8443/sub", "http://127.0.0.1:4000/sub"),
+        ("ANYTHING", "https://user:pw@example.com/a", "http://127.0.0.1:4000/a"),
+        ("ANYTHING", "http://192.168.1.5:8080", "http://127.0.0.1:4000"),
+        ("ANYTHING", "http://nas.local", "http://127.0.0.1:4000"),
+        ("WS", "wss://example.com/ws", "ws://127.0.0.1:4000/ws"),
+        ("DOMAIN", "cloud.example.com", "127.0.0.1"),
+        ("TRUSTED_DOMAINS", "localhost,cloud.example.com", "localhost,127.0.0.1"),
+        ("OVERWRITEHOST", "cloud.example.com:8443", "127.0.0.1:4000"),
+        ("ANYTHING", "192.168.1.5", "127.0.0.1"),
+        ("URLS", "https://a.example.com https://b.example.com", None),
+    ],
+)
+def test_addresses_of_the_real_app_are_found(key, value, suggestion):
+    if suggestion is None:
+        suggestion = "http://127.0.0.1:4000 http://127.0.0.1:4000"
+    assert addresses({key: value}) == {key: suggestion}
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("DB_URL", "postgres://user:pw@db:5432/app"),
+        ("SELF_URL", "http://my.web:80"),
+        ("HOST", "0.0.0.0"),
+        ("APP_URL", "http://localhost:3000"),
+        ("APP_URL", "http://127.0.0.1:3000"),
+        ("SETTINGS_MODULE", "app.settings"),
+        ("CONFIG", "app.conf"),
+        ("VERSION", "1.2.3"),
+        ("TRUSTED_PROXIES", "172.16.0.0/12"),
+        ("DB_HOST", "db"),
+        ("EMPTY", None),
+    ],
+)
+def test_values_that_are_not_real_addresses_are_ignored(key, value):
+    assert addresses({key: value}) == {}
+
+
+# --- Which service to open --------------------------------------------------
+
+
+def port(target, protocol="tcp"):
+    return {"target": target, "protocol": protocol, "published": "1"}
+
+
+def project_with(**services):
+    return {"services": {n: {"image": "a", **s} for n, s in services.items()}}
+
+
+def test_one_published_port_is_the_entry():
+    project = project_with(web={"ports": [port(80)]}, db={"expose": ["5432"]})
+    assert entry_candidates(project) == [("web", 80)]
+
+
+def test_several_ports_are_all_offered():
+    project = project_with(web={"ports": [port(80), port(443), port(53, "udp")]})
+    assert entry_candidates(project) == [("web", 80), ("web", 443)]
+
+
+def test_the_same_port_published_twice_is_one_candidate():
+    project = project_with(web={"ports": [port(80), port(80)]})
+    assert entry_candidates(project) == [("web", 80)]
+
+
+def test_expose_is_used_when_nothing_is_published():
+    project = project_with(web={"expose": ["3000-3001", "53/udp"]})
+    assert entry_candidates(project) == [("web", 3000), ("web", 3001)]
+
+
+def test_options_choose_the_entry():
+    project = project_with(web={"ports": [port(80)]}, api={"ports": [port(81), port(82)]})
+    assert entry_candidates(project, service="web") == [("web", 80)]
+    assert entry_candidates(project, port=82) == [("api", 82)]
+    assert entry_candidates(project, service="web", port=9) == [("web", 9)]
+
+
+def test_an_unlisted_port_could_belong_to_any_service():
+    project = project_with(web={}, api={})
+    assert entry_candidates(project, port=9) == [("web", 9), ("api", 9)]
+
+
+def test_an_unknown_service_is_an_error():
+    with pytest.raises(ComposeError, match="nope"):
+        entry_candidates(project_with(web={}), service="nope")
+
+
+# --- Proxy ------------------------------------------------------------------
+
+
+def test_only_the_proxy_has_a_published_port(build, tmp_path):
+    compose = add_proxy(
+        build().compose, run_id=RUN, addon=tmp_path / "addon.py", entry=("web", 80), port=4000
+    )
+    published = {n: s["ports"] for n, s in compose["services"].items() if "ports" in s}
+    assert published == {"unlatched-proxy": ["127.0.0.1:4000:8080"]}
+    proxy = compose["services"]["unlatched-proxy"]
+    assert set(proxy["networks"]) == {"app", "outside"}
+    assert "@sha256:" in proxy["image"]
+    assert proxy["volumes"][0]["read_only"] is True
+    assert set(web_networks := compose["services"]["web"]["networks"]) == {"app"}, web_networks
+    assert compose["networks"]["outside"]["labels"] == {LABEL: RUN}
+
+
+def test_a_service_with_the_name_of_our_proxy_is_refused(build, tmp_path):
+    sandbox = build(others={"unlatched-proxy": {"image": "x"}})
+    with pytest.raises(ComposeError, match="unlatched-proxy"):
+        add_proxy(sandbox.compose, run_id=RUN, addon=tmp_path / "a", entry=("web", 80), port=1)
