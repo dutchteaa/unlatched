@@ -9,6 +9,10 @@ from pathlib import Path
 
 REPLAYABLE_METHODS = ("GET", "HEAD")
 
+BEFORE_LOGIN = "before login"
+LOGGED_IN = "logged in"
+AFTER_LOGOUT = "after logout"
+
 
 @dataclass(frozen=True)
 class Exchange:
@@ -87,6 +91,15 @@ def split_by_phase(
         index = max(bisect_right(starts, exchange.started) - 1, 0)
         result[phases[index]].append(exchange)
     return result
+
+
+def what_is_missing(phase_name: str, exchanges: list[Exchange], canary: str) -> str | None:
+    """Return what the user probably forgot in this phase, or None if it looks complete."""
+    if not exchanges:
+        return "Nothing was recorded in this step. Is the app open in your browser?"
+    if phase_name == LOGGED_IN and not any(e.canary_sent or e.canary_received for e in exchanges):
+        return f"unlatched did not see {canary} yet. Without it, a leak can't be confirmed."
+    return None
 
 
 def summarize(exchanges: list[Exchange]) -> Summary:

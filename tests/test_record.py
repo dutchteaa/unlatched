@@ -4,7 +4,16 @@ import json
 
 import pytest
 
-from unlatched.record import Exchange, Phase, load_recording, split_by_phase, summarize
+from unlatched.record import (
+    BEFORE_LOGIN,
+    LOGGED_IN,
+    Exchange,
+    Phase,
+    load_recording,
+    split_by_phase,
+    summarize,
+    what_is_missing,
+)
 
 
 def write(tmp_path, *lines):
@@ -108,3 +117,15 @@ def test_the_summary_counts_each_url_once_and_every_skipped_request():
 def test_cookies_are_noticed(name):
     assert exchange(request_headers=[(name, "a=b")]).sent_cookies
     assert not exchange(request_headers=[("Accept", "x")]).sent_cookies
+
+
+def test_an_empty_step_is_noticed():
+    assert "Nothing was recorded" in what_is_missing(BEFORE_LOGIN, [], "unlatched-1")
+
+
+def test_a_canary_that_was_never_used_is_noticed_while_logged_in():
+    assert "unlatched-1" in what_is_missing(LOGGED_IN, [exchange()], "unlatched-1")
+    assert what_is_missing(BEFORE_LOGIN, [exchange()], "unlatched-1") is None
+    for direction in ("canary_sent", "canary_received"):
+        used = [exchange(), exchange(**{direction: True})]
+        assert what_is_missing(LOGGED_IN, used, "unlatched-1") is None

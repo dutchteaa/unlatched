@@ -23,22 +23,30 @@ UNLATCHED = [sys.executable, "-m", "unlatched.cli"]
 class FakePerson(Prompts):
     """Accepts every suggestion and remembers what was on the screen."""
 
-    def __init__(self, agree=True, answers=(), on_wait=lambda url: None):
-        self.agree, self.answers, self.on_wait = agree, list(answers), on_wait
+    def __init__(self, agree=True, answers=(), steps=()):
+        self.agree, self.answers, self.steps = agree, list(answers), list(steps)
         self.screen, self.questions = "", []
 
     def show(self, text=""):
         self.screen += text + "\n"
 
     def confirm(self, question):
-        return self.agree
+        self.screen += question + "\n"
+        return self.agree if isinstance(self.agree, bool) else self.agree.pop(0)
 
     def ask(self, question, default=None):
         self.questions.append((question, default))
         return self.answers.pop(0) if self.answers else default
 
     def wait(self, text):
-        self.on_wait(re.search(r"http://127\.0\.0\.1:\d+", self.screen)[0])
+        """Do the next step in the "browser", then press Enter."""
+        if self.steps:
+            self.steps.pop(0)(address(self))
+
+
+def address(person):
+    ready = person.screen.partition("The app is ready")[2]
+    return re.search(r"http://127\.0\.0\.1:\d+", ready)[0]
 
 
 @pytest.fixture
@@ -106,28 +114,71 @@ def test_the_whole_flow(state_dir, monkeypatch):
     monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 50000 10.0.0.1 22")
     seen = {}
 
-    def browse(url):
-        seen["page"] = httpx.get(url).text
+    def before_login(url):
+        assert httpx.get(f"{url}/login").text == "hello from tiny"
         # APP_URL was the live address. The replacement must point at the sandbox.
-        seen["redirect"] = httpx.get(f"{url}/away").headers.get("location")
-        seen["url"] = url
+        assert httpx.get(f"{url}/away").headers["location"] == f"{url}/login"
         [seen["run"]] = [p.name for p in state_dir.iterdir()]
-        seen["objects"] = docker_objects(seen["run"])
+        assert docker_objects(seen["run"])
 
-    person = FakePerson(on_wait=browse)
+    def logged_in(url):
+        link = re.search(r"http://\S+/__unlatched__/canary\.txt", person.screen)[0]
+        with httpx.Client() as browser:
+            browser.post(f"{url}/login", content="password=x")
+            browser.post(f"{url}/note", content=httpx.get(link).content)
+            browser.get(f"{url}/notes")
+            browser.get(f"{url}/notes")
+
+    def after_logout(url):
+        httpx.post(f"{url}/logout")
+
+    person = FakePerson(steps=[before_login, logged_in, after_logout])
     run_app(TINY, person)
 
-    assert seen["page"] == "hello from tiny"
-    assert seen["redirect"] == seen["url"] + "/login"
+    assert person.steps == []
     assert "https://tiny.example.com" in person.screen
     assert "server.py" in person.screen
     # The address is on the screen before it works, and on SSH it is not the browser's machine.
     before, ready = person.screen.split("The app is ready")
     assert "does not work yet" in before
-    assert f"ssh -N -L {seen['url'].rpartition(':')[2]}:127.0.0.1" in ready
-    assert seen["objects"]
+    assert "ssh -N -L " in ready
+    assert "private window" in ready
+    assert "anyway?" not in ready
+    summary = ready.partition("Recorded")[2]
+    assert "before login: 2 requests, 2 different pages to test" in summary
+    assert "logged in: 4 requests, 1 different page to test" in summary
+    assert "after logout: 1 request, 0 different pages to test" in summary
+    assert "2 skipped: can change something (POST)" in summary
+    # Rule 7: this version has no checks, so it must not look like a clean result.
+    assert "did not look for leaks" in summary
     assert docker_objects(seen["run"]) == []
     assert list(state_dir.iterdir()) == []
+
+
+@pytest.mark.docker
+def test_a_step_that_was_not_finished_can_be_done_again():
+    visits = []
+
+    def forget(url):
+        visits.append("forgot")
+
+    def visit(url):
+        visits.append("visited")
+        httpx.get(url, headers={"Cookie": "other=app"})
+
+    def use_canary(url):
+        canary = re.search(r"unlatched-[0-9a-f]{8}", person.screen)[0]
+        httpx.post(f"{url}/note", content=canary)
+
+    # yes: start, no: nothing recorded, no: canary not used, yes: skip the last step.
+    person = FakePerson(
+        agree=[True, False, False, True], steps=[forget, visit, visit, use_canary, forget]
+    )
+    run_app(TINY, person)
+    assert visits == ["forgot", "visited", "visited", "forgot"]
+    assert person.agree == []
+    assert "did not see unlatched-" in person.screen
+    assert "already sent cookies" in person.screen
 
 
 @pytest.mark.docker
@@ -136,8 +187,7 @@ def test_keep_leaves_the_app_running_until_clean(state_dir):
     run_app(TINY, person, keep=True)
     [run] = [p.name for p in state_dir.iterdir()]
     try:
-        url = re.search(r"http://127\.0\.0\.1:\d+", person.screen)[0]
-        assert httpx.get(url).text == "hello from tiny"
+        assert httpx.get(address(person)).text == "hello from tiny"
         assert f"unlatched clean {run}" in person.screen
         assert CliRunner().invoke(app, ["clean", run], input="n\n").exit_code == 0
         assert docker_objects(run)
@@ -217,7 +267,7 @@ def read_until(process, text):
 def test_stopping_while_the_app_runs_cleans_up(state_dir, signal_number):
     process, run = launch(state_dir)
     try:
-        read_until(process, "Press Enter when you are done")
+        read_until(process, "Press Enter when the login page is open")
         assert docker_objects(run)
         process.send_signal(signal_number)
         time.sleep(0.1)
@@ -251,7 +301,7 @@ def test_ctrl_c_while_starting_cleans_up(state_dir):
 def test_clean_removes_what_a_crash_left_behind(state_dir):
     process, run = launch(state_dir)
     try:
-        read_until(process, "Press Enter when you are done")
+        read_until(process, "Press Enter when the login page is open")
         process.kill()
         process.wait(10)
         assert docker_objects(run)

@@ -4,6 +4,7 @@ import contextlib
 import getpass
 import os
 import signal
+import time
 import traceback
 from pathlib import Path
 from typing import Annotated
@@ -19,6 +20,17 @@ from unlatched.compose import (
     build_sandbox,
     entry_candidates,
     find_real_addresses,
+)
+from unlatched.record import (
+    AFTER_LOGOUT,
+    BEFORE_LOGIN,
+    LOGGED_IN,
+    Exchange,
+    Phase,
+    load_recording,
+    split_by_phase,
+    summarize,
+    what_is_missing,
 )
 from unlatched.sandbox import Parsed, SandboxError
 
@@ -53,6 +65,7 @@ def run_app(
     """Do one run. Nothing starts before the user has seen what will change."""
     parsed = sandbox.parse_compose(compose_file, env_file)
     run_id = sandbox.new_run_id()
+    canary = sandbox.new_canary()
     options = {
         "compose_dir": compose_file.absolute().parent,
         "run_id": run_id,
@@ -74,7 +87,7 @@ def run_app(
         addon=sandbox.ADDON,
         recordings=sandbox.recording_file(run_id).parent,
         user=f"{os.getuid()}:{os.getgid()}",
-        canary=sandbox.new_canary(),
+        canary=canary,
         entry=entry,
         port=int(public.rpartition(":")[2]),
     )
@@ -93,7 +106,8 @@ def run_app(
             _explain_failure(person, run_id, built)
             raise
         _show_address(person, public)
-        person.wait("Press Enter when you are done. ")
+        recorded = _record_steps(person, run_id, public, canary)
+        _show_summary(person, recorded)
         finished = True
     finally:
         if keep and finished:
@@ -168,6 +182,72 @@ def _show_address(person: Prompts, public: str) -> None:
             "it on your own computer, run this there in a second terminal and leave it open:"
         )
         person.show(f"\n  {command}\n")
+
+
+def _record_steps(
+    person: Prompts, run_id: str, public: str, canary: str
+) -> dict[Phase, list[Exchange]]:
+    """Guide the user through the three steps. Each one ends when they press Enter."""
+    files = f"http://{public}/__unlatched__/canary"
+    steps = (
+        (
+            BEFORE_LOGIN,
+            None,
+            "Open the login page in a private window. Don't log in yet.\n"
+            "The private window keeps cookies from your other apps out of the sandbox.",
+            "Press Enter when the login page is open. ",
+        ),
+        (
+            LOGGED_IN,
+            "account 1",
+            "Sign up or log in, with a password you don't use anywhere else. Then:\n"
+            f"  - Create something and name it {canary}\n"
+            f"  - Upload one of these files, if the app has uploads:\n"
+            f"      {files}.txt\n"
+            f"      {files}.png\n"
+            "  - Click around: open what you made, your profile, settings and downloads.\n"
+            "Stay logged in.",
+            "Press Enter when you have seen everything you want to test. ",
+        ),
+        (
+            AFTER_LOGOUT,
+            None,
+            "Log out in the browser.",
+            "Press Enter when you are logged out. ",
+        ),
+    )
+    recording = sandbox.recording_file(run_id)
+    phases: list[Phase] = []
+    for number, (name, account, text, prompt) in enumerate(steps, 1):
+        phase = Phase(name, account, time.time())
+        phases.append(phase)
+        person.show(f"\nStep {number} of {len(steps)}: {name}\n{text}\n")
+        while True:
+            person.wait(prompt)
+            exchanges = split_by_phase(load_recording(recording), phases)[phase]
+            missing = what_is_missing(name, exchanges, canary)
+            if not missing or person.confirm(f"{missing} Go on anyway?"):
+                break
+        if number == 1 and exchanges and exchanges[0].sent_cookies:
+            person.show(
+                "\nYour browser already sent cookies, probably from another app or an earlier"
+            )
+            person.show("run. Press Ctrl+C and start again in a private window for a clean result.")
+    return split_by_phase(load_recording(recording), phases)
+
+
+def _show_summary(person: Prompts, recorded: dict[Phase, list[Exchange]]) -> None:
+    person.show("\nRecorded:")
+    for phase, exchanges in recorded.items():
+        summary = summarize(exchanges)
+        requests = "request" if summary.total == 1 else "requests"
+        pages = "different page" if summary.replayable == 1 else "different pages"
+        person.show(
+            f"  {phase.name}: {summary.total} {requests}, {summary.replayable} {pages} to test"
+        )
+        for why, count in summary.skipped.items():
+            person.show(f"    {count} skipped: {why}")
+    person.show("\nThe checks are not built yet, so this run did not look for leaks.")
 
 
 def tunnel_command(ssh_connection: str, user: str, port: int) -> str | None:
