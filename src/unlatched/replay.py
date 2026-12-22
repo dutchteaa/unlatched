@@ -3,6 +3,8 @@
 Only GET, and only to the sandbox of this run.
 """
 
+import base64
+import json
 import re
 import secrets
 import time
@@ -20,6 +22,7 @@ from unlatched.classify import (
     classify,
     contains,
     is_listing,
+    same_page,
 )
 from unlatched.record import BEFORE_LOGIN, Exchange, Phase
 
@@ -198,9 +201,20 @@ def with_login(exchange: Exchange, exchanges: list[Exchange]) -> list[tuple[str,
 # --- Check 1: answers without a login ---------------------------------------
 
 
+@dataclass(frozen=True)
+class Private:
+    """A page that needs a login, with two samples of what it shows with one."""
+
+    path: str
+    exchange: Exchange
+    session: Session
+    samples: list[Answer]
+
+
 @dataclass
 class LoggedOutCheck:
     results: list[Result] = field(default_factory=list)
+    private: list[Private] = field(default_factory=list)
     skipped: Counter = field(default_factory=Counter)
     session_ended: bool = False
 
@@ -218,7 +232,7 @@ def check_logged_out(
         if phase.account is None:
             continue
         session = Session(exchanges)
-        still_works = None  # a page that proves the session is alive
+        private = []
         for exchange in _unique_pages(exchanges, report.skipped):
             control = replayer.get(exchange.path, session.headers(exchange))
             if control:
@@ -242,12 +256,16 @@ def check_logged_out(
                 echoes=echoes,
             )
             report.results.append(Result(path, result.verdict, result.reason, phase.account))
-            if result.verdict == Verdict.PROTECTED and control.ok and not still_works:
-                still_works = (exchange, control.status)
-        if still_works:
-            exchange, status = still_works
+            if result.verdict == Verdict.PROTECTED and control.ok and len(private) < 10:
+                private.append((path, exchange, control))
+        # Ask for these once more. The logout check needs to know which parts always change, and
+        # if they don't work anymore, the session ended while we were testing.
+        for path, exchange, control in private:
             again = replayer.get(exchange.path, session.headers(exchange))
-            report.session_ended |= again is None or again.status != status
+            if again and again.status == control.status:
+                report.private.append(Private(path, exchange, session, [control, again]))
+            else:
+                report.session_ended = True
     return report
 
 
@@ -347,3 +365,69 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> li
 def _folders_above(path: str) -> list[str]:
     parts = path.partition("?")[0].split("/")[1:-1]
     return ["/" + "/".join(parts[: i + 1]) + "/" for i in range(len(parts)) if all(parts)]
+
+
+# --- Check 3: the session after logout --------------------------------------
+
+
+@dataclass
+class LogoutCheck:
+    tested: int = 0
+    still_open: list[str] = field(default_factory=list)
+    not_tested: str | None = None  # why
+    token_expires: float | None = None
+
+
+def check_after_logout(
+    replayer: Replayer, first: LoggedOutCheck, after: list[Exchange]
+) -> LogoutCheck:
+    """Request private pages with the credentials from before the logout."""
+    if not first.private:
+        return LogoutCheck(not_tested="no page was found that is protected by the login")
+    logout = next((e for e in after if _is_logout_request(e)), None)
+    if logout is None:
+        return LogoutCheck(not_tested="no logout request was recorded")
+
+    check = LogoutCheck()
+    for page in first.private:
+        # The app may have replaced the cookies right up to the logout itself.
+        for exchange in after[: after.index(logout) + 1]:
+            for name, value in exchange.request_headers:
+                if name.lower() == "cookie":
+                    page.session.cookies.update(_cookies(value))
+        answer = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+        check.tested += 1
+        if answer and same_page(answer, page.samples):
+            check.still_open.append(page.path)
+            check.token_expires = token_expiry(page.session)
+    return check
+
+
+def _is_logout_request(exchange: Exchange) -> bool:
+    if is_logout(exchange.path):
+        return True
+    if exchange.method == "DELETE" and re.search(r"session|token|auth", exchange.path):
+        return True
+    return any(
+        name.lower() == "set-cookie" and _removes_cookie(value)
+        for name, value in exchange.response_headers
+    )
+
+
+def _removes_cookie(set_cookie: str) -> bool:
+    return bool(re.search(r"max-age=(0|-\d+)\b|expires=[^;]*\b(1970|1969)\b", set_cookie, re.I))
+
+
+def token_expiry(session: Session) -> float | None:
+    """Return when a JWT expires. Such a token often keeps working until then."""
+    for value in [(session.authorization or "").rpartition(" ")[2], *session.cookies.values()]:
+        parts = value.split(".")
+        if len(parts) != 3 or not value.startswith("eyJ"):
+            continue
+        try:
+            payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and isinstance(payload.get("exp"), int | float):
+            return payload["exp"]
+    return None
