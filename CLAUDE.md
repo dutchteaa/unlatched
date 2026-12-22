@@ -111,25 +111,32 @@ Containers are not a perfect security boundary. The README must recommend runnin
 
 **Canary.** Each run creates a random text such as `unlatched-3f9c1a7e`. Ask the user to use it as the name of something they create, and to upload a file containing it. The addon serves that file at `/__unlatched__/canary.txt` and `.png`, so it works when the browser is on another machine. The download is named after the canary (`unlatched-3f9c1a7e.txt`), because check 2 looks for that name in folder listings and `canary.txt` could be anyone's file. A logged-out response containing the canary proves a leak.
 
-**Credentials.** For logged-out requests, remove all cookies, `Authorization`, common API key headers, and query parameters such as `token`, `api_key` and `access_token`. Learn others by comparing requests from before and after login.
+**Credentials.** For logged-out requests, send only headers we know are harmless (such as `Accept` and `User-Agent`) and headers the browser already sent with the same value before login. Never send cookies or `Authorization`. An unusual login header then can't slip through. Remove query parameters such as `token`, `api_key` and `access_token`, and any whose value is also used as a credential.
+
+**Logout links.** Never request a URL that looks like a logout link, not even with GET, because it can end the user's session halfway through the check. Count it as skipped.
+
+**A repeated address is not a leak.** "Cannot GET /files/unlatched-3f9c1a7e.txt" contains the canary but reveals nothing. If the URL itself contains the canary, also request it with a made-up name. If the answers are the same apart from that name, the canary doesn't count.
 
 ### 1. Answers without a login
 
 For each unique GET recorded while logged in, send it once with credentials (the control) and once without. First match wins:
 
 1. The control fails: skipped, and counted in the report.
-2. The logged-out response contains the canary: **confirmed**.
+2. The logged-out response contains the canary, and doesn't just repeat the address: **confirmed**.
 3. The URL was also loaded before login: public by design.
 4. 401, 403, 404 or a redirect: protected.
 5. Same as the login page, or as the page for a random path that doesn't exist: protected. Many single-page apps answer 200 for everything.
-6. 2xx and matches the control: **review**.
-7. Anything else: **review**, with the reason.
+6. It came with the app: public. That is a script, stylesheet or font, or a file with a `Last-Modified` date from before the run, because the sandbox starts empty. Ignore dates up to 1980, which some apps send for live pages. The report shows how many files this covers.
+7. 2xx and matches the control: **review**.
+8. Anything else: **review**, with the reason.
+
+Two pages are the same only if they are equal after ignoring the parts that change on every request. Never use "looks similar", because that can hide a leak.
 
 Don't ignore images and downloads. Private uploads are often the thing that leaks.
 
 ### 2. Open folder listings
 
-For each recorded file URL, request its parent folders without a login. A listing that contains the canary's filename is **confirmed**. Any other listing is **review**.
+For each recorded file URL, request its parent folders without a login. A listing that contains the canary's filename, or the name the app gave that file, is **confirmed**. Any other listing is **review**.
 
 ### 3. Session works after logout
 
