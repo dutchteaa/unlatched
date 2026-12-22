@@ -1,0 +1,260 @@
+"""What an answer means. Every rule is tested from both sides: the leak and the false alarm."""
+
+import pytest
+
+from unlatched.classify import Answer, Verdict, classify, is_listing, same_page
+
+CANARY = "unlatched-0a1b2c3d"
+RUN_STARTED = 1797980000.0  # Tue, 22 Dec 2026 22:33:20 GMT
+BEFORE = "Wed, 02 Dec 2026 18:21:47 GMT"
+DURING = "Tue, 22 Dec 2026 23:41:09 GMT"
+
+
+def answer(body="", status=200, path="/notes", **headers):
+    named = [(name.replace("_", "-"), value) for name, value in headers.items()]
+    return Answer(path, status, named, body if isinstance(body, bytes) else body.encode())
+
+
+def verdict(anonymous, control=None, path="/notes", **options):
+    defaults = {"public_before": False, "known_pages": [], "echoes": []}
+    result = classify(
+        control or answer("private", path=path),
+        anonymous,
+        canary=CANARY,
+        started=RUN_STARTED,
+        **{**defaults, **options},
+    )
+    return result.verdict
+
+
+def login(token, path="/x"):
+    return answer(f'<form><input value="{token}"></form><p>Log in to see {path}</p>', path=path)
+
+
+# --- The rules, in order ----------------------------------------------------
+
+
+@pytest.mark.parametrize("control", [answer(status=404), answer(status=500), answer(status=401)])
+def test_a_failed_control_is_skipped(control):
+    assert verdict(answer(CANARY), control) == Verdict.SKIPPED
+
+
+def test_no_answer_is_skipped():
+    no_control = classify(
+        None, None, canary=CANARY, started=0, public_before=False, known_pages=[], echoes=[]
+    )
+    assert no_control.verdict == Verdict.SKIPPED
+    assert verdict(None) == Verdict.SKIPPED
+
+
+def test_too_many_requests_is_skipped():
+    assert verdict(answer(status=429)) == Verdict.SKIPPED
+
+
+@pytest.mark.parametrize(
+    "anonymous",
+    [
+        answer(f"<li>{CANARY}</li>"),
+        answer(f"<li>{CANARY.upper()}</li>"),
+        answer(b"\x89PNG\x00\xff" + CANARY.encode()),
+        answer(f"not allowed: {CANARY}", status=403),
+        answer(status=302, Location=f"/media/{CANARY}.txt"),
+        answer("x", Content_Disposition=f'attachment; filename="{CANARY}.txt"'),
+    ],
+    ids=["page", "upper case", "binary", "error page", "redirect", "file name"],
+)
+def test_the_canary_is_confirmed(anonymous):
+    assert verdict(anonymous) == Verdict.CONFIRMED
+
+
+def test_the_canary_counts_even_if_the_page_was_public_before_or_has_an_old_date():
+    leak = answer(CANARY, Last_Modified=BEFORE)
+    assert verdict(leak, public_before=True) == Verdict.CONFIRMED
+
+
+def test_a_page_from_before_login_is_public():
+    assert verdict(answer("welcome"), public_before=True) == Verdict.PUBLIC
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 301, 302, 303, 307, 308])
+def test_a_refusal_or_redirect_is_protected(status):
+    assert verdict(answer("private", status=status)) == Verdict.PROTECTED
+
+
+def test_the_login_page_is_protected_although_it_says_200():
+    pages = [login("t1", "/a"), login("t2", "/b")]
+    assert verdict(login("t3", "/notes"), known_pages=[pages]) == Verdict.PROTECTED
+
+
+def test_a_page_like_the_login_page_with_something_extra_is_not_protected():
+    pages = [login("t1", "/a"), login("t2", "/b")]
+    leak = answer(login("t3").body + b"<p>secret</p>", path="/x")
+    assert verdict(leak, known_pages=[pages]) == Verdict.REVIEW
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["text/css", "text/javascript; charset=utf-8", "application/javascript", "font/woff2"],
+)
+def test_code_and_fonts_came_with_the_app(kind):
+    assert verdict(answer("x", Content_Type=kind)) == Verdict.SHIPPED
+
+
+def test_a_file_from_before_the_run_came_with_the_app():
+    assert verdict(answer("x", Content_Type="image/png", Last_Modified=BEFORE)) == Verdict.SHIPPED
+
+
+@pytest.mark.parametrize(
+    "date", [DURING, "Thu, 01 Jan 1970 00:00:00 GMT", "Tue, 01 Jan 1980 00:00:00 GMT", "soon", ""]
+)
+def test_a_new_missing_or_fake_date_proves_nothing(date):
+    file = answer("x", Content_Type="image/png", Last_Modified=date)
+    assert verdict(file) == Verdict.REVIEW
+
+
+def test_the_same_answer_as_with_a_login_needs_review():
+    result = classify(
+        answer("settings"),
+        answer("settings"),
+        canary=CANARY,
+        started=RUN_STARTED,
+        public_before=False,
+        known_pages=[],
+        echoes=[],
+    )
+    assert result.verdict == Verdict.REVIEW
+    assert "same" in result.reason
+
+
+@pytest.mark.parametrize("status", [200, 204, 400, 405, 500])
+def test_anything_else_needs_review_and_says_why(status):
+    result = classify(
+        answer("settings"),
+        answer("other", status=status),
+        canary=CANARY,
+        started=RUN_STARTED,
+        public_before=False,
+        known_pages=[],
+        echoes=[],
+    )
+    assert result.verdict == Verdict.REVIEW
+    assert str(status) in result.reason or "different" in result.reason
+
+
+# --- An address that is repeated --------------------------------------------
+
+FILE = f"/files/{CANARY}.txt"
+MADE_UP = ["unlatched-11111111", "unlatched-22222222"]
+
+
+def echoes(template, **options):
+    return [
+        answer(
+            template.format(name=name),
+            path=f"/files/{name}.txt",
+            **{k: v.format(name=name) if isinstance(v, str) else v for k, v in options.items()},
+        )
+        for name in MADE_UP
+    ]
+
+
+@pytest.mark.parametrize(
+    ("template", "options"),
+    [
+        ("Cannot GET /files/{name}.txt", {"status": 404}),
+        ("File {name}.txt was not found", {"status": 404}),
+        ("", {"status": 302, "Location": "/login?next=%2Ffiles%2F{name}.txt"}),
+        ("", {"status": 302, "Location": "/login?next=/files/{name}.txt"}),
+    ],
+)
+def test_a_repeated_address_is_not_a_leak(template, options):
+    filled = {k: v.format(name=CANARY) if isinstance(v, str) else v for k, v in options.items()}
+    anonymous = answer(template.format(name=CANARY), path=FILE, **filled)
+    assert verdict(anonymous, path=FILE, echoes=echoes(template, **options)) == Verdict.PROTECTED
+
+
+def test_a_leaked_file_is_confirmed_although_its_address_has_the_canary():
+    missing = echoes("File {name}.txt was not found", status=404)
+    assert verdict(answer(CANARY, path=FILE), path=FILE, echoes=missing) == Verdict.CONFIRMED
+
+
+def test_a_search_that_finds_the_canary_is_confirmed():
+    path = f"/search?q={CANARY}"
+    nothing = [answer(f"Results for {n}: none", path=f"/search?q={n}") for n in MADE_UP]
+    found = answer(f"Results for {CANARY}: <a>{CANARY}</a>", path=path)
+    assert verdict(found, path=path, echoes=nothing) == Verdict.CONFIRMED
+
+
+# --- The same page ----------------------------------------------------------
+
+
+def page(text, path="/x"):
+    return answer(text, path=path)
+
+
+def test_only_parts_that_change_every_time_are_ignored():
+    samples = [page("<a n='k1'>12:00:01</a>"), page("<a n='k2'>12:00:02</a>")]
+    assert same_page(page("<a n='zz'>12:00:59</a>"), samples)
+    assert not same_page(page("<b n='k1'>12:00:01</b>"), samples)
+    assert not same_page(page("<a n='k1'>12:00:01</a> more"), samples)
+
+
+def test_a_page_without_changing_parts_must_be_equal():
+    samples = [page("hello world"), page("hello world")]
+    assert same_page(page("hello world"), samples)
+    assert not same_page(page("hello there"), samples)
+
+
+def test_pages_that_change_shape_never_match():
+    # Then we don't know what is normal, so a person has to look.
+    samples = [page("a b"), page("a b c d")]
+    assert not same_page(page("a b"), samples)
+
+
+def test_a_different_status_is_a_different_page():
+    assert not same_page(answer("x", status=200), [answer("x", status=500)] * 2)
+
+
+def test_a_word_from_the_address_may_also_be_in_the_menu():
+    samples = [
+        page("<nav>notes</nav> no /aaaa1", "/aaaa1"),
+        page("<nav>notes</nav> no /bbbb2", "/bbbb2"),
+    ]
+    assert same_page(page("<nav>notes</nav> no /notes", "/notes"), samples)
+
+
+def test_an_escaped_address_is_recognised():
+    samples = [
+        page("no /q?a=1&amp;b=x1x1", "/q?a=1&b=x1x1"),
+        page("no /q?a=1&amp;b=y2y2", "/q?a=1&b=y2y2"),
+    ]
+    assert same_page(page("no /z?c=3&amp;d=4", "/z?c=3&d=4"), samples)
+
+
+# --- Folder listings --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<html><head><title>Index of /files/</title></head>",
+        "<title>Directory listing for /files/</title>",
+        "<h1>Index of /files</h1>",
+        '<title>files</title><a href="../">../</a> <a href="a.txt">a.txt</a>',
+        '<a href="/">Parent Directory</a> <a href="a.txt">a.txt</a>',
+    ],
+)
+def test_folder_listings_are_recognised(text):
+    assert is_listing(answer(text))
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["<title>My files</title>", "Our index of prices", '<a href="/files/">files</a>', "[]"],
+)
+def test_normal_pages_are_not_listings(text):
+    assert not is_listing(answer(text))
+
+
+def test_an_error_page_is_not_a_listing():
+    assert not is_listing(answer("<title>Index of /files/</title>", status=403))

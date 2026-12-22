@@ -1,0 +1,163 @@
+"""Decide what a response means. Nothing here sends a request."""
+
+import html
+import re
+from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
+from enum import Enum
+from urllib.parse import quote, unquote
+
+REDIRECTS = (301, 302, 303, 307, 308)
+REFUSALS = (401, 403, 404)
+
+
+class Verdict(Enum):
+    CONFIRMED = "confirmed"
+    REVIEW = "review"
+    PROTECTED = "protected"
+    PUBLIC = "public before login"
+    SHIPPED = "came with the app"
+    SKIPPED = "skipped"
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What the app sent back for one request."""
+
+    path: str
+    status: int
+    headers: list[tuple[str, str]]
+    body: bytes
+
+    def header(self, name: str) -> str:
+        return next((v for n, v in self.headers if n.lower() == name.lower()), "")
+
+    @property
+    def text(self) -> str:
+        """Everything a visitor can read: the page, where it leads and the name of a download."""
+        # latin-1 gives every byte a character, so this also works for images.
+        body = self.body.decode("latin-1")
+        return "\n".join([self.header("Location"), self.header("Content-Disposition"), body])
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status < 300
+
+
+@dataclass(frozen=True)
+class Classified:
+    verdict: Verdict
+    reason: str = ""
+
+
+def classify(
+    control: Answer | None,
+    anonymous: Answer | None,
+    *,
+    canary: str,
+    started: float,
+    public_before: bool,
+    known_pages: list[list[Answer]],
+    echoes: list[Answer],
+) -> Classified:
+    """Compare the answer with a login (`control`) and without one. The first match wins.
+
+    `known_pages` holds samples of the login page and of pages that don't exist, each requested
+    twice. `echoes` holds answers for the same address with a made-up name instead of the canary.
+    `started` is when the run began.
+    """
+    if control is None or control.status >= 400:
+        return Classified(Verdict.SKIPPED, "did not work with your login either")
+    if anonymous is None:
+        return Classified(Verdict.SKIPPED, "no answer without a login")
+    if anonymous.status == 429:
+        return Classified(Verdict.SKIPPED, "the app said there were too many requests")
+    if contains(anonymous, canary) and not (
+        echoes and same_page(anonymous, echoes, also_ignore=[canary])
+    ):
+        return Classified(Verdict.CONFIRMED, f"the answer contains {canary}")
+    if public_before:
+        return Classified(Verdict.PUBLIC)
+    if anonymous.status in REFUSALS or anonymous.status in REDIRECTS:
+        return Classified(Verdict.PROTECTED)
+    if any(same_page(anonymous, samples) for samples in known_pages):
+        return Classified(Verdict.PROTECTED)
+    if anonymous.ok and came_with_the_app(anonymous, started):
+        return Classified(Verdict.SHIPPED)
+    if not anonymous.ok:
+        return Classified(Verdict.REVIEW, f"answers with status {anonymous.status}")
+    if anonymous.body == control.body:
+        return Classified(Verdict.REVIEW, "gives the same answer as with your login")
+    return Classified(Verdict.REVIEW, "gives a different answer than with your login")
+
+
+def contains(answer: Answer, canary: str) -> bool:
+    return canary.lower() in answer.text.lower()
+
+
+# --- The same page ----------------------------------------------------------
+
+
+def same_page(answer: Answer, samples: list[Answer], also_ignore: list[str] | None = None) -> bool:
+    """Tell if this is the page in `samples`, apart from what changes on every request.
+
+    The samples are the same page, requested more than once. Whatever differs between them changes
+    every time, for example a token or the time. All the rest must be equal.
+    """
+    if any(sample.status != answer.status for sample in samples):
+        return False
+    # Error and login pages often repeat the address, so leave out the addresses of all of them.
+    addresses = {name for a in [answer, *samples] for name in _address_forms(a.path)}
+    ignore = sorted([*addresses, *(also_ignore or [])], key=len, reverse=True)
+    words, *sample_words = (_words(a.text, ignore) for a in [answer, *samples])
+    if any(len(other) != len(words) for other in sample_words):
+        return False
+    return all(
+        word == options[0] or len(set(options)) > 1
+        for word, *options in zip(words, *sample_words, strict=True)
+    )
+
+
+def _address_forms(path: str) -> set[str]:
+    """List how a page can write its own address: in full, only the name, and escaped."""
+    without_query = path.partition("?")[0]
+    forms = {path, without_query, without_query.rstrip("/").rpartition("/")[2]}
+    forms |= {part.partition("=")[2] for part in path.partition("?")[2].split("&")}
+    forms |= {unquote(form) for form in forms}
+    forms |= {quote(form, safe="") for form in forms} | {quote(form) for form in forms}
+    forms |= {html.escape(form) for form in forms}
+    # Short ones, such as `/` or `id`, would match all over the page.
+    return {form for form in forms if len(form) > 3}
+
+
+def _words(text: str, ignore: list[str]) -> list[str]:
+    if ignore:
+        text = re.sub("|".join(map(re.escape, ignore)), "\0", text, flags=re.IGNORECASE)
+    return re.findall(r"[^\s<>\"'=&;:,(){}\[\]]+|[\s<>\"'=&;:,(){}\[\]]", text)
+
+
+# --- Files that came with the app -------------------------------------------
+
+
+def came_with_the_app(answer: Answer, started: float) -> bool:
+    """Tell if this file can't hold the user's data, because it is older than the sandbox."""
+    kind = answer.header("Content-Type").partition(";")[0].strip().lower()
+    if kind == "text/css" or kind.endswith("javascript") or kind.startswith("font/"):
+        return True
+    try:
+        modified = parsedate_to_datetime(answer.header("Last-Modified"))
+    except ValueError:
+        return False
+    # Some apps send 1970 or 1980 for live pages, so such a date proves nothing.
+    return modified.year > 1980 and modified.timestamp() < started - 1
+
+
+# --- Folder listings --------------------------------------------------------
+
+
+def is_listing(answer: Answer) -> bool:
+    """Recognise the page a web server makes when a folder has no page of its own."""
+    text = answer.text
+    title = r"<(title|h1)>\s*(index of|directory listing|listing directory|directory:)\s"
+    parent = r"<a [^>]*href=\"?(\.\./?\"|[^>]*>\s*parent directory)"
+    return answer.ok and any(re.search(p, text, re.IGNORECASE) for p in (title, parent))
