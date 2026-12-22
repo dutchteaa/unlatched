@@ -115,7 +115,10 @@ def test_the_whole_flow(state_dir, monkeypatch):
     seen = {}
 
     def before_login(url):
-        assert httpx.get(f"{url}/login").text == "hello from tiny"
+        home = httpx.get(url).text
+        assert 'href="/login"' in home
+        login = httpx.get(f"{url}/login").text
+        assert '<form method="post" action="/login"' in login
         # APP_URL was the live address. The replacement must point at the sandbox.
         assert httpx.get(f"{url}/away").headers["location"] == f"{url}/login"
         [seen["run"]] = [p.name for p in state_dir.iterdir()]
@@ -123,17 +126,23 @@ def test_the_whole_flow(state_dir, monkeypatch):
 
     def logged_in(url):
         link = re.search(r"http://\S+/__unlatched__/canary\.txt", person.screen)[0]
-        with httpx.Client() as browser:
-            browser.post(f"{url}/login", content="password=x")
-            browser.post(f"{url}/note", content=httpx.get(link).content)
-            browser.get(f"{url}/notes")
-            browser.get(f"{url}/notes")
+        canary = httpx.get(link).text
+        page = browser.post(f"{url}/login", data={"name": "me", "password": "x"})
+        assert page.url.path == "/notes"
+        assert 'action="/logout"' in page.text
+        assert canary in browser.post(f"{url}/note", data={"text": canary}).text
+        page = browser.post(f"{url}/upload", files={"file": (f"{canary}.txt", canary)})
+        assert f'href="/files/{canary}.txt"' in page.text
+        assert browser.get(f"{url}/files/{canary}.txt").text == canary
+        assert httpx.get(f"{url}/files/{canary}.txt").status_code == 401
 
     def after_logout(url):
-        httpx.post(f"{url}/logout")
+        assert browser.post(f"{url}/logout").url.path == "/login"
+        assert browser.get(f"{url}/notes").status_code == 401
 
     person = FakePerson(steps=[before_login, logged_in, after_logout])
-    run_app(TINY, person)
+    with httpx.Client(follow_redirects=True) as browser:
+        run_app(TINY, person)
 
     assert person.steps == []
     assert "https://tiny.example.com" in person.screen
@@ -145,10 +154,10 @@ def test_the_whole_flow(state_dir, monkeypatch):
     assert "private window" in ready
     assert "anyway?" not in ready
     summary = ready.partition("Recorded")[2]
-    assert "before login: 2 requests, 2 different pages to test" in summary
-    assert "logged in: 4 requests, 1 different page to test" in summary
-    assert "after logout: 1 request, 0 different pages to test" in summary
-    assert "2 skipped: can change something (POST)" in summary
+    assert "before login: 3 requests, 3 different pages to test" in summary
+    assert "logged in: 8 requests, 2 different pages to test" in summary
+    assert "3 skipped: can change something (POST)" in summary
+    assert "after logout: 3 requests, 2 different pages to test" in summary
     # Rule 7: this version has no checks, so it must not look like a clean result.
     assert "did not look for leaks" in summary
     assert docker_objects(seen["run"]) == []
@@ -187,7 +196,7 @@ def test_keep_leaves_the_app_running_until_clean(state_dir):
     run_app(TINY, person, keep=True)
     [run] = [p.name for p in state_dir.iterdir()]
     try:
-        assert httpx.get(address(person)).text == "hello from tiny"
+        assert "hello from tiny" in httpx.get(address(person)).text
         assert f"unlatched clean {run}" in person.screen
         assert CliRunner().invoke(app, ["clean", run], input="n\n").exit_code == 0
         assert docker_objects(run)

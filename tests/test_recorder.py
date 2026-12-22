@@ -42,11 +42,13 @@ def test_a_request_is_recorded_with_its_credentials(tiny):
 
 def test_passwords_and_pages_are_not_recorded(tiny):
     run_id, url = tiny
+    page_text = "Any name and password works"
+    assert page_text in httpx.get(f"{url}/login").text
     httpx.post(f"{url}/login", content="password=hunter2hunter2")
     assert recorded(run_id, "/login").method == "POST"
     text = sandbox.recording_file(run_id).read_text()
     assert "hunter2" not in text
-    assert "welcome" not in text
+    assert page_text not in text
 
 
 def test_startup_and_replays_are_not_recorded(tiny):

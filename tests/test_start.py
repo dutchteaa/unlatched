@@ -49,7 +49,7 @@ def host_service(address):
 
 def test_the_app_answers_on_the_printed_address(tiny):
     _, url = tiny
-    assert httpx.get(url).text == "hello from tiny"
+    assert "hello from tiny" in httpx.get(url).text
 
 
 def test_containers_find_each_other_by_their_old_names(tiny):
