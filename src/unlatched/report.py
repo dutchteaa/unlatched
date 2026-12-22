@@ -1,0 +1,251 @@
+"""Turn the results into a report for the terminal, Markdown and JSON."""
+
+import json
+import shlex
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+from unlatched.classify import Result, Verdict
+from unlatched.compose import Change
+from unlatched.replay import LoggedOutCheck, LogoutCheck
+
+SHOWN = 10  # addresses per finding in the terminal
+
+LEAK = (
+    "Anyone can read this without logging in",
+    "The answer contains the text we saved in the app while logged in, so other private data is "
+    "probably readable too. Did you or the app publish this on purpose? Then you can ignore it.",
+)
+OPEN_PAGE = (
+    "Answers without a login",
+    "This may be meant for everyone, such as a logo. Open it in a private window and decide "
+    "whether everyone may see it.",
+)
+OUR_LISTING = (
+    "Anyone can list the uploaded files",
+    "The app shows a list of files in this folder, including the one we uploaded. That makes "
+    "private files easy to find.",
+)
+LISTING = (
+    "Shows a list of files",
+    "Anyone can see which files are in this folder. Check that nothing private is in it.",
+)
+OLD_SESSION = (
+    "You stay logged in after logging out",
+    "The app still accepts the old session after a logout. If someone copied it, for example on a "
+    "shared computer, logging out does not stop them.",
+)
+
+
+@dataclass(frozen=True)
+class Finding:
+    verdict: Verdict
+    title: str
+    why: str
+    reason: str
+    paths: list[str]
+    curl: str
+
+
+@dataclass
+class Report:
+    app: str
+    created: str
+    opened_by: str
+    findings: list[Finding]
+    tested: int
+    verdicts: Counter
+    skipped: Counter
+    logout: str
+    session_ended: bool
+    host_power: list[str] = field(default_factory=list)
+
+    @property
+    def found(self) -> bool:
+        return bool(self.findings)
+
+    @property
+    def confirmed(self) -> bool:
+        return any(f.verdict == Verdict.CONFIRMED for f in self.findings)
+
+
+def build_report(
+    *,
+    app: str,
+    url: str,
+    logged_out: LoggedOutCheck,
+    listings: list[Result],
+    logout: LogoutCheck,
+    changes: list[Change],
+    opened_by: str,
+) -> Report:
+    findings = [
+        *_group(logged_out.results, url, LEAK, OPEN_PAGE),
+        *_group(listings, url, OUR_LISTING, LISTING),
+    ]
+    if logout.still_open:
+        reason = f"{len(logout.still_open)} of {logout.tested} private pages still open"
+        if logout.token_expires:
+            expires = datetime.fromtimestamp(logout.token_expires, UTC)
+            reason += f", probably until the token expires on {expires:%Y-%m-%d %H:%M} UTC"
+        curl = _curl(url, logout.still_open[0]) + " -H 'Cookie: <your-session-cookie>'"
+        findings.append(Finding(Verdict.CONFIRMED, *OLD_SESSION, reason, logout.still_open, curl))
+    findings.sort(key=lambda f: f.verdict != Verdict.CONFIRMED)
+
+    skipped = Counter(logged_out.skipped)
+    skipped.update(r.reason for r in logged_out.results if r.verdict == Verdict.SKIPPED)
+    verdicts = Counter(r.verdict for r in logged_out.results if r.verdict != Verdict.SKIPPED)
+    if logout.not_tested:
+        after = f"not tested: {logout.not_tested}"
+    elif logout.still_open:
+        after = "the old session still works"
+    else:
+        after = f"the old session stopped working ({logout.tested} pages tested)"
+    return Report(
+        app=app,
+        created=f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
+        opened_by=opened_by,
+        findings=findings,
+        tested=verdicts.total() + len(listings),
+        verdicts=verdicts,
+        skipped=skipped,
+        logout=after,
+        session_ended=logged_out.session_ended,
+        host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
+    )
+
+
+def _group(results: list[Result], url: str, confirmed: tuple, review: tuple) -> list[Finding]:
+    """Put pages with the same problem together, so ten pages don't look like ten problems."""
+    groups: dict[tuple[Verdict, str], list[str]] = {}
+    for result in results:
+        if result.verdict in (Verdict.CONFIRMED, Verdict.REVIEW):
+            groups.setdefault((result.verdict, result.reason), []).append(result.path)
+    return [
+        Finding(
+            verdict,
+            *(confirmed if verdict == Verdict.CONFIRMED else review),
+            reason,
+            list(dict.fromkeys(paths)),
+            _curl(url, paths[0]),
+        )
+        for (verdict, reason), paths in groups.items()
+    ]
+
+
+def _curl(url: str, path: str) -> str:
+    return f"curl {shlex.quote(url + path)}"
+
+
+# --- Text that all formats share --------------------------------------------
+
+
+def _conclusion(report: Report) -> str:
+    if report.tested == 0:
+        return "Nothing was tested, so this says nothing about the app."
+    if report.findings:
+        confirmed = sum(f.verdict == Verdict.CONFIRMED for f in report.findings)
+        return (
+            f"{confirmed} confirmed and {len(report.findings) - confirmed} to review, "
+            f"in the {report.tested} requests we tested."
+        )
+    return f"Nothing found in the {report.tested} requests we tested."
+
+
+def _details(report: Report) -> list[str]:
+    tested = ", ".join(f"{count} {verdict.value}" for verdict, count in report.verdicts.items())
+    skipped = ", ".join(f"{count} {why}" for why, count in report.skipped.items())
+    lines = [
+        f"Opened by: {report.opened_by}",
+        f"Tested without a login: {tested or 'nothing'}",
+        f"Skipped: {skipped or 'nothing'}",
+        f"After logout: {report.logout}",
+    ]
+    if report.session_ended:
+        lines.append(
+            "Careful: the session ended during the test, so some pages may not be tested well"
+        )
+    if report.host_power:
+        lines.append(
+            f"The app asks for power over your machine: {', '.join(report.host_power)}. "
+            "We removed that for the test"
+        )
+    return lines
+
+
+PRIVATELY = (
+    "Please report a confirmed problem privately to the makers of the app. Look for a security "
+    "policy in their repository. A public issue would tell everyone before it is fixed."
+)
+KEEP = "The commands only work while the sandbox runs. Use --keep to leave it on."
+
+
+# --- Formats ----------------------------------------------------------------
+
+
+def to_text(report: Report) -> str:
+    lines = [f"Result: {_conclusion(report)}"]
+    for finding in report.findings:
+        lines += ["", f"{finding.verdict.name}: {finding.title}", f"  {finding.why}", ""]
+        lines.append(f"  What we saw: {finding.reason}")
+        lines += [f"    {path}" for path in finding.paths[:SHOWN]]
+        if len(finding.paths) > SHOWN:
+            lines.append(f"    and {len(finding.paths) - SHOWN} more")
+        lines.append(f"  Try it: {finding.curl}")
+    lines += ["", *_details(report)]
+    if report.findings:
+        lines += ["", KEEP]
+    if report.confirmed:
+        lines.append(PRIVATELY)
+    return "\n".join(lines)
+
+
+def to_markdown(report: Report) -> str:
+    lines = [f"# unlatched report: {_code(report.app)}", "", f"{report.created}", ""]
+    lines += [f"**{_conclusion(report)}**", ""]
+    for finding in report.findings:
+        lines += [f"## {finding.verdict.value.capitalize()}: {finding.title}", "", finding.why, ""]
+        lines += [f"What we saw: {_code(finding.reason)}", ""]
+        lines += [f"- {_code(path)}" for path in finding.paths]
+        lines += ["", "```bash", finding.curl, "```", ""]
+    lines += ["## Details", "", *(f"- {line}" for line in _details(report)), ""]
+    if report.findings:
+        lines += [KEEP, ""]
+    if report.confirmed:
+        lines += [PRIVATELY, ""]
+    return "\n".join(lines)
+
+
+def _code(text: str) -> str:
+    # Addresses come from the app. Two backticks keep one inside from ending the code.
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
+
+
+def to_json(report: Report) -> str:
+    return json.dumps(
+        {
+            "app": report.app,
+            "created": report.created,
+            "opened_by": report.opened_by,
+            "conclusion": _conclusion(report),
+            "tested": report.tested,
+            "verdicts": {verdict.value: count for verdict, count in report.verdicts.items()},
+            "skipped": dict(report.skipped),
+            "after_logout": report.logout,
+            "session_ended": report.session_ended,
+            "host_power": report.host_power,
+            "findings": [
+                {
+                    "verdict": finding.verdict.value,
+                    "title": finding.title,
+                    "why": finding.why,
+                    "reason": finding.reason,
+                    "paths": finding.paths,
+                    "curl": finding.curl,
+                }
+                for finding in report.findings
+            ],
+        },
+        indent=2,
+    )
