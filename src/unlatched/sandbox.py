@@ -42,7 +42,13 @@ class SandboxError(Exception):
 def _run(args: list[str], *, env: dict | None = None, show: bool = False):
     """Run a command. Its own session keeps Ctrl+C from also killing a cleanup command."""
     return subprocess.run(
-        args, env=env, capture_output=not show, text=True, start_new_session=True, check=False
+        args,
+        env=env,
+        capture_output=not show,
+        encoding="utf-8",
+        errors="replace",  # app logs can contain anything
+        start_new_session=True,
+        check=False,
     )
 
 
@@ -297,7 +303,9 @@ def app_logs(run_id: str, lines: int = 20) -> str:
         container, _, service = line.partition(" ")
         if service != PROXY_SERVICE:
             result = _run(["docker", "logs", "--tail", str(lines), container])
-            parts.append(f"--- {service} ---\n{(result.stdout + result.stderr).strip()}")
+            # Control characters could change the user's terminal, so leave them out.
+            text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", result.stdout + result.stderr)
+            parts.append(f"--- {service} ---\n{text.strip()}")
     return "\n".join(parts)
 
 

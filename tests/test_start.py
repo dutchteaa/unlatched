@@ -272,3 +272,13 @@ def test_the_likely_cause_is_named(logs, key):
 
 def test_no_cause_is_invented():
     assert sandbox.likely_cause("Operation not permitted", CHANGES[:1]) is None
+
+
+def test_app_logs_can_not_control_the_terminal(run_id, tmp_path):
+    code = "print('\\x1b]0;title\\x07 \\x1b[31mred \\x9b2J caf\\xe9'); raise SystemExit(1)"
+    with pytest.raises(SandboxError):
+        start(run_id, broken(tmp_path, code))
+    logs = sandbox.app_logs(run_id)
+    assert "red" in logs
+    assert "café" in logs
+    assert not set(logs) & {"\x1b", "\x07", "\x9b"}
