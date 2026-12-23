@@ -1,6 +1,6 @@
 # Changelog
 
-**Not released yet**
+## 0.2.1 - 2026-12-23
 
 - A test that got no further than the start page doesn't end with "Nothing found" anymore. It says that too little was tested, with exit code `2`.
 - After a confirmed finding, the report first asks you to check if the app is meant to work that way, before you report it to its makers.
