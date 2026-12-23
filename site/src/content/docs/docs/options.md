@@ -67,6 +67,18 @@ Leave the app running after the report, so you can try the `curl` commands. Remo
 unlatched docker-compose.yml --keep
 ```
 
+### `--compare`
+
+Show what is new since an earlier report, for example after an update of the app. Give it the JSON file of that report.
+
+```bash
+unlatched docker-compose.yml --compare unlatched-report.json
+```
+
+New findings come first, with the full explanation. What stayed the same is one line. unlatched reads the old report before it starts, so the new one can have the same name.
+
+With this option, the exit code is only `1` if something **new** was found. [Compare with an earlier report](../report/#compare-with-an-earlier-report) explains the rest.
+
 ### `--output`
 
 The folder for the report. Without this, it is the folder you are in.
@@ -93,6 +105,6 @@ For use in scripts:
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Nothing found in the requests that were tested |
-| `1` | Something was found, confirmed or review |
+| `0` | Nothing found in the requests that were tested. With `--compare`: nothing new |
+| `1` | Something was found, confirmed or review. With `--compare`: something new |
 | `2` | The test failed, so it says nothing about the app |

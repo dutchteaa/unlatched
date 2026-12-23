@@ -68,6 +68,7 @@ src/unlatched/
   replay.py     send requests with, without and with old credentials
   classify.py   decide what a response means (pure functions)
   well_known.py the fixed list of addresses for check 6 (pure functions)
+  compare.py    read an earlier report and compare with it (pure functions)
   report.py     terminal, Markdown and JSON output
 tests/
   apps/leaky/   small app with one bug per check
@@ -209,8 +210,18 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - `--keep` leaves the sandbox running so the `curl` commands work. `unlatched clean` removes leftovers.
 - Show which other servers the app looked up, and which ones its pages load something from. This is information and never a finding: it doesn't change the exit code, and the text doesn't say that it is bad. Say what we can't see: servers with a fixed address, and what the app only does after a while. No lookups means "looked up no names during this test", never "contacts nobody".
 - If something is confirmed, tell the user to report it privately to the project and link to its security policy if known. Don't suggest a public issue.
-- Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed.
+- Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed. With `--compare`, `1` means that something new was found.
 - Recordings contain working sessions. Store them in a `0700` folder and delete them on cleanup.
+
+### Compare with an earlier report
+
+`--compare <report.json>` shows what is new, the same, gone or not tested this time. Read the old report before the run starts, because the new one can replace it.
+
+- Two runs on the same app must show no difference. Every run makes up new ids, file names and canaries, so compare the check and the shape of the address. Never compare the reason, the port or the title.
+- A finding is only **gone** if we asked for that address again and it was closed. Otherwise it is **not tested this time**. Never say that a problem is solved because the browser didn't come across the page.
+- A review that is confirmed now is new. The other way around is the same, because we already knew that the address is open.
+- If the earlier run didn't test the address of a new finding, say so: then it may not come from the update.
+- Raise `format` in the JSON when older reports can't be read the same way anymore. Refuse other formats with a clear message and exit code `2`, before anything starts.
 
 ## Testing
 

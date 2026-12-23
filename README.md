@@ -152,10 +152,11 @@ It is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
 | `--service`, `--port` | Choose what to open, if unlatched can't tell |
 | `--env-file` | Test values for variables in the compose file. **Never use your real `.env`** |
 | `--keep` | Leave the app running, so you can try the `curl` commands. `unlatched clean` removes it |
+| `--compare` | An earlier `unlatched-report.json`, to see what is new since then. For example after an update |
 | `--output` | Folder for the report |
 | `--yes` | Don't ask any questions, for example in a script |
 
-Exit codes: `0` nothing found, `1` something found, `2` the test failed.
+Exit codes: `0` nothing found, `1` something found, `2` the test failed. With `--compare`, `1` means that something new was found.
 
 ## What it does not test
 
