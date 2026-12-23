@@ -417,10 +417,16 @@ class _KnownPages:
 # --- Check 2: open folder listings ------------------------------------------
 
 
-def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> list[Result]:
+@dataclass
+class ListingCheck:
+    results: list[Result] = field(default_factory=list)  # only the folders that show a list
+    closed: list[str] = field(default_factory=list)
+
+
+def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> ListingCheck:
     """Request the folders above every recorded file, without a login."""
     before = before_login(recorded)
-    results = []
+    check = ListingCheck()
     for phase, exchanges in recorded.items():
         if phase.account is None:
             continue
@@ -437,13 +443,16 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> li
         folders = {folder: file for file in files for folder in _folders_above(file.path)}
         for folder, file in sorted(folders.items(), key=lambda item: item[0]):
             answer = replayer.get(folder, without_login(file, before))
-            if answer is None or not is_listing(answer):
+            if answer is None:
+                continue
+            if not is_listing(answer):
+                check.closed.append(folder)
                 continue
             ours = next((name for name in names if contains(answer, name)), None)
             verdict = Verdict.CONFIRMED if ours else Verdict.REVIEW
             reason = f"the list of files contains {ours}" if ours else "shows a list of files"
-            results.append(Result(folder, verdict, reason, phase.account))
-    return results
+            check.results.append(Result(folder, verdict, reason, phase.account))
+    return check
 
 
 def _folders_above(path: str) -> list[str]:
@@ -527,6 +536,7 @@ def token_expiry(session: Session) -> float | None:
 class OtherAccountCheck:
     results: list[Result] = field(default_factory=list)  # only the pages that the other can open
     tested: int = 0  # private pages with our text in them
+    closed: list[str] = field(default_factory=list)  # the ones that stayed private
     not_tested: str | None = None  # why
     credential: str = "Cookie"  # the header that keeps the other account logged in
 
@@ -555,12 +565,13 @@ def check_other_account(
         if answer is None or answer.status == 429:
             continue
         check.tested += 1
-        if not contains(answer, canary):
-            continue
-        if canary in unquote(page.path):
+        leaks = contains(answer, canary)
+        if leaks and canary in unquote(page.path):
             echoes = _echoes(replayer, page.path, headers, canary)
-            if echoes and same_page(answer, echoes, also_ignore=[canary]):
-                continue
+            leaks = not (echoes and same_page(answer, echoes, also_ignore=[canary]))
+        if not leaks:
+            check.closed.append(page.path)
+            continue
         if shared:
             verdict, reason = Verdict.REVIEW, f"the second account also came across {canary} itself"
         else:
@@ -595,6 +606,7 @@ def _gets_in(replayer: Replayer, first: LoggedOutCheck, second: list[Exchange]) 
 class WellKnownCheck:
     results: list[Result] = field(default_factory=list)  # only the ones that are open
     asked: int = 0
+    closed: list[str] = field(default_factory=list)
 
 
 def check_well_known(replayer: Replayer, recorded: Recorded) -> WellKnownCheck:
@@ -615,11 +627,13 @@ def check_well_known(replayer: Replayer, recorded: Recorded) -> WellKnownCheck:
             continue
         check.asked += 1
         shows = what_it_shows(address, answer)
+        if shows:
+            # An app can show the same page on every address, also one with exactly this text.
+            pages = pages or _KnownPages(replayer, before)
+            if any(same_page(answer, samples) for samples in pages.like(address.path, headers)):
+                shows = None
         if not shows:
-            continue
-        # An app can show the same page on every address, also one with exactly this text.
-        pages = pages or _KnownPages(replayer, before)
-        if any(same_page(answer, samples) for samples in pages.like(address.path, headers)):
+            check.closed.append(address.path)
             continue
         verdict = Verdict.CONFIRMED if address.kind == Kind.SOURCE else Verdict.REVIEW
         check.results.append(Result(address.path, verdict, shows, account=None))

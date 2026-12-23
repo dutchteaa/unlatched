@@ -25,6 +25,7 @@ from unlatched.automatic import (
     logins_from_logs,
 )
 from unlatched.classify import Verdict
+from unlatched.compare import compare, load_report
 from unlatched.record import Contacted
 from unlatched.run import Options, run_app
 from unlatched.sandbox import SandboxError
@@ -32,6 +33,9 @@ from unlatched.sandbox import SandboxError
 APPS = Path(__file__).parent / "apps"
 LEAKY = APPS / "leaky" / "docker-compose.yml"
 TIGHT = APPS / "tight" / "docker-compose.yml"
+# From an earlier run on `leaky`. If you add a bug to that app, make a new one:
+# uv run unlatched tests/apps/leaky/docker-compose.yml --output <folder>
+EARLIER = Path(__file__).parent / "data" / "leaky-report.json"
 
 
 # --- The words it looks for -------------------------------------------------
@@ -317,6 +321,11 @@ def test_both_apps_are_the_same_apart_from_the_switch():
     assert leaky == tight
 
 
+def compared_with_earlier(report):
+    old = load_report(EARLIER)
+    return compare(old, report.findings, report.pages, report.closed, report.images)
+
+
 @pytest.mark.docker
 def test_every_bug_in_leaky_is_found(state_dir):
     person = FakePerson(interactive=False)
@@ -347,6 +356,11 @@ def test_every_bug_in_leaky_is_found(state_dir):
     assert found == {}
     assert list(state_dir.iterdir()) == []
 
+    # Another run made up other ids, names and canaries, and that is not a difference.
+    compared = compared_with_earlier(report)
+    assert (compared.new, compared.gone, compared.not_tested) == ([], [], [])
+    assert len(compared.same) == len(report.findings)
+
 
 @pytest.mark.docker
 def test_nothing_is_found_in_tight():
@@ -361,6 +375,14 @@ def test_nothing_is_found_in_tight():
     assert report.other_accounts == "not tested: could not create a second account"
     assert report.well_known_addresses == "none of the 13 answered"
     assert report.contacted == Contacted(services={}, pages=[])
+
+    # Compared with the app with bugs, everything that we could test is solved.
+    compared = compared_with_earlier(report)
+    assert (compared.new, compared.same) == ([], [])
+    assert len(compared.gone) == 9
+    # Nobody could make a second account here, so this one is not called solved.
+    [left] = compared.not_tested
+    assert left.title == "Other accounts can open your private pages"
 
 
 @pytest.mark.docker

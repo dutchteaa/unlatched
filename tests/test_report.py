@@ -10,7 +10,13 @@ from unlatched.automatic import StrangerCheck
 from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
 from unlatched.record import Contacted
-from unlatched.replay import LoggedOutCheck, LogoutCheck, OtherAccountCheck, WellKnownCheck
+from unlatched.replay import (
+    ListingCheck,
+    LoggedOutCheck,
+    LogoutCheck,
+    OtherAccountCheck,
+    WellKnownCheck,
+)
 from unlatched.report import build_report, save_report, to_json, to_markdown, to_text
 
 URL = "http://127.0.0.1:4000"
@@ -20,14 +26,14 @@ def result(path, verdict, reason=""):
     return Result(path, verdict, reason, "account 1")
 
 
-def report(results=(), listings=(), logout=None, **options):
+def report(results=(), listings=None, logout=None, **options):
     check = LoggedOutCheck(results=list(results), skipped=options.pop("skipped", Counter()))
     check.session_ended = options.pop("session_ended", False)
     return build_report(
         app="docker-compose.yml",
         url=URL,
         logged_out=check,
-        listings=list(listings),
+        listings=listings or ListingCheck(),
         logout=logout or LogoutCheck(tested=1),
         **{
             "changes": [],
@@ -38,6 +44,7 @@ def report(results=(), listings=(), logout=None, **options):
             "others": OtherAccountCheck(not_tested="found no sign-up page"),
             "well_known": WellKnownCheck(asked=13),
             "contacted": Contacted(services={}, pages=[]),
+            "images": [],
             **options,
         },
     )
@@ -275,8 +282,9 @@ def test_what_another_account_could_not_do_is_shown_too(write):
     assert "Second account: not tested: found no sign-up page" in text
 
 
-def well_known(*pages):
-    return WellKnownCheck([Result(*page, account=None) for page in pages], asked=13)
+def well_known(*pages, closed=()):
+    found = [Result(*page, account=None) for page in pages]
+    return WellKnownCheck(found, asked=13, closed=list(closed))
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
@@ -353,7 +361,7 @@ def test_a_long_list_of_servers_is_cut_off_on_the_screen():
 
 def test_listings_are_findings_too():
     listing = result("/files/", Verdict.CONFIRMED, "the list of files contains unlatched-1.txt")
-    built = report([FINE], [listing])
+    built = report([FINE], ListingCheck([listing]))
     assert built.found
     assert built.tested == 2
     assert "list" in built.findings[0].title.lower()
@@ -399,7 +407,7 @@ def test_the_saved_report_has_no_control_characters():
 def test_json_says_which_format_it_has():
     # A later version can then tell if it understands an old report, and doesn't have to guess.
     data = json.loads(to_json(report([FINE])))
-    assert data["format"] == 1
+    assert data["format"] == 2
     assert next(iter(data)) == "format"
 
 

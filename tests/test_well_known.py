@@ -76,7 +76,9 @@ def test_the_same_address_with_other_text_is_nothing(web, path, text):
 @pytest.mark.parametrize("status", [401, 403, 404, 302, 500])
 def test_a_refusal_is_closed(web, status):
     web.pages["/metrics"] = (status, {}, EXAMPLES["/metrics"])
-    assert run(web).results == []
+    result = run(web)
+    assert result.results == []
+    assert "/metrics" in result.closed
 
 
 def test_an_app_that_shows_the_same_page_everywhere_is_nothing(web):

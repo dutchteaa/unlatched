@@ -12,11 +12,13 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from conftest import TINY, FakePerson, address, docker_objects, eventually
+from test_report import FINE, LEAK, report
 from typer.testing import CliRunner
 
 from unlatched import cli, sandbox
 from unlatched.cli import app
 from unlatched.compose import ComposeError
+from unlatched.report import to_json
 from unlatched.run import Options, run_app, tunnel_command
 
 UNLATCHED = [sys.executable, "-m", "unlatched.cli", "--manual"]
@@ -78,6 +80,34 @@ def test_a_report_that_can_not_be_saved_does_not_hide_the_result(monkeypatch, tm
     result = CliRunner().invoke(app, ["a.yml", "--yes", "--output", str(tmp_path / "file")])
     assert "Could not save the report" in result.output
     assert result.exit_code == 1
+
+
+def test_a_wrong_report_to_compare_with_stops_before_anything_starts(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "run_app", lambda *args: pytest.fail("the app was started"))
+    for name in ("gone.json", "docker-compose.yml"):
+        (tmp_path / "docker-compose.yml").write_text("services: {}")
+        result = CliRunner().invoke(app, ["a.yml", "--yes", "--compare", str(tmp_path / name)])
+        assert result.exit_code == 2
+        assert name in result.output
+
+
+def test_the_old_report_is_read_before_the_new_one_replaces_it(monkeypatch, tmp_path):
+    # Both have the same name, unless the user chooses another folder.
+    old = tmp_path / "unlatched-report.json"
+    old.write_text(to_json(report([LEAK])))
+    seen = []
+
+    def run(file, person, options):
+        seen.append(options.compare)
+        return report([FINE])
+
+    monkeypatch.setattr(cli, "run_app", run)
+    result = CliRunner().invoke(
+        app, ["a.yml", "--yes", "--compare", str(old), "--output", str(tmp_path)]
+    )
+    assert result.exit_code == 0
+    assert [f.paths for f in seen[0].findings] == [[LEAK.path]]
+    assert json.loads(old.read_text())["findings"] == []
 
 
 def test_options_work_before_the_file_name():

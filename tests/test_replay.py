@@ -371,7 +371,14 @@ def folders(web, *paths, canary_in=()):
     logged_in = [get(p, COOKIE, canary_received=p in canary_in) for p in paths]
     replayer = Replayer(web.url, pause=0)
     results = check_listings(replayer, {BEFORE: [], ALICE: logged_in}, canary=CANARY)
-    return {r.path: r.verdict for r in results}
+    return {r.path: r.verdict for r in results.results}
+
+
+def test_a_folder_that_shows_no_list_is_remembered_as_closed(web):
+    web.pages["/media/"] = listing("a.png")
+    files = [get("/media/x/a.png", COOKIE)]
+    check = check_listings(Replayer(web.url, pause=0), {BEFORE: [], ALICE: files}, canary=CANARY)
+    assert check.closed == ["/media/x/"]
 
 
 def test_a_listing_with_the_canary_file_is_confirmed(web):

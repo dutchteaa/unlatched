@@ -90,6 +90,13 @@ def pull_images(images: list[str]) -> None:
             raise SandboxError(f"Could not download the image {image}.")
 
 
+def image_digest(image: str) -> str:
+    """Return which version of an image this is. The name stays the same after an update."""
+    found = json.loads(docker("image", "inspect", image))[0]
+    # An image that was built on this machine only has an id.
+    return next((d.partition("@")[2] for d in found.get("RepoDigests") or []), found["Id"])
+
+
 # --- Reading the compose file -----------------------------------------------
 
 

@@ -5,15 +5,19 @@ import re
 import shlex
 import textwrap
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from unlatched.automatic import StrangerCheck
+from unlatched.automatic import COMMON_LOGINS, StrangerCheck
+from unlatched.browser import REFUSED
 from unlatched.classify import Result, Verdict
+from unlatched.compare import FORMAT, Check, Comparison, Page
 from unlatched.compose import Change
 from unlatched.record import CHANGES, LIVE, Contacted
 from unlatched.replay import (
+    ListingCheck,
     LoggedOutCheck,
     LogoutCheck,
     OtherAccountCheck,
@@ -24,7 +28,6 @@ from unlatched.sandbox import printable
 from unlatched.well_known import KINDS, Kind
 
 SHOWN = 10  # addresses per finding in the terminal
-FORMAT = 1  # of the JSON report. Raise it when older reports can't be read the same way anymore
 
 LEAK = (
     "Anyone can read this without logging in",
@@ -118,8 +121,14 @@ class Finding:
     why: str
     reason: str
     paths: list[str]
-    curl: str = ""
+    check: Check
+    url: str
+    login: str = ""  # what the curl command needs to be logged in
     steps: str = ""  # what to do in a browser, for what one curl command can't show
+
+    @property
+    def curl(self) -> str:
+        return "" if self.steps else f"curl {shlex.quote(self.url + self.paths[0])}{self.login}"
 
 
 @dataclass
@@ -141,10 +150,15 @@ class Report:
     contacted: Contacted
     untested_ports: list[str] = field(default_factory=list)
     host_power: list[str] = field(default_factory=list)
+    pages: list[Page] = field(default_factory=list)  # every address we tested
+    closed: set[Check] = field(default_factory=set)  # checks of the whole app that found nothing
+    images: list[dict[str, str]] = field(default_factory=list)  # which version of the app this was
+    comparison: Comparison | None = None  # with an earlier report
 
     @property
     def found(self) -> bool:
-        return bool(self.findings)
+        """Tell if there is something to look at. After a comparison, that is only what is new."""
+        return bool(self.comparison.new if self.comparison else self.findings)
 
     @property
     def confirmed(self) -> bool:
@@ -156,7 +170,7 @@ def build_report(
     app: str,
     url: str,
     logged_out: LoggedOutCheck,
-    listings: list[Result],
+    listings: ListingCheck,
     logout: LogoutCheck,
     changes: list[Change],
     opened_by: str,
@@ -166,23 +180,28 @@ def build_report(
     well_known: WellKnownCheck,
     contacted: Contacted,
     untested_ports: list[str],
+    images: list[dict[str, str]],
 ) -> Report:
+    login = _other_login(others.credential)
+    by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
+    shared = [r for r in others.results if r.verdict == Verdict.REVIEW]
     findings = [
-        *_group(logged_out.results, url, LEAK, OPEN_PAGE),
-        *_group(listings, url, OUR_LISTING, LISTING),
-        *_group(others.results, url, OTHER_ACCOUNT, SHARED, _other_login(others.credential)),
+        *_group(Check.LOGGED_OUT, logged_out.results, url, LEAK, OPEN_PAGE),
+        *_group(Check.LISTING, listings.results, url, OUR_LISTING, LISTING),
+        *_group(Check.OTHER_ACCOUNT, by_address, url, OTHER_ACCOUNT, OTHER_ACCOUNT, login),
+        *_group(Check.SHARING, shared, url, SHARED, SHARED, login),
     ]
     for kind, text in WELL_KNOWN.items():
-        findings += _group(
-            [r for r in well_known.results if KINDS[r.path] == kind], url, text, text
-        )
+        open_now = [r for r in well_known.results if KINDS[r.path] == kind]
+        findings += _group(Check.WELL_KNOWN, open_now, url, text, text)
     if logout.still_open:
         reason = f"{len(logout.still_open)} of {logout.tested} private pages still open"
         if logout.token_expires:
             reason += f", {_expiry(logout.token_expires)}"
         secret = "login-token" if logout.credential == "Authorization" else "session-cookie"
-        curl = _curl(url, logout.still_open[0]) + f" -H '{logout.credential}: <your-{secret}>'"
-        findings.append(Finding(Verdict.CONFIRMED, *OLD_SESSION, reason, logout.still_open, curl))
+        login = f" -H '{logout.credential}: <your-{secret}>'"
+        old_session = (*OLD_SESSION, reason, logout.still_open, Check.LOGOUT, url, login)
+        findings.append(Finding(Verdict.CONFIRMED, *old_session))
     findings += _as_a_stranger(stranger, url)
     findings.sort(key=lambda f: f.verdict != Verdict.CONFIRMED)
 
@@ -200,7 +219,7 @@ def build_report(
         created=f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
         opened_by=opened_by,
         findings=findings,
-        tested=verdicts.total() + len(listings),
+        tested=verdicts.total() + len(listings.results),
         verdicts=verdicts,
         skipped=skipped,
         logout=after,
@@ -214,7 +233,35 @@ def build_report(
         contacted=contacted,
         untested_ports=untested_ports,
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
+        pages=[
+            *_pages(Check.LOGGED_OUT, logged_out.results),
+            *_pages(Check.LISTING, listings.results, listings.closed),
+            *_pages(Check.OTHER_ACCOUNT, others.results, others.closed),
+            *_pages(Check.WELL_KNOWN, well_known.results, well_known.closed),
+        ],
+        closed=_closed(logout, stranger, others),
+        images=images,
     )
+
+
+def _pages(check: Check, results: list[Result], closed: Iterable[str] = ()) -> list[Page]:
+    """List what one check tested. Skipped is not tested."""
+    tested = [(r.path, r.verdict) for r in results if r.verdict != Verdict.SKIPPED]
+    tested += [(path, Verdict.PROTECTED) for path in closed]
+    return [Page(check, path, verdict.value) for path, verdict in tested]
+
+
+def _closed(logout: LogoutCheck, stranger: StrangerCheck, others: OtherAccountCheck) -> set[Check]:
+    """List the checks of the whole app that really ran, and found nothing."""
+    closed = {
+        Check.LOGOUT: logout.tested and not logout.still_open,
+        # Only if we tried them all. The one that worked last time can be the last one.
+        Check.LOGIN: not stranger.login and stranger.tried >= len(COMMON_LOGINS),
+        # Only if it was refused. Not finding the page can be our own mistake.
+        Check.SIGN_UP: stranger.no_sign_up == REFUSED,
+        Check.SHARING: others.tested and not others.results,
+    }
+    return {check for check, is_closed in closed.items() if is_closed}
 
 
 def _as_a_stranger(stranger: StrangerCheck, url: str) -> list[Finding]:
@@ -224,13 +271,14 @@ def _as_a_stranger(stranger: StrangerCheck, url: str) -> list[Finding]:
         page = without_credentials(stranger.login_page, secrets=set())
         steps = f"open {url}{page} in a private window and log in with {stranger.login}"
         reason = f"{stranger.login} works"
-        findings.append(Finding(Verdict.CONFIRMED, *KNOWN_LOGIN, reason, [page], steps=steps))
+        known_login = (*KNOWN_LOGIN, reason, [page], Check.LOGIN, url)
+        findings.append(Finding(Verdict.CONFIRMED, *known_login, steps=steps))
     if stranger.sign_up:
         # Never confirmed: it is how many apps are meant to work, and only the user can tell.
         page = without_credentials(stranger.sign_up_page, secrets=set())
         steps = f"open {url}{page} in a private window and make up a name and password"
-        reason = stranger.sign_up
-        findings.append(Finding(Verdict.REVIEW, *OPEN_SIGN_UP, reason, [page], steps=steps))
+        sign_up = (*OPEN_SIGN_UP, stranger.sign_up, [page], Check.SIGN_UP, url)
+        findings.append(Finding(Verdict.REVIEW, *sign_up, steps=steps))
     return findings
 
 
@@ -257,12 +305,9 @@ def _well_known(check: WellKnownCheck) -> str:
 
 
 def _group(
-    results: list[Result], url: str, confirmed: tuple, review: tuple, login: str = ""
+    check: Check, results: list[Result], url: str, confirmed: tuple, review: tuple, login: str = ""
 ) -> list[Finding]:
-    """Put pages with the same problem together, so ten pages don't look like ten problems.
-
-    `login` is what the `curl` command needs to be logged in.
-    """
+    """Put pages with the same problem together, so ten pages don't look like ten problems."""
     groups: dict[tuple[Verdict, tuple, str], list[str]] = {}
     for result in results:
         if result.verdict == Verdict.CONFIRMED:
@@ -274,7 +319,7 @@ def _group(
             continue
         groups.setdefault((result.verdict, text, result.reason), []).append(result.path)
     return [
-        Finding(verdict, *text, reason, list(dict.fromkeys(paths)), _curl(url, paths[0]) + login)
+        Finding(verdict, *text, reason, list(dict.fromkeys(paths)), check, url, login)
         for (verdict, text, reason), paths in groups.items()
     ]
 
@@ -296,10 +341,6 @@ def _expiry(expires: float) -> str:
         return f"probably until the token expires in {minutes} minutes"
     date = datetime.fromtimestamp(expires, UTC)
     return f"probably until the token expires on {date:%Y-%m-%d %H:%M} UTC"
-
-
-def _curl(url: str, path: str) -> str:
-    return f"curl {shlex.quote(url + path)}"
 
 
 # --- Text that all formats share --------------------------------------------
@@ -381,6 +422,46 @@ def _contacted(report: Report, shown: int | None = None) -> list[str]:
     return lines
 
 
+def _comparison(comparison: Comparison) -> str:
+    counts = f"{len(comparison.same)} the same, {len(comparison.gone)} gone, "
+    counts += f"{len(comparison.not_tested)} not tested this time"
+    if comparison.new:
+        return f"Compared with {comparison.since}: {len(comparison.new)} new, {counts}"
+    return f"Nothing new compared with {comparison.since}: {counts}"
+
+
+def _app_version(comparison: Comparison) -> str:
+    if comparison.updated:
+        return f"Updated since then: {', '.join(comparison.updated)}"
+    return "This is the same version of the app as then"
+
+
+def _short_lists(comparison: Comparison) -> list[tuple[str, list[str]]]:
+    """List everything that is not new, one line for each finding."""
+    lists = (
+        ("The same as before", comparison.same),
+        ("Gone: we asked for these again, and they are closed now", comparison.gone),
+        (
+            "Not tested this time: we didn't come across these, so they can still be there",
+            comparison.not_tested,
+        ),
+    )
+    return [
+        (title, [_one_line(finding) for finding in findings])
+        for title, findings in lists
+        if findings
+    ]
+
+
+def _one_line(finding) -> str:
+    more = len(finding.paths) - 1
+    address = finding.paths[0] + (f" and {more} more" if more else "")
+    return f"{finding.verdict.value}: {finding.title} ({address})"
+
+
+NOT_ASKED_BEFORE = (
+    "The earlier run did not test every address of this finding, so it may not be new in the app."
+)
 PRIVATELY = (
     "Please report a confirmed problem privately to the makers of the app. Look for a security "
     "policy in their repository. A public issue would tell everyone before it is fixed."
@@ -392,9 +473,15 @@ KEEP = "You can only try these while the sandbox runs. Use --keep to leave it on
 
 
 def to_text(report: Report) -> str:
+    comparison = report.comparison
     lines = [f"Result: {_conclusion(report)}"]
-    for finding in report.findings:
-        lines += ["", f"{finding.verdict.name}: {finding.title}", _wrap(finding.why, "  "), ""]
+    if comparison:
+        lines += [_wrap(_comparison(comparison)), _wrap(_app_version(comparison))]
+    for finding in comparison.new if comparison else report.findings:
+        label = f"NEW, {finding.verdict.name}" if comparison else finding.verdict.name
+        lines += ["", f"{label}: {finding.title}", _wrap(finding.why, "  "), ""]
+        if comparison and comparison.unknown.intersection(finding.paths):
+            lines += [_wrap(NOT_ASKED_BEFORE, "  "), ""]
         lines.append(f"  What we saw: {finding.reason}")
         paths = _alike(finding.paths)
         lines += [f"    {path}" for path in paths[:SHOWN]]
@@ -404,10 +491,12 @@ def to_text(report: Report) -> str:
             lines.append(f"  Try it: {finding.curl}")
         else:
             lines.append(_wrap(f"Try it: {finding.steps}", "  "))
+    for title, findings in _short_lists(comparison) if comparison else []:
+        lines += ["", _wrap(f"{title}:"), *(_wrap(line, "  ") for line in findings)]
     lines += ["", *(_wrap(line) for line in _details(report))]
     lines += ["", f"{CONTACTED}:", *(_wrap(line, "  ") for line in _contacted(report, SHOWN))]
     lines.append(_wrap(CONTACTED_WHY))
-    if report.findings:
+    if report.found:  # otherwise there is no command on the screen
         lines += ["", KEEP]
     if report.confirmed:
         lines += ["", _wrap(PRIVATELY)]
@@ -436,6 +525,14 @@ def _wrap(text: str, indent: str = "") -> str:
 def to_markdown(report: Report) -> str:
     lines = [f"# unlatched report: {_code(report.app)}", "", f"{report.created}", ""]
     lines += [f"**{_conclusion(report)}**", ""]
+    if report.comparison:
+        lines += [f"{_comparison(report.comparison)}. {_app_version(report.comparison)}.", ""]
+        for title, findings in [
+            ("New", [_one_line(finding) for finding in report.comparison.new]),
+            *_short_lists(report.comparison),
+        ]:
+            if findings:
+                lines += [f"{title}:", "", *(f"- {_code(line)}" for line in findings), ""]
     for finding in report.findings:
         lines += [f"## {finding.verdict.value.capitalize()}: {finding.title}", "", finding.why, ""]
         lines += [f"What we saw: {_code(finding.reason)}", ""]
@@ -478,11 +575,14 @@ def to_json(report: Report) -> str:
             "session_ended": report.session_ended,
             "canary_seen": report.canary_seen,
             "contacted": asdict(report.contacted),
+            "images": report.images,
+            "pages": [asdict(page) for page in report.pages],
             "untested_ports": report.untested_ports,
             "host_power": report.host_power,
             "findings": [
                 {
                     "verdict": finding.verdict.value,
+                    "check": finding.check,
                     "title": finding.title,
                     "why": finding.why,
                     "reason": finding.reason,

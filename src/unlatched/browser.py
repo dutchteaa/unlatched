@@ -55,6 +55,8 @@ CONTROLS = (
 )
 FIELDS = "input, textarea, select, [contenteditable=true], [contenteditable='']"
 
+REFUSED = "could not create a second account"
+
 VISIBLE = """
 const visible = e => {
   const box = e.getBoundingClientRect();
@@ -800,7 +802,7 @@ class Visitor:
             answer["sign_up"] = "a second visitor could create an account"
             guest.look_around()
         elif guest.sign_up_page:
-            answer["no_sign_up"] = "could not create a second account"
+            answer["no_sign_up"] = REFUSED
         else:
             answer["no_sign_up"] = "found no sign-up page"
         answer["sign_up_page"] = guest.sign_up_page or "/"

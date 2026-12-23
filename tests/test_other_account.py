@@ -57,6 +57,7 @@ def test_a_private_page_that_stays_private_is_fine(web, refusal):
     result = run(web, "/notes/7")
     assert result.results == []
     assert result.tested == 1
+    assert result.closed == ["/notes/7"]
 
 
 def test_a_page_that_is_the_same_for_everyone_is_fine(web):

@@ -11,6 +11,7 @@ from typing import Protocol
 
 from unlatched import automatic, sandbox
 from unlatched.automatic import AutomaticBrowser, StrangerCheck
+from unlatched.compare import OldReport, compare
 from unlatched.compose import (
     ComposeError,
     RealAddress,
@@ -73,6 +74,7 @@ class Options:
     keep: bool = False
     manual: bool = False
     login: tuple[str, str] | None = None
+    compare: OldReport | None = None
 
 
 def run_app(compose_file: Path, person: Person, options: Options = Options()) -> Report:  # noqa: B008
@@ -132,7 +134,8 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *automatic.logins_from_compose(parsed.project),
             *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
         ]
-        test = _Test(person, run_id, port, canary, options, logins, own_names(compose))
+        images = {name: s["image"] for name, s in built.compose["services"].items()}
+        test = _Test(person, run_id, port, canary, options, logins, own_names(compose), images)
         skipped_ports = untested_ports(parsed.project, entry)
         report = test.run(compose_file, preview, started, skipped_ports)
         finished = True
@@ -175,7 +178,7 @@ class Recording:
 
 
 class _Test:
-    def __init__(self, person, run_id, port, canary, options, compose_logins, names):
+    def __init__(self, person, run_id, port, canary, options, compose_logins, names, images):
         self.person = person
         self.run_id = run_id
         self.port = port
@@ -183,6 +186,7 @@ class _Test:
         self.options = options
         self.compose_logins = compose_logins
         self.names = names  # of the containers in the sandbox
+        self.images = images  # by service
         self.recording = Recording(run_id)
 
     def run(
@@ -233,8 +237,16 @@ class _Test:
             others=others,
             well_known=well_known,
             contacted=contacted,
+            images=[
+                {"service": name, "image": image, "digest": sandbox.image_digest(image)}
+                for name, image in self.images.items()
+            ],
             untested_ports=skipped_ports,
         )
+        if old := self.options.compare:
+            report.comparison = compare(
+                old, report.findings, report.pages, report.closed, report.images
+            )
         self.person.show("\n" + to_text(report))
         return report
 
