@@ -17,7 +17,7 @@ These protect the person running the tool. Don't work around them, even to make 
 7. **Never call an app "safe" or "secure".** The best result is "Nothing found in the N requests we tested". Always show what was skipped.
 8. **Keep real findings out of this repo.** It is public. No names, paths or details from real apps in code, tests, commits or docs. Test apps are generic and written from scratch.
 
-## Version 1
+## How a run works
 
 The user answers one question and gets a report. By default, a browser in the sandbox does the work:
 
@@ -71,8 +71,15 @@ src/unlatched/
   compare.py    read an earlier report and compare with it (pure functions)
   report.py     terminal, Markdown and JSON output
 tests/
-  apps/leaky/   small app with one bug per check
-  apps/tight/   the same app done right
+  apps/leaky/      small app with one bug per check
+  apps/tight/      the same app done right
+  apps/awkward/    no bugs, but hard for a browser to use
+  apps/setup/      no bugs, needs a setup first and then starts again
+  apps/homebound/  only works on its own address on localhost
+  apps/apart/      a page, and an API on another port
+  apps/tiny/       for the tests of the sandbox and the recorder
+docs/plans/        ideas that were worked out first, and what became different
+site/              the website and the docs, see site/README.md
 ```
 
 Waiting for the user goes through a function passed in as an argument, so tests can run the whole flow with `httpx` in place of a person.
@@ -110,14 +117,14 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 
 | In the original | In the sandbox |
 |---|---|
-| `ports` | Dropped. Used to guess which service and port to open; ask if unclear, or use `--service` and `--port` |
+| `ports` | Dropped. Used to guess which service and port to open; ask if unclear, or use `--service` and `--port`. Also used to find the other parts of the app (see below) |
 | `container_name` and network aliases | Dropped, but added as aliases on the sandbox network, because apps use them as hostnames (`DB_HOST=my_db`) |
 | Named or external volumes | New empty volumes |
 | Bind mount of a small regular file (up to 1 MB) inside the compose folder | Mounted from a copy, and listed before starting. Resolve symlinks first and refuse any that lead outside |
 | Bind mount of an env file (`.env`, `.env.*`, `*.env`, or anything listed in `env_file`) | Never copied, because it holds real secrets (rule 3). New empty volume, with a warning |
 | Any other bind mount | New empty volume, with a warning |
 | `docker.sock`, `privileged`, `cap_add`, `devices`, host network, PID or IPC | Dropped and listed in the report, because the user should know the app asks for them |
-| `build` without `image` | Stop with a clear message. v1 needs a published image |
+| `build` without `image` | Stop with a clear message. We need a published image |
 | Any other key | Dropped and listed |
 
 **Addresses of the real app.** `environment` can contain the user's own address, such as `APP_URL=https://cloud.example.com`, and the app may then redirect the browser to the live app. Show these values before starting and ask for a replacement. The addon also blocks redirects to any other host and says so.
@@ -251,19 +258,16 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - Compose tests cover each row of the table above, including symlinks that lead outside the folder, a refused `include:` and addresses of the real app.
 - If a test fails, fix the cause. Don't loosen a check or change the expected result without asking.
 
-## Build order
+## Website and releases
 
-One milestone at a time, with all tests passing before the next one starts. Don't wait for approval in between: the goal is a usable product. Still stop and ask when a hard rule is in the way, and never push, publish or tag without being asked.
-
-1. **Sandbox:** compose handling, isolated start, proxy address that works in a browser, cleanup.
-2. **Recording:** the three phases, and the canary files.
-3. **Logged-out check:** checks 1 and 2, with `leaky` and `tight`.
-4. **Logout check:** check 3.
-5. **Automatic browser:** sign up, canary, clicking around and logging out.
-6. **Release:** reports, README with an example, GitHub Actions, PyPI package.
+- The README, `docs/pypi.md`, the docs in `site/` and this file must fit what the program does. A new option needs a row in the README and a heading in `options.md`.
+- The example on the website and the picture in the README come from one real run on `leaky`. If that app gets a new bug, make both again. Never type or change a report by hand.
+- Merging to `main` publishes the website at once, also for things that aren't on PyPI yet. So don't wait long with the release.
+- The steps for a release are in [CONTRIBUTING.md](CONTRIBUTING.md#make-a-release). Push the tag only after all checks passed on that commit on `main`, because a version on PyPI can never be replaced.
 
 ## Working style
 
+- One thing at a time, with all tests passing before the next one starts. Don't wait for approval in between, but stop and ask when a hard rule is in the way.
 - Prefer simple code that a student can read and explain. Comment on why, not what.
 - Small commits, one change each. Never push, publish or tag without being asked.
 - If this file turns out to be wrong, say so and suggest an edit instead of quietly doing something else.
