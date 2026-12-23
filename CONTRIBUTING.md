@@ -83,5 +83,3 @@ For every release:
 2. In [CHANGELOG.md](CHANGELOG.md), write what changed, with the version and the date: `## 0.2.0 - 2027-01-31`.
 3. Merge that to `main`, and wait until all tests pass.
 4. Push the tag, such as `v0.2.0`, and approve the release on GitHub.
-
-After the first release, change the install commands in the README, the docs and the main page of the website to `uv tool install unlatched`.
