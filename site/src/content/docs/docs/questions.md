@@ -59,7 +59,7 @@ Yes, AI wrote most of the code. The maker designed the sandbox and the rules it 
 
 ## Where can I ask something else?
 
-[On Discord](https://discord.gg/INVITE). You can also tell there how a test went, and that helps a lot, also if it didn't work. Leave out findings about real apps, because everyone can join.
+[On Discord](https://discord.gg/UuqkAwJURq). You can also tell there how a test went, and that helps a lot, also if it didn't work. Leave out findings about real apps, because everyone can join.
 
 ## I found a mistake in unlatched
 

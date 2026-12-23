@@ -21,7 +21,7 @@ export default defineConfig({
       favicon: '/favicon.svg',
       customCss: ['@fontsource-variable/figtree', './src/styles/tokens.css', './src/styles/docs.css'],
       social: [
-        { icon: 'discord', label: 'Discord', href: 'https://discord.gg/INVITE' },
+        { icon: 'discord', label: 'Discord', href: 'https://discord.gg/UuqkAwJURq' },
         { icon: 'github', label: 'GitHub', href: 'https://github.com/dutchteaa/unlatched' },
       ],
       editLink: { baseUrl: 'https://github.com/dutchteaa/unlatched/edit/main/site/' },
