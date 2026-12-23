@@ -13,6 +13,7 @@
 <p align="center">
   <a href="https://unlatched.dev/">Website</a> |
   <a href="https://unlatched.dev/docs/">Docs</a> |
+  <a href="https://discord.gg/UuqkAwJURq">Discord</a> |
   <a href="#quickstart">Quickstart</a> |
   <a href="#how-it-works">How it works</a> |
   <a href="#what-it-finds">What it finds</a> |
@@ -234,6 +235,8 @@ You don't have to take my word for it:
 ## Contributing
 
 Bug reports, ideas and code are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to start. **Please leave out findings about real apps**, because this repository is public.
+
+Tried unlatched on an app? Tell how it went [on Discord](https://discord.gg/UuqkAwJURq), also if it didn't work. You can ask questions there too. Everyone can join, so leave out findings about real apps there as well.
 
 Found a security problem in unlatched itself? Report it privately, see [SECURITY.md](SECURITY.md).
 
