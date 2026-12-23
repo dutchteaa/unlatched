@@ -276,15 +276,38 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
     with _clean_environment() as env:
         # The clean environment also hides which Docker the user has selected.
         env["DOCKER_HOST"] = docker("context", "inspect", "-f", "{{.Endpoints.docker.Host}}")
-        result = _run(
-            [
-                *("docker", "compose", "--env-file", "/dev/null", "-f", str(file)),
-                *("-p", f"unlatched-{run_id}", "up", "--detach", "--pull", "never"),
-            ],
-            env=env,
-        )
+        command = [
+            *("docker", "compose", "--env-file", "/dev/null", "-f", str(file)),
+            *("-p", f"unlatched-{run_id}", "up", "--detach", "--pull", "never"),
+        ]
+        result = _run([*command, "--no-start"], env=env)
+        if not result.returncode:
+            _make_volumes_writable(run_id)
+            result = _run(command, env=env)
     if result.returncode:
         raise SandboxError(f"The app did not start:\n{result.stderr.strip()}")
+
+
+def _make_volumes_writable(run_id: str) -> None:
+    """Let apps that don't run as root write to their empty volumes.
+
+    Docker gives a new volume to root. The user's own folder had the right owner, but we don't use
+    that one. This changes only new volumes from this run that belong to root.
+    """
+    containers = docker("ps", "--all", "--quiet", "--filter", f"label={LABEL}={run_id}").split()
+    volumes = []
+    for container in json.loads(docker("inspect", *containers)):
+        if (container["Config"]["User"] or "root").partition(":")[0] not in ("root", "0"):
+            volumes += [m["Name"] for m in container["Mounts"] if m["Type"] == "volume"]
+    if not volumes:
+        return
+    script = 'for d in /v/*; do [ "$(stat -c %u "$d")" != 0 ] || chmod 0777 "$d"; done'
+    mounts = [f"--volume={name}:/v/{number}" for number, name in enumerate(volumes)]
+    docker(
+        *("run", "--rm", "--label", f"{LABEL}={run_id}", "--network", "none", "--pull", "never"),
+        *("--cap-drop", "ALL", "--user", "0:0", "--entrypoint", "sh", *mounts),
+        *(PROXY_IMAGE, "-c", script),
+    )
 
 
 def wait_until_ready(run_id: str, url: str, service: str, timeout: float = 120) -> None:

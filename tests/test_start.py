@@ -205,6 +205,20 @@ def test_an_app_that_stops_is_reported_with_its_logs(run_id, tmp_path):
     assert "no such setting" in sandbox.app_logs(run_id)
 
 
+@pytest.mark.parametrize("folder", ["/data", "/srv/new"])
+def test_an_app_that_is_not_root_can_write_to_its_empty_volume(run_id, tmp_path, folder):
+    code = f"open('{folder}/x', 'w'); import http.server as h; h.test(port=8000)"
+    path = tmp_path / "docker-compose.yml"
+    service = {
+        "image": "python:3-alpine",
+        "user": "1000:1000",
+        "command": ["python3", "-c", code],
+        "volumes": [f"data:{folder}"],
+    }
+    path.write_text(json.dumps({"services": {"web": service}, "volumes": {"data": None}}))
+    assert start(run_id, path)
+
+
 def test_an_app_that_never_answers_is_reported(run_id, tmp_path):
     path = broken(tmp_path, "import time; time.sleep(60)")
     with pytest.raises(SandboxError, match="did not answer"):
