@@ -16,6 +16,7 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 | `.env` and `env_file` | Not read and not copied |
 | `docker.sock`, `privileged`, `cap_add`, `devices`, host network | Removed. The report mentions that the app asks for them |
 | Addresses of your real app, such as `APP_URL` | Replaced with the address of the sandbox |
+| The app's own address on your computer, such as `http://localhost:3000` | Only used by the automatic browser, inside the sandbox. Nothing opens on that port of your computer |
 | Everything else that isn't known to be harmless | Removed and listed |
 
 ## What the app can reach

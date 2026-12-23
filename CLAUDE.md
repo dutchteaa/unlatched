@@ -83,7 +83,7 @@ This network setup was tested on Docker 29.10 and works:
 
 - The app's networks are `internal: true` **and** use the driver option `com.docker.network.bridge.gateway_mode_ipv4: isolated`. `internal` alone is not enough: the app can still reach services on the host through the bridge address.
 - The proxy container joins the app's network plus a normal bridge network, and is the only one with a published port. It runs `mitmdump --mode reverse:http://<service>:<port> --set keep_host_header=true`.
-- The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It opens the same `127.0.0.1` address as the user would and goes through the same proxy.
+- The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It opens the same `127.0.0.1` address as the user would and goes through the same proxy. Only an app that needs its own address on localhost gets that one instead (see below).
 - It may fill in and send forms, because it only ever talks to the sandbox. It never clicks on anything that looks like delete, and only logs out in step 6.
 - Replays go through the same proxy with the header `X-Unlatched-Replay: 1`. The addon removes it before forwarding and doesn't record that request.
 
@@ -121,6 +121,14 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 | Any other key | Dropped and listed |
 
 **Addresses of the real app.** `environment` can contain the user's own address, such as `APP_URL=https://cloud.example.com`, and the app may then redirect the browser to the live app. Show these values before starting and ask for a replacement. The addon also blocks redirects to any other host and says so.
+
+**The app's own address on localhost.** Many compose files use an address such as `http://localhost:3000`. Some apps load everything from there, or refuse forms that come from another address. Then the automatic browser opens the app on that address: its container has a localhost of its own, and there the port leads to our proxy.
+
+- Never open that port on the user's machine. The live app can be on it, or a reverse proxy that would send strangers to the sandbox.
+- Look for the address on the start page first, and then in `environment`. Only the ports of the service that we open count. Never follow a redirect to it from the host.
+- Replays use our `127.0.0.1` address with the `Host` header that the browser sent, and so do the `curl` commands in the report.
+- In someone's own browser this can't work. With `--manual`, suggest the address of the sandbox instead. If the app still uses its own one, warn and ask before the first step.
+- An address on another port is another part of the app. We open one part, so say in the error which address the pages need.
 
 Some apps won't start like this. Show the container logs and say which removed setting is the likely cause.
 

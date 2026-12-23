@@ -51,7 +51,11 @@ You can look for yourself. The commands in the report only work while the app is
 unlatched docker-compose.yml --keep
 ```
 
-Then run the `curl` command from the report, or open the address in a private window. For a login or a sign-up page, the report says what to fill in. Remove the app when you are done:
+Then run the `curl` command from the report, or open the address in a private window. For a login or a sign-up page, the report says what to fill in.
+
+Does the command have something like `Host: localhost:3000` in it? Then only use the command. That app has an address of its own, and it can send your browser to your real app instead of the test.
+
+Remove the app when you are done:
 
 ```bash
 unlatched clean

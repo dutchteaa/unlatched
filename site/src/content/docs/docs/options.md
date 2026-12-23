@@ -29,6 +29,8 @@ Use the app yourself, in your own browser. unlatched tells you what to do in thr
 unlatched docker-compose.yml --manual
 ```
 
+Some apps send your browser to their own address, such as `http://localhost:3000`. That can be your real app instead of the test. unlatched suggests another address before it starts, and warns you if the app still uses its own one.
+
 ## Choosing what to test
 
 ### `--service` and `--port`
