@@ -202,7 +202,6 @@ class _Test:
             well_known = check_well_known(replayer, recorded)
 
             # Before the logout, because this check needs both sessions.
-            self.recording.start(LOGGED_IN, "account 2")
             stranger = visitor.second_account()
             if stranger.sign_up:
                 second = self.recording.current()
@@ -333,7 +332,11 @@ class ByBrowser:
 
     def second_account(self) -> StrangerCheck:
         self.person.show("Trying to make a second account, to test what that one can see...")
-        answer = self.browser.do("second")
+        answer = self.browser.do("pause")
+        # Only now, so nothing from the first account ends up in this part of the recording.
+        self.recording.start(LOGGED_IN, "account 2")
+        if answer["ok"]:
+            answer = self.browser.do("second")
         if not answer.pop("ok"):
             return not_tested(answer["why"])
         return StrangerCheck(**answer)

@@ -73,11 +73,13 @@ this:</p><pre>
 notes_total 0
 </pre>"""
 
+# Like many apps, an open page keeps asking for news.
 PAGE = """<!doctype html><title>Notes</title><link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script><img src="/static/logo.svg" alt="">
 <nav><a href="/">Home</a> <a href="/notes">Notes</a> <a href="/files">Files</a>
 <a href="/settings">Settings</a> <a href="/about">About</a> <a href="/logout">Log out</a></nav>
-{body}<footer>{now}</footer>"""
+{body}<footer>{now}</footer>
+<script>setInterval(() => fetch("/api/notes"), 1000)</script>"""
 
 NOTES_PAGE = """<h1>Notes</h1><ul id="list"></ul>
 <form method="post" action="/notes"><input name="text" placeholder="New note"> <button>Add</button></form>

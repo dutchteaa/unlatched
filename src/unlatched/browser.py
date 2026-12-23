@@ -211,7 +211,7 @@ class Visitor:
     def remember_server(self, address: str):
         url = urlsplit(address)
         if url.scheme in ("http", "https", "ws", "wss"):
-            if url.hostname not in ("127.0.0.1", "localhost"):
+            if url.hostname not in (None, "127.0.0.1", "localhost"):
                 self.contacted.add(url.hostname)
 
     def on_answer(self, request):
@@ -790,6 +790,15 @@ class Visitor:
         other.deadline = time.monotonic() + 90
         return other
 
+    def pause(self) -> dict:
+        """Leave the app, but stay logged in.
+
+        An open page can keep asking for news. While someone else looks around, that would look as
+        if they did it, with our login.
+        """
+        self.page.goto("about:blank")
+        return {"ok": True}
+
     def second_account(self) -> dict:
         """Sign up as someone else and look around, while the first account is still logged in.
 
@@ -863,6 +872,7 @@ def main():
             "before": visitor.before,
             "enter": visitor.enter,
             "use": visitor.use,
+            "pause": visitor.pause,
             "second": visitor.second_account,
             "leave": visitor.leave,
             "stranger": visitor.stranger,

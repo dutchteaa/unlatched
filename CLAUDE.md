@@ -180,6 +180,7 @@ A page can ask for a login and still not check whose login it is. The second acc
 4. Account 2 could only open it by its address: **confirmed**.
 
 - Start with headers that can't log anyone in, and add only what account 2 sent itself. Never fall back to a cookie or token of account 1: it would open its own page, and that looks like a leak.
+- Let the browser of account 1 leave the app first. An open page can keep asking for news, and those requests would look as if account 2 made them.
 - First prove that the session of account 2 works, on a private page that it also opened itself. Without that, say "not tested".
 - Test only if account 2 can see things of account 1. The first account is often the administrator, who may see everything.
 - Take new samples for check 3 after this. A page such as "2 members" changes because of the second account.

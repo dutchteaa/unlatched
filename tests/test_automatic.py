@@ -89,6 +89,7 @@ def test_pages_that_are_all_alike_have_the_same_shape():
         ("https://blocked.example.org/a.js", "csp", set()),
         ("https://blocked.example.org/a.js", "net::ERR_BLOCKED_BY_CSP", set()),
         ("wss://live.example.org/feed", None, {"live.example.org"}),
+        ("http:///nowhere", None, set()),
     ],
 )
 def test_requests_to_other_servers_are_remembered(address, failure, contacted):

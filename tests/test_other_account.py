@@ -159,6 +159,37 @@ def test_only_get_is_sent(web):
     assert not {path for path, _ in web.seen} & {"/notes", "/logout"}
 
 
+def test_sessions_that_are_replaced_with_every_answer_keep_working(web):
+    # Some apps do that, and refuse the session from before.
+    valid = {"alice": "s1-0", "bob": "s2-0"}
+
+    def rotating(text):
+        def page(request):
+            cookies = request.headers.get("Cookie", "")
+            name = next(
+                (n for n, session in valid.items() if f"session={session}" in cookies), None
+            )
+            if name is None:
+                return 401, {}, "log in first"
+            prefix, _, number = valid[name].partition("-")
+            valid[name] = f"{prefix}-{int(number) + 1}"
+            return 200, {"Set-Cookie": f"session={valid[name]}; Path=/"}, f"{text} for {name}"
+
+        return page
+
+    web.pages = {path: rotating(CANARY) for path in ("/", "/notes/7", "/notes/8")}
+    first = check(web, [get(p, ("Cookie", "session=s1-0")) for p in web.pages])
+    assert not first.session_ended
+    second = [get("/", ("Cookie", "session=s2-0"), started=21)]
+    replayer = Replayer(web.url, pause=0)
+    result = check_other_account(replayer, first, second, canary=CANARY)
+    assert result.not_tested is None
+    # With a session that ended, the second account would see nothing, and all would look fine.
+    assert verdicts(result) == dict.fromkeys(web.pages, Verdict.CONFIRMED)
+    look_again(replayer, first)
+    assert not first.session_ended
+
+
 # --- The logout check comes after this ---------------------------------------
 
 

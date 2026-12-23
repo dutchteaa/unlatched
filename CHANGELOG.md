@@ -7,6 +7,7 @@
 - Shows which other servers the app and its pages tried to contact.
 - `--compare` shows what is new, the same, gone or not tested since an earlier report. The exit code is then only `1` for something new.
 - The JSON report has a new format, `2`. It has every tested address, the versions of the images, and which check a finding comes from.
+- Keeps up with apps that replace the session with every answer. Before, the report could say that the session ended during the test.
 - Apps that look for updates at their start are ready sooner, because the sandbox answers at once that the server doesn't exist.
 
 ## 0.1.0 - 2026-12-23
