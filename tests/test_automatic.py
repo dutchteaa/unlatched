@@ -3,6 +3,7 @@
 import hashlib
 import io
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -95,8 +96,25 @@ def test_pages_that_are_all_alike_have_the_same_shape():
 def test_requests_to_other_servers_are_remembered(address, failure, contacted):
     visitor = object.__new__(browser.Visitor)
     visitor.contacted, visitor.on_answer = set(), lambda request: None
+    visitor.base, visitor.missing = "http://127.0.0.1:4000", set()
     visitor.on_failure(SimpleNamespace(url=address, failure=failure))
     assert visitor.contacted == contacted
+
+
+def test_an_app_that_needs_another_port_says_so_when_nobody_gets_in(monkeypatch):
+    # For example a page that gets everything from an API in another container.
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.missing, visitor.contacted = "http://localhost:3000", set(), set()
+    visitor.on_answer = lambda request: None
+    monkeypatch.setattr(browser.Visitor, "find_a_way_in", lambda self: {"ok": False, "why": "no"})
+    assert visitor.enter() == {"ok": False, "why": "no"}
+    for url in ("http://localhost:3000/a", "http://me:secret@localhost:9000/b?token=1"):
+        visitor.on_failure(SimpleNamespace(url=url, failure="net::ERR_CONNECTION_REFUSED"))
+    why = visitor.enter()["why"]
+    assert "http://localhost:9000" in why
+    assert "3000" not in why
+    assert "token" not in why
+    assert "secret" not in why
 
 
 def test_signing_up_is_tried_again_after_a_setup_page():
@@ -215,7 +233,7 @@ def test_running_out_of_time_is_not_a_result():
 def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
     # With our password, it could end up in our account and look like someone new.
     monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))
-    config = {"port": 1, "canary": "c", "password": "ours", "only_given": False}
+    config = {"address": "a", "canary": "c", "password": "ours", "only_given": False}
     first = browser.Visitor(None, {**config, "given_logins": [], "common_logins": []})
     first.names = ["owner"]
     guest = first.someone_else()
@@ -427,6 +445,30 @@ def test_an_app_that_needs_a_setup_first_is_tested_completely():
     assert report.canary_seen
     assert "the old session stopped working" in report.logout
     assert report.findings == []
+
+
+@pytest.mark.docker
+def test_an_app_that_only_works_on_its_own_address_is_tested_completely(state_dir):
+    person = FakePerson(interactive=False)
+    try:
+        report = run_app(APPS / "homebound" / "docker-compose.yml", person, Options(keep=True))
+        assert "uses http://localhost:3000 as its own address" in person.screen
+        assert "Only use the commands" in person.screen
+        assert "created an account" in person.screen
+        assert report.canary_seen
+        assert "the old session stopped working" in report.logout
+        assert ("/account", "protected") in {(p.path, p.result) for p in report.pages}
+        [finding] = report.findings
+        assert finding.verdict == Verdict.CONFIRMED
+        assert all(path.startswith("/plans/") for path in finding.paths)
+        # The command must work here, where nothing of ours is on port 3000.
+        answer = subprocess.run(
+            shlex.split(finding.curl), capture_output=True, text=True, timeout=30, check=True
+        )
+        assert re.search(r"<h1>unlatched-[0-9a-f]{8}</h1>", answer.stdout)
+    finally:
+        for run in state_dir.iterdir():
+            sandbox.cleanup(run.name)
 
 
 @pytest.mark.docker

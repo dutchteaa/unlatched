@@ -155,12 +155,15 @@ class AutomaticBrowser:
         port: int,
         canary: str,
         *,
+        own: str | None = None,
         login: tuple[str, str] | None = None,
         compose_logins: list[tuple[str, str]] | None = None,
     ):
         self.name = f"unlatched-{run_id}-browser"
         self.config = {
-            "port": port,
+            # This container has a localhost of its own, so there an app can have the address
+            # that it needs. On this machine, the live app can be on that port.
+            "address": own or f"127.0.0.1:{port}",
             "proxy": PROXY_SERVICE,
             "proxy_port": PROXY_PORT,
             "canary": canary,

@@ -107,7 +107,7 @@ def shape(address: str) -> str:
 
 
 def forward(port: int, target: tuple[str, int]) -> None:
-    """Make 127.0.0.1:port in this container lead to our proxy.
+    """Make this port on localhost, in this container, lead to our proxy.
 
     The app then sees the same address as when a person opens it, so redirects and cookies work.
     """
@@ -138,7 +138,7 @@ class Visitor:
     def __init__(self, browser, config: dict):
         self.browser = browser
         self.config = config
-        self.base = f"http://127.0.0.1:{config['port']}"
+        self.base = f"http://{config['address']}"
         self.canary = config["canary"]
         self.password = config["password"]
         self.user = "unlatched"
@@ -153,6 +153,7 @@ class Visitor:
         self.waiting = set()  # requests without an answer yet
         self.endless = set()  # addresses that never finish, such as live updates
         self.contacted = set()  # other servers that the pages load something from
+        self.missing = set()  # other ports on localhost that the pages ask for
         self.last_change = 0.0
         self.context = self.new_context()
         self.page = self.context.new_page()
@@ -213,6 +214,10 @@ class Visitor:
         if url.scheme in ("http", "https", "ws", "wss"):
             if url.hostname not in (None, "127.0.0.1", "localhost"):
                 self.contacted.add(url.hostname)
+            elif url.hostname:
+                place = url.netloc.rpartition("@")[2]  # without a name and password
+                if place != urlsplit(self.base).netloc:
+                    self.missing.add(f"{url.scheme}://{place}")
 
     def on_answer(self, request):
         if request in self.waiting:
@@ -468,6 +473,13 @@ class Visitor:
         return "", ""
 
     def enter(self) -> dict:
+        answer = self.find_a_way_in()
+        if not answer["ok"] and self.missing:
+            needs = ", ".join(sorted(self.missing))
+            answer["why"] += f". Its pages also need {needs}, and we only open one part of the app"
+        return answer
+
+    def find_a_way_in(self) -> dict:
         self.deadline = time.monotonic() + 180
         for user, password in self.given_logins:
             if self.log_in(user, password):
@@ -901,7 +913,8 @@ def main():
     from playwright.sync_api import sync_playwright  # only exists inside the browser container
 
     config = json.loads(sys.stdin.readline())
-    forward(config["port"], (config["proxy"], config["proxy_port"]))
+    port = urlsplit(f"http://{config['address']}").port or 80
+    forward(port, (config["proxy"], config["proxy_port"]))
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(args=["--disable-dev-shm-usage"])
         visitor = Visitor(browser, config)

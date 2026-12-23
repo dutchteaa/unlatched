@@ -18,6 +18,8 @@ from unlatched.compose import (
     entry_candidates,
     env_file_paths,
     find_real_addresses,
+    local_address,
+    own_ports,
     untested_ports,
     use_dns,
 )
@@ -485,6 +487,62 @@ def test_addresses_of_the_real_app_are_found(key, value, suggestion):
 )
 def test_values_that_are_not_real_addresses_are_ignored(key, value):
     assert addresses({key: value}) == {}
+
+
+def test_in_your_own_browser_the_address_on_localhost_is_replaced_too():
+    # There it can be the real app. Another port can be another part of the app.
+    environment = {
+        "APP_URL": "http://localhost:3000/sub",
+        "PLAIN": "http://127.0.0.1",
+        "API": "http://localhost:9000",
+        "DB": "postgres://localhost:3000/app",
+    }
+    project = {"services": {"web": {"image": "a", "environment": environment}}}
+    found = find_real_addresses(project, "127.0.0.1:4000", own_ports=[3000, 80])
+    assert {a.key: a.suggestion for a in found} == {
+        "APP_URL": "http://127.0.0.1:4000/sub",
+        "PLAIN": "http://127.0.0.1:4000",
+    }
+
+
+def test_an_app_can_use_its_published_port_or_the_one_inside():
+    ports = [
+        {"target": 8000, "protocol": "tcp", "published": "3000"},
+        {"target": 8000, "protocol": "tcp", "published": "3001"},
+        {"target": 8000, "protocol": "udp", "published": "3002"},
+        {"target": 9000, "protocol": "tcp", "published": "9000"},
+        {"target": 8000, "protocol": "tcp"},
+    ]
+    project = {"services": {"web": {"image": "a", "ports": ports}, "db": {"image": "b"}}}
+    assert own_ports(project, ("web", 8000)) == [3000, 3001, 8000]
+    assert own_ports(project, ("db", 80)) == [80]
+
+
+@pytest.mark.parametrize(
+    ("text", "address"),
+    [
+        ('<script src="http://localhost:3000/app.js">', "localhost:3000"),
+        ("http://127.0.0.1:3000", "127.0.0.1:3000"),
+        ('<img src="//localhost:3000/logo.png">', "localhost:3000"),
+        ('{"url":"http:\\/\\/localhost:3000\\/"}', "localhost:3000"),
+        ("WS_URL=ws://LOCALHOST:3000/ws", "localhost:3000"),
+        ("http://localhost/", "localhost"),
+        # The port in front is the one that people open.
+        ("http://localhost:8000 http://localhost:3000", "localhost:3000"),
+        # Another part of the app, or something else.
+        ("http://localhost:5000", None),
+        ("http://localhost:30001", None),
+        ("http://localhost:3000.example.com", None),
+        ("http://localhost.example.com:3000", None),
+        ("http://my-localhost:3000", None),
+        ("listening on localhost:3000", None),
+        # The sandbox only speaks plain HTTP.
+        ("https://localhost:3000", None),
+        ("https:\\/\\/localhost:3000", None),
+    ],
+)
+def test_the_address_that_an_app_uses_for_itself_is_found(text, address):
+    assert local_address(text, [3000, 80, 8000]) == address
 
 
 # --- Which service to open --------------------------------------------------

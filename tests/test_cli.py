@@ -206,6 +206,40 @@ def test_the_whole_flow(state_dir, monkeypatch):
     assert list(state_dir.iterdir()) == []
 
 
+def test_people_are_warned_if_the_app_can_send_them_to_their_real_one():
+    # Before the first step, because opening the app is already enough.
+    person = FakePerson(agree=False, steps=["not reached"])
+    visitor = run.ByHand(person, None, 4000, "unlatched-0a1b2c3d", own="localhost:3000")
+    with pytest.raises(KeyboardInterrupt):
+        visitor.use_the_app()
+    assert "http://localhost:3000" in person.screen
+    assert "your real app" in person.screen
+    assert person.steps == ["not reached"]
+
+
+@pytest.mark.docker
+def test_in_your_own_browser_the_app_gets_the_address_of_the_sandbox(compose_file):
+    # With its own one, it would send your browser to port 3000, where the real app can be.
+    server = (TINY.parent / "server.py").read_text()
+    web = {
+        "image": "python:3-alpine",
+        "command": ["python3", "-u", "-c", server.replace("$", "$$")],
+        "environment": {"APP_URL": "http://localhost:3000"},
+        "ports": ["3000:8000"],
+    }
+
+    def look(url):
+        assert httpx.get(f"{url}/away").headers["location"] == f"{url}/login"
+        visits.append(url)
+
+    visits = []
+    person = FakePerson(steps=[look])
+    run_app(compose_file({"web": web}), person, MANUAL)
+    assert visits
+    assert "APP_URL = http://localhost:3000" in person.screen
+    assert "can be your real app" not in person.screen
+
+
 @pytest.mark.docker
 def test_a_step_that_was_not_finished_can_be_done_again():
     visits = []

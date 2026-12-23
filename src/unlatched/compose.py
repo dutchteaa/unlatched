@@ -330,10 +330,14 @@ _IPV4 = re.compile(r"\d{1,3}(\.\d{1,3}){3}")
 _ADDRESS_KEY = re.compile(r"URL|URI|HOST|DOMAIN|ORIGIN|SITE|SERVER|ADDR", re.IGNORECASE)
 
 
-def find_real_addresses(project: dict, public: str) -> list[RealAddress]:
+def find_real_addresses(
+    project: dict, public: str, own_ports: list[int] | None = None
+) -> list[RealAddress]:
     """Find variables that seem to hold the address of the user's live app.
 
-    `public` is the sandbox address (`127.0.0.1:4000`) that we suggest in its place.
+    `public` is the sandbox address (`127.0.0.1:4000`) that we suggest in its place. With
+    `own_ports`, also replace the address of the app on localhost. In the user's own browser, that
+    can be the live app too.
     """
     own_names = set(project["services"])
     for service in project["services"].values():
@@ -345,13 +349,13 @@ def find_real_addresses(project: dict, public: str) -> list[RealAddress]:
             if value is None:
                 continue
             value = _unescape(str(value))
-            suggestion = _suggest(key, value, own_names, public)
+            suggestion = _suggest(key, value, own_names, public, own_ports or [])
             if suggestion != value:
                 found.append(RealAddress(name, key, value, suggestion))
     return found
 
 
-def _suggest(key: str, value: str, own_names: set[str], public: str) -> str:
+def _suggest(key: str, value: str, own_names: set[str], public: str, own_ports: list[int]) -> str:
     def is_local(host: str) -> bool:
         # A name without a dot can only be another container.
         return host in own_names or "." not in host or host.startswith(("127.", "0.0.0.0"))
@@ -359,7 +363,7 @@ def _suggest(key: str, value: str, own_names: set[str], public: str) -> str:
     def replace_url(match: re.Match) -> str:
         scheme, netloc = match["scheme"], match["netloc"]
         host = netloc.rpartition("@")[2].partition(":")[0]
-        if is_local(host):
+        if is_local(host) and not local_address(f"{scheme}://{netloc}", own_ports):
             return match[0]
         if scheme.lower() in ("http", "https"):
             return f"http://{public}"
@@ -374,6 +378,44 @@ def _suggest(key: str, value: str, own_names: set[str], public: str) -> str:
         return public if match["port"] else "127.0.0.1"
 
     return _HOST.sub(replace_host, _URL.sub(replace_url, value))
+
+
+# --- The app's own address on localhost --------------------------------------
+
+_LOCAL = re.compile(
+    # With http, or with only `//`. Not https, because we talk plain HTTP to the app.
+    r"(?:\b(?:http|ws):|(?<![\w:\\]))"
+    # In JSON, a slash can have a backslash in front of it.
+    r"(?:\\?/){2}(?P<host>localhost|127\.0\.0\.1)(?::(?P<port>\d+))?(?![\w:-]|\.\w)",
+    re.IGNORECASE,
+)
+
+
+def own_ports(project: dict, entry: tuple[str, int]) -> list[int]:
+    """List the ports that people use for this service: the published ones, and the one inside."""
+    name, target = entry
+    published = [
+        int(port["published"])
+        for port in project["services"][name].get("ports") or []
+        if int(port["target"]) == target
+        and port.get("protocol", "tcp") == "tcp"
+        and str(port.get("published", "")).isdigit()
+    ]
+    return list(dict.fromkeys([*published, target]))
+
+
+def local_address(text: str, ports: list[int]) -> str | None:
+    """Find the address that the app uses for itself, such as `localhost:3000`.
+
+    `ports` lists the ports that lead to the app, the best one first. Other ports don't count,
+    because those lead to another part of the app.
+    """
+    found = [
+        (ports.index(port), match["host"].lower() + ("" if port == 80 else f":{port}"))
+        for match in _LOCAL.finditer(text)
+        if (port := int(match["port"] or 80)) in ports
+    ]
+    return min(found, key=lambda item: item[0])[1] if found else None
 
 
 # --- Which service to open --------------------------------------------------
@@ -545,6 +587,13 @@ def use_dns(compose: dict, address: str) -> dict:
         for name, service in compose["services"].items()
     }
     return {**compose, "services": services}
+
+
+def all_settings(compose: dict) -> str:
+    """Return the values of all environment variables, to search in."""
+    services = compose["services"].values()
+    values = [v for s in services for v in (s.get("environment") or {}).values()]
+    return _unescape("\n".join(map(str, values)))
 
 
 def own_names(compose: dict) -> set[str]:

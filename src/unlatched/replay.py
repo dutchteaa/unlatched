@@ -10,12 +10,13 @@ import secrets
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
 from unlatched.addon import REPLAY_HEADER
 from unlatched.classify import (
+    REDIRECTS,
     Answer,
     Result,
     Verdict,
@@ -24,6 +25,7 @@ from unlatched.classify import (
     is_listing,
     same_page,
 )
+from unlatched.compose import local_address
 from unlatched.record import BEFORE_LOGIN, Exchange, Phase
 from unlatched.well_known import ADDRESSES, Kind, what_it_shows
 
@@ -139,6 +141,44 @@ class Replayer:
 
 def _is_from_the_proxy(answer: Answer) -> bool:
     return answer.status == 502 and answer.header("Server").startswith("mitmproxy")
+
+
+# --- The address of the app itself ------------------------------------------
+
+
+def find_own_address(replayer: Replayer, settings: str, ports: list[int]) -> str | None:
+    """Return the address on localhost that this app needs, such as `localhost:3000`, if any.
+
+    Some apps load everything from there, or refuse a form that comes from another address. Most
+    apps work on every address, and then the answer is None.
+    """
+    ours = replayer.url.netloc.decode()
+    status, page = _start_page(replayer, ours)
+    own = local_address(page, ports) or local_address(settings, ports)
+    if not own:
+        return None
+    # Ask again as if we already use it. If the app still uses ours, we gave it that one in place
+    # of its real address, and the one on localhost is for something else.
+    own_status, own_page = _start_page(replayer, own)
+    if ours in own_page or own_status >= 400 > status:
+        return None
+    return own
+
+
+def _start_page(replayer: Replayer, host: str) -> tuple[int, str]:
+    """Return the status and the text that a visitor gets who opens the app as `host`."""
+    path, status, text = "/", 599, ""  # an app that doesn't answer refuses this address too
+    for _ in range(5):
+        answer = replayer.get(path, [("Host", host), ("Accept", "text/html")])
+        if answer is None:
+            break
+        status, text = answer.status, text + answer.text
+        # Only follow a redirect inside the app. Another address can be the user's live app.
+        target = urlsplit(urljoin(f"http://{host}{path}", answer.header("Location")))
+        if status not in REDIRECTS or target.netloc != host:
+            break
+        path = (target.path or "/") + (f"?{target.query}" if target.query else "")
+    return status, text
 
 
 # --- Which requests, and with what ------------------------------------------

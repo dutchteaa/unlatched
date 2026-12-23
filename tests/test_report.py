@@ -197,6 +197,17 @@ def test_a_well_known_login_is_confirmed_and_says_how_to_try_it(write):
     assert "curl" not in text
 
 
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_an_app_with_its_own_address_can_be_checked_too(write):
+    stranger = StrangerCheck(login="admin / admin", login_page="/login", tried=1)
+    logout = LogoutCheck(tested=1, still_open=["/me"])
+    text = write(report([LEAK], stranger=stranger, logout=logout, own="localhost:3000"))
+    text = " ".join(text.split())
+    assert f"curl {URL}/me -H 'Host: localhost:3000' -H 'Cookie: <your-session-cookie>'" in text
+    # In someone's own browser, the sandbox can't be on that address.
+    assert "start the app yourself, open http://localhost:3000/login in a private window" in text
+
+
 @pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
 def test_the_sign_up_address_has_no_credentials(write):
     stranger = StrangerCheck(sign_up="yes", sign_up_page="/signup?token=abc123&lang=en")

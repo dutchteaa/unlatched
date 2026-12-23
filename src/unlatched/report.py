@@ -6,7 +6,7 @@ import shlex
 import textwrap
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -125,10 +125,14 @@ class Finding:
     url: str
     login: str = ""  # what the curl command needs to be logged in
     steps: str = ""  # what to do in a browser, for what one curl command can't show
+    own: str = ""  # the address that the app needs, if it doesn't work on every address
 
     @property
     def curl(self) -> str:
-        return "" if self.steps else f"curl {shlex.quote(self.url + self.paths[0])}{self.login}"
+        if self.steps:
+            return ""
+        host = f" -H 'Host: {self.own}'" if self.own else ""
+        return f"curl {shlex.quote(self.url + self.paths[0])}{host}{self.login}"
 
 
 @dataclass
@@ -181,6 +185,7 @@ def build_report(
     contacted: Contacted,
     untested_ports: list[str],
     images: list[dict[str, str]],
+    own: str = "",
 ) -> Report:
     login = _other_login(others.credential)
     by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
@@ -202,7 +207,10 @@ def build_report(
         login = f" -H '{logout.credential}: <your-{secret}>'"
         old_session = (*OLD_SESSION, reason, logout.still_open, Check.LOGOUT, url, login)
         findings.append(Finding(Verdict.CONFIRMED, *old_session))
-    findings += _as_a_stranger(stranger, url)
+    # In the user's own browser, the sandbox can't be on the address of the app itself.
+    place = f"start the app yourself, open http://{own}" if own else f"open {url}"
+    findings += _as_a_stranger(stranger, url, place)
+    findings = [replace(finding, own=own) for finding in findings]
     findings.sort(key=lambda f: f.verdict != Verdict.CONFIRMED)
 
     skipped = Counter(logged_out.skipped)
@@ -264,19 +272,19 @@ def _closed(logout: LogoutCheck, stranger: StrangerCheck, others: OtherAccountCh
     return {check for check, is_closed in closed.items() if is_closed}
 
 
-def _as_a_stranger(stranger: StrangerCheck, url: str) -> list[Finding]:
+def _as_a_stranger(stranger: StrangerCheck, url: str, place: str) -> list[Finding]:
     """A form can't be sent with one curl command, so these say what to do in a browser."""
     findings = []
     if stranger.login:
         page = without_credentials(stranger.login_page, secrets=set())
-        steps = f"open {url}{page} in a private window and log in with {stranger.login}"
+        steps = f"{place}{page} in a private window and log in with {stranger.login}"
         reason = f"{stranger.login} works"
         known_login = (*KNOWN_LOGIN, reason, [page], Check.LOGIN, url)
         findings.append(Finding(Verdict.CONFIRMED, *known_login, steps=steps))
     if stranger.sign_up:
         # Never confirmed: it is how many apps are meant to work, and only the user can tell.
         page = without_credentials(stranger.sign_up_page, secrets=set())
-        steps = f"open {url}{page} in a private window and make up a name and password"
+        steps = f"{place}{page} in a private window and make up a name and password"
         sign_up = (*OPEN_SIGN_UP, stranger.sign_up, [page], Check.SIGN_UP, url)
         findings.append(Finding(Verdict.REVIEW, *sign_up, steps=steps))
     return findings

@@ -5,15 +5,18 @@ import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
-from unlatched.classify import Verdict
+from unlatched.classify import Answer, Verdict
 from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, Phase
 from unlatched.replay import (
     Replayer,
     check_listings,
     check_logged_out,
+    find_own_address,
     is_logout,
     with_login,
     without_credentials,
@@ -96,6 +99,81 @@ def check(web, logged_in, before=(), **options):
 
 def verdicts(report):
     return {r.path: r.verdict for r in report.results}
+
+
+# --- The address of the app itself ------------------------------------------
+
+
+def own(web, settings=""):
+    return find_own_address(Replayer(web.url, pause=0), settings, [3000])
+
+
+def test_most_apps_work_on_every_address(web):
+    web.pages["/"] = '<a href="/login">Log in</a>'
+    assert own(web) is None
+    assert own(web, "https://auth.example.com") is None
+
+
+def test_an_app_that_loads_everything_from_its_own_address(web):
+    web.pages["/"] = 302, {"Location": "/login"}, ""
+    web.pages["/login"] = '<script src="http://localhost:3000/app.js"></script>'
+    assert own(web) == "localhost:3000"
+    # Without the replay header, these requests would end up in the recording.
+    assert all(headers["x-unlatched-replay"] == "1" for _, headers in web.seen)
+
+
+def test_an_app_that_only_has_its_address_in_the_settings(web):
+    # Such an app can refuse forms from another address, without a word about it on the page.
+    web.pages["/"] = "<form>"
+    assert own(web, "http://localhost:3000") == "localhost:3000"
+
+
+def test_an_app_that_got_our_address_keeps_it(web):
+    # The real address in its settings was replaced, and this one is for something inside.
+    web.pages["/"] = f'<script src="{web.url}/app.js"></script>'
+    assert own(web, "http://localhost:3000/health") is None
+
+
+def test_an_app_that_repeats_the_address_of_the_visitor_is_fine_with_its_own(web):
+    web.pages["/"] = lambda request: f'<base href="http://{request.headers["Host"]}/">'
+    assert own(web) is None
+    assert own(web, "http://localhost:3000") == "localhost:3000"
+
+
+def test_an_address_that_the_app_refuses_is_not_its_own(web):
+    def page(request):
+        ours = request.headers["Host"].startswith("127.0.0.1")
+        return "hello" if ours else (400, {}, "Bad host")
+
+    web.pages["/"] = page
+    assert own(web, "http://localhost:3000") is None
+
+
+def test_an_app_that_does_not_answer_on_an_address_does_not_need_it():
+    # Some servers close the connection if they don't know the name.
+    replayer = SimpleNamespace(url=httpx.URL("http://127.0.0.1:4000"))
+    page = Answer("/", 200, [], b"hello")
+    replayer.get = lambda path, headers: page if headers[0][1] == "127.0.0.1:4000" else None
+    assert find_own_address(replayer, "http://localhost:3000", [3000]) is None
+
+
+def test_the_real_app_on_the_same_address_is_never_asked(web):
+    # On this machine, its own address can be the live app. So never follow a redirect to it.
+    live = App()
+    port = live.server.server_port
+    try:
+        web.pages["/"] = 302, {"Location": f"http://127.0.0.1:{port}/"}, ""
+        found = find_own_address(Replayer(web.url, pause=0), "", [port])
+        assert found == f"127.0.0.1:{port}"
+        assert live.seen == []
+    finally:
+        live.server.shutdown()
+        live.server.server_close()
+
+
+def test_an_app_that_redirects_forever_is_not_a_problem(web):
+    web.pages["/"] = 302, {"Location": "/"}, ""
+    assert own(web) is None
 
 
 # --- Credentials ------------------------------------------------------------

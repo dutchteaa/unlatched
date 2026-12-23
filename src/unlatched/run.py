@@ -18,10 +18,12 @@ from unlatched.compose import (
     Sandbox,
     add_dns,
     add_proxy,
+    all_settings,
     build_sandbox,
     entry_candidates,
     find_real_addresses,
     own_names,
+    own_ports,
     untested_ports,
 )
 from unlatched.record import (
@@ -47,6 +49,7 @@ from unlatched.replay import (
     check_logged_out,
     check_other_account,
     check_well_known,
+    find_own_address,
     look_again,
 )
 from unlatched.report import Report, build_report, to_text
@@ -98,8 +101,10 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         raise KeyboardInterrupt
 
     entry = _choose_entry(person, parsed.project, options)
+    ports = own_ports(parsed.project, entry)
     replacements = {(a.service, a.key): a.suggestion for a in addresses}
     if options.manual:
+        addresses = find_real_addresses(parsed.project, public, ports)
         replacements = _ask_replacements(person, addresses)
     built = build_sandbox(parsed.project, **settings, replacements=replacements)
     user = f"{os.getuid()}:{os.getgid()}"
@@ -136,14 +141,19 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
         ]
         images = {name: s["image"] for name, s in built.compose["services"].items()}
-        test = _Test(person, run_id, port, canary, options, logins, own_names(compose), images)
+        own = find_own_address(Replayer(f"http://{public}"), all_settings(built.compose), ports)
+        test = _Test(person, run_id, port, canary, options, logins, own_names(compose), images, own)
         skipped_ports = untested_ports(parsed.project, entry)
         report = test.run(compose_file, preview, started, skipped_ports)
         finished = True
     finally:
         if options.keep and finished:
             person.show(f"\nThe app keeps running on http://{public}")
-            _show_tunnel(person, port)
+            if own:
+                person.show("Only use the commands from the report there.")
+                _show_other_place(person, own)
+            else:
+                _show_tunnel(person, port)
             person.show(f"Remove it with: unlatched clean {run_id}")
         else:
             person.show("\nRemoving the sandbox...")
@@ -179,7 +189,7 @@ class Recording:
 
 
 class _Test:
-    def __init__(self, person, run_id, port, canary, options, compose_logins, names, images):
+    def __init__(self, person, run_id, port, canary, options, compose_logins, names, images, own):
         self.person = person
         self.run_id = run_id
         self.port = port
@@ -188,6 +198,7 @@ class _Test:
         self.compose_logins = compose_logins
         self.names = names  # of the containers in the sandbox
         self.images = images  # by service
+        self.own = own  # the address that the app needs, if it doesn't work on every address
         self.recording = Recording(run_id)
 
     def run(
@@ -242,6 +253,7 @@ class _Test:
                 for name, image in self.images.items()
             ],
             untested_ports=skipped_ports,
+            own=visitor.own or "",
         )
         if old := self.options.compare:
             report.comparison = compare(
@@ -257,11 +269,12 @@ class _Test:
                 self.run_id,
                 self.port,
                 self.canary,
+                own=self.own,
                 login=self.options.login,
                 compose_logins=self.compose_logins,
             )
             stack.enter_context(browser)
-            visitor = ByBrowser(self.person, self.recording, browser)
+            visitor = ByBrowser(self.person, self.recording, browser, self.own)
             try:
                 visitor.use_the_app()
                 return visitor
@@ -277,7 +290,7 @@ class _Test:
                 self.person.show("Please do it yourself, in your own browser. If your account")
                 self.person.show(f"already exists, try {browser.user} with {browser.password}")
                 self.recording.phases.clear()
-        visitor = ByHand(self.person, self.recording, self.port, self.canary)
+        visitor = ByHand(self.person, self.recording, self.port, self.canary, self.own)
         visitor.use_the_app()
         return visitor
 
@@ -294,10 +307,17 @@ class ByBrowser:
 
     name = "the automatic browser"
 
-    def __init__(self, person: Person, recording: Recording, browser: AutomaticBrowser):
+    def __init__(
+        self,
+        person: Person,
+        recording: Recording,
+        browser: AutomaticBrowser,
+        own: str | None = None,
+    ):
         self.person = person
         self.recording = recording
         self.browser = browser
+        self.own = own
 
     @property
     def contacted(self) -> list[str]:
@@ -310,6 +330,9 @@ class ByBrowser:
         return answer
 
     def use_the_app(self) -> None:
+        if self.own:
+            self.person.show(f"\nThis app uses http://{self.own} as its own address. The automatic")
+            self.person.show("browser opens that one inside the sandbox, not on this machine.")
         self.person.show("\nOpening the app as a new visitor...")
         self.recording.start(BEFORE_LOGIN)
         setup = self.do("before")["setup"]
@@ -360,14 +383,29 @@ class ByHand:
 
     name = "you, in your own browser"
     contacted = None  # we can't see what someone's own browser loads from other servers
+    own = None  # someone's own browser always uses the address of the sandbox
 
-    def __init__(self, person: Person, recording: Recording, port: int, canary: str):
+    def __init__(
+        self,
+        person: Person,
+        recording: Recording,
+        port: int,
+        canary: str,
+        own: str | None = None,
+    ):
+        self.leads_to = own
         self.person = person
         self.recording = recording
         self.port = port
         self.canary = canary
 
     def use_the_app(self) -> None:
+        if self.leads_to:
+            self.person.show()
+            _show_other_place(self.person, self.leads_to)
+            self.person.show("So this test may not work well in your own browser.")
+            if not self.person.confirm("Go on anyway?"):
+                raise KeyboardInterrupt
         url = f"http://127.0.0.1:{self.port}"
         self.person.show(f"\nThe app is ready. Open {url}")
         _show_tunnel(self.person, self.port)
@@ -498,6 +536,11 @@ def _get_ready(person: Person, compose: dict, options: Options) -> None:
 
 
 # --- Messages ---------------------------------------------------------------
+
+
+def _show_other_place(person: Person, own: str) -> None:
+    person.show(f"Careful: this app can send your browser to http://{own}. That is not")
+    person.show("the sandbox, and it can be your real app.")
 
 
 def _explain_failure(person: Person, run_id: str, built: Sandbox) -> None:
