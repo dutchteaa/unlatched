@@ -1,7 +1,7 @@
 """Make the pictures of the hallway again: `uv run python site/hallway/render.py`.
 
-Takes about half an hour, because the light is calculated without a graphics card. Give names to
-make only some of them, such as `render.py d6 big`.
+Takes about a quarter of an hour, because the light is calculated without a graphics card. Give
+names to make only some of them, such as `render.py d6 big`.
 """
 
 import base64
@@ -13,15 +13,16 @@ from pathlib import Path
 # From left to right and from bottom to top, in metres. The door is 1 metre wide, in the middle.
 DOOR = [-2.5, 2.5, -1.1, 2.9]
 # Name: angle of the door, closed door in blue light (1) or only the light of the room (0), width,
-# height, part of the wall, samples per pixel.
+# height, part of the wall, samples per pixel. You only see d1 to d5 for
+# a moment, so they get fewer.
 PICTURES = {
     "base": [0, 1, 960, 768, DOOR, 96],
     "d6": [78, 0, 960, 768, DOOR, 220],
-    "d5": [60, 0, 960, 768, DOOR, 100],
-    "d4": [44, 0, 960, 768, DOOR, 100],
-    "d3": [30, 0, 960, 768, DOOR, 100],
-    "d2": [18, 0, 960, 768, DOOR, 100],
-    "d1": [8, 0, 960, 768, DOOR, 100],
+    "d5": [60, 0, 960, 768, DOOR, 40],
+    "d4": [44, 0, 960, 768, DOOR, 40],
+    "d3": [30, 0, 960, 768, DOOR, 40],
+    "d2": [18, 0, 960, 768, DOOR, 40],
+    "d1": [8, 0, 960, 768, DOOR, 40],
     "big": [66, 0, 1100, 880, [-2.3, 2.7, -1.1, 2.9], 200],
 }
 
