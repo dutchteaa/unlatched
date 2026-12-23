@@ -2,6 +2,9 @@
 
 With LEAKY=1 it has one bug per check. Look for `LEAKY` to find them. Without it, the app does the
 same things right, including some that look like a bug but are not.
+
+Everyone has their own notes and files. With SHARED=1 all accounts see everything, on purpose, like
+in a wiki. OPEN_SIGN_UP=1 lets more people make an account, which only the owner can do otherwise.
 """
 
 import html
@@ -15,10 +18,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote
 
 LEAKY = os.environ.get("LEAKY") == "1"
-USERS, SESSIONS, NOTES, FILES = {}, {}, [], {}
+SHARED = os.environ.get("SHARED") == "1"
+OPEN_SIGN_UP = os.environ.get("OPEN_SIGN_UP") == "1"
+USERS, SESSIONS = {}, {}
+NOTES, FILES = {}, {}  # the owner comes first in every value
 if LEAKY:  # bug: a login that everyone knows, and nobody has to change it
     USERS["admin"] = "admin"
 READY = set()  # who finished the setup
+JSON = "application/json"
 
 STATIC = {
     "app.css": ("text/css", "body { font-family: sans-serif }"),
@@ -68,8 +75,10 @@ NOTES_PAGE = """<h1>Notes</h1><ul id="list"></ul>
 // "Do you want to leave this page?"
 window.onbeforeunload = event => event.preventDefault();
 fetch("/api/notes").then(r => r.json()).then(notes => {
-  for (const note of notes) {
-    const item = document.createElement("li"); item.textContent = note; list.append(item);
+  for (const [number, text] of notes) {
+    const link = document.createElement("a");
+    link.href = "/notes/" + number; link.textContent = text;
+    const item = document.createElement("li"); item.append(link); list.append(item);
   }
 })</script>"""
 
@@ -90,6 +99,10 @@ class Handler(BaseHTTPRequestHandler):
     def user(self):
         return SESSIONS.get(self.session())
 
+    def mine(self, things):
+        """Return the notes or files that this visitor may see."""
+        return {k: v for k, v in things.items() if SHARED or v[0] == self.user()}
+
     def do_GET(self):
         path = self.path.partition("?")[0]
         folder, _, name = path.rpartition("/")
@@ -108,9 +121,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/files/" and LEAKY:  # bug: a folder listing with private files
             self.listing(path, FILES)
         elif path == "/api/notes" and LEAKY:  # bug: the page checks the login, the API does not
-            self.answer(json.dumps(NOTES), kind="application/json")
+            notes = self.mine(NOTES) if self.user() else NOTES
+            self.answer(json.dumps([(n, text) for n, (_, text) in notes.items()]), kind=JSON)
         elif path == "/api/settings" and LEAKY:  # bug: the same, but without our own text in it
-            self.answer('{"theme": "dark", "limit": 5}', kind="application/json")
+            self.answer('{"theme": "dark", "limit": 5}', kind=JSON)
         elif folder == "/files" and name in FILES and LEAKY:  # bug: anyone can open an upload
             self.file(name)
         elif path == "/logout":
@@ -131,19 +145,26 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/notes":
             self.page(NOTES_PAGE)
         elif path == "/api/notes":
-            self.answer(json.dumps(NOTES), kind="application/json")
+            notes = self.mine(NOTES).items()
+            self.answer(json.dumps([(n, text) for n, (_, text) in notes]), kind=JSON)
+        elif folder == "/notes" and name in (NOTES if LEAKY else self.mine(NOTES)):
+            # bug: it asks for a login, but not whose note this is
+            self.page(f"<h1>Note</h1><p>{html.escape(NOTES[name][1])}</p>")
         elif path == "/files":
             links = "".join(
-                f'<li><a href="/files/{quote(n)}">{html.escape(FILES[n][0])}</a></li>'
-                for n in FILES
+                f'<li><a href="/files/{quote(n)}">{html.escape(original)}</a></li>'
+                for n, (_, original, _) in self.mine(FILES).items()
             )
             self.page(FILES_PAGE.format(links=links))
-        elif folder == "/files" and name in FILES:
+        elif folder == "/files" and name in self.mine(FILES):
             self.file(name)
+        elif folder in ("/notes", "/files"):
+            # The address can have our test text in it, and repeating that is not a leak.
+            self.page(f"<h1>Not found</h1><p>{html.escape(name)}</p>", status=404)
         elif path == "/settings":
             self.page(SETTINGS_PAGE)
         elif path == "/api/settings":
-            self.answer('{"theme": "dark", "limit": 5}', kind="application/json")
+            self.answer('{"theme": "dark", "limit": 5}', kind=JSON)
         else:
             self.page(f"<h1>Welcome {html.escape(self.user())}</h1>")
 
@@ -155,17 +176,17 @@ class Handler(BaseHTTPRequestHandler):
                 original = re.search(r'filename="([^"]*)"', head.decode())[1]
                 # The app picks its own name, so the canary is not in the address.
                 stored = secrets.token_hex(6) + os.path.splitext(original)[1]
-                FILES[stored] = (original, content[: content.rindex(b"\r\n--")])
+                FILES[stored] = (self.user(), original, content[: content.rindex(b"\r\n--")])
             self.redirect("/files")
             return
         form = {name: values[0] for name, values in parse_qs(body.decode()).items()}
         name, password = form.get("name", ""), form.get("password", "")
         if self.path == "/notes":
             if self.user() and form.get("text"):
-                NOTES.append(form["text"])
+                NOTES[str(len(NOTES) + 1)] = (self.user(), form["text"])
             self.redirect("/notes")
         elif self.path == "/signup":
-            if USERS and not LEAKY:  # bug: not only the owner can make an account
+            if USERS and not LEAKY and not OPEN_SIGN_UP:  # bug: not only the owner can sign up
                 self.answer(SIGNUP + "<p>This app already has an owner.</p>")
                 return
             if form.get("password") != form.get("repeat") or "terms" not in form or name in USERS:
@@ -189,14 +210,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def file(self, name):
         kind = "image/png" if name.endswith(".png") else "text/plain"
-        self.answer(FILES[name][1], kind=kind, modified=time.time())
+        self.answer(FILES[name][2], kind=kind, modified=time.time())
 
     def listing(self, path, names):
         links = "".join(f'<a href="{quote(name)}">{html.escape(name)}</a>\n' for name in names)
         self.answer(f"<title>Index of {path}</title><h1>Index of {path}</h1><pre>{links}</pre>")
 
-    def page(self, body):
-        self.answer(PAGE.format(body=body, now=time.time()))
+    def page(self, body, status=200):
+        self.answer(PAGE.format(body=body, now=time.time()), status=status)
 
     def redirect(self, target, cookie=None):
         self.send_response(303)
@@ -206,9 +227,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def answer(self, content, kind="text/html; charset=utf-8", modified=None):
+    def answer(self, content, kind="text/html; charset=utf-8", modified=None, status=200):
         data = content if isinstance(content, bytes) else content.encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         if modified:

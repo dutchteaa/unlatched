@@ -1,0 +1,12 @@
+# The same app as a wiki: more people can make an account, and everyone sees everything.
+services:
+  notes:
+    image: python:3-alpine
+    command: ["python3", "/srv/server.py"]
+    environment:
+      LEAKY: "0"
+      OPEN_SIGN_UP: "1"
+      SHARED: "1"
+    ports: ["8000:8000"]
+    volumes:
+      - ./server.py:/srv/server.py:ro
