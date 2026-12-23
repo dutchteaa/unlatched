@@ -15,7 +15,7 @@ from conftest import TINY, FakePerson, address, docker_objects, eventually
 from test_report import FINE, LEAK, report
 from typer.testing import CliRunner
 
-from unlatched import cli, sandbox
+from unlatched import cli, run, sandbox
 from unlatched.cli import app
 from unlatched.compose import ComposeError
 from unlatched.report import to_json
@@ -47,6 +47,23 @@ def test_saying_no_starts_nothing(compose_file, state_dir):
     assert "privileged" in person.screen
     assert "restart" in person.screen
     assert not state_dir.exists() or not list(state_dir.iterdir())
+
+
+@pytest.mark.docker
+def test_a_login_from_the_test_values_is_tried(tmp_path, compose_file, monkeypatch):
+    # Without this, the app has the account from --env-file, and the browser doesn't use it.
+    path = compose_file({"web": {"image": "a", "env_file": ".env", "expose": ["80"]}})
+    (tmp_path / ".env").write_text("ADMIN_USER=real\nADMIN_PASSWORD=real")
+    (tmp_path / "test.env").write_text("ADMIN_USER=boss\nADMIN_PASSWORD='a$b'")
+    monkeypatch.setattr(run, "_get_ready", lambda *args: None)
+    for step in ("check_isolation", "start", "wait_until_ready"):
+        monkeypatch.setattr(sandbox, step, lambda *args: None)
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "")
+    seen = []
+    monkeypatch.setattr(run, "_Test", lambda *args: seen.append(args[5]) or 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        run_app(path, FakePerson(), Options(env_file=tmp_path / "test.env"))
+    assert seen == [[("boss", "a$b")]]
 
 
 @pytest.mark.docker

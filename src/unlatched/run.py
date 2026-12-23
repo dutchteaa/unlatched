@@ -131,7 +131,8 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             _explain_failure(person, run_id, built)
             raise
         logins = [
-            *automatic.logins_from_compose(parsed.project),
+            # The sandbox version also has the test values from --env-file.
+            *automatic.logins_from_compose(built.compose),
             *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
         ]
         images = {name: s["image"] for name, s in built.compose["services"].items()}
