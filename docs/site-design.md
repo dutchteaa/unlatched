@@ -52,7 +52,7 @@ The idea: **every page of an app is a door in a dark hallway. Take the login awa
 
 Look: night blue, white, a light grey, and one accent colour, the brass `#ffb638` of the light. The accent is only for light, the main button and what leaks. One free font, served from our own site; the mockup uses a stand-in. No other decoration: the hallway is the picture.
 
-The hallway is made of our own images: one closed door, and the light of an open door at several angles. The page adds the light on top. The images come from a small script that calculates the light, saved in `site/` so anyone can make them again.
+The hallway is made of our own images: one closed door, and the light of an open door at several angles. The page adds the light on top. The switch is a brass latch, made in the same way. The images come from a small script that calculates the light, saved in `site/` so anyone can make them again.
 
 ## Rules for the build
 

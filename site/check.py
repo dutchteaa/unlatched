@@ -172,8 +172,12 @@ def check_home(browser, root: str, width: int, motion: str, pictures: bool) -> N
             said = page.locator(".say").inner_text()
             expect(path in said, f"{name}: door {path} says '{said}'")
             expect(("Open." in said) == leaks, f"{name}: door {path} says '{said}'")
+        drawing = "document.querySelector('.switch canvas').toDataURL()"
+        lifted = page.evaluate(drawing)
         press(page, ".switch")
         expect(latch.get_attribute("aria-checked") == "true", f"{name}: the latch does not close")
+        page.wait_for_timeout(700)
+        expect(page.evaluate(drawing) != lifted, f"{name}: the latch does not move")
         press(page, ".switch")
         for number in range(5):
             press(page, ".steps button", number)

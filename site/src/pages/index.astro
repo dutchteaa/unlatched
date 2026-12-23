@@ -120,8 +120,15 @@ const untested = [
           <p class="lead">{description}</p>
         </div>
         <div class="act">
-          <button class="switch" type="button" role="switch" aria-checked="false" aria-label="Login">
-            <span class="latch"><i class="post"></i><i class="catch"></i><i class="bar"></i></span>
+          <button
+            class="switch"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-label="Login"
+            data-picture={picture('latch').src}
+          >
+            <canvas width="728" height="224" aria-hidden="true"></canvas>
             <span><strong>Logged out</strong><small>3 doors are still open</small></span>
           </button>
           <a class="button" href={docs}>Test your first app</a>

@@ -11,6 +11,7 @@ const hall = find<HTMLElement>('.hall');
 const canvas = find<HTMLCanvasElement>('.hall canvas');
 const pen = canvas.getContext('2d')!;
 const latch = find<HTMLButtonElement>('.switch');
+const latchPen = latch.querySelector('canvas')!.getContext('2d')!;
 const said = find<HTMLElement>('.say');
 const doors = all<HTMLButtonElement>('.doors button').map((button) => ({
   button,
@@ -26,6 +27,9 @@ let chosen: Door | null = null;
 let frame = 0;
 let closedDoor: HTMLImageElement;
 let light: HTMLCanvasElement[] = [];
+let latchPictures: HTMLImageElement;
+let lift = 0; // 0 is down, 1 is all the way up.
+let lifting = 0;
 
 // On a phone, some doors are hidden with CSS.
 const visible = () => doors.filter((door) => door.button.offsetWidth > 0);
@@ -90,6 +94,40 @@ function paint() {
   });
 }
 
+/** The picture has the latch at nine heights, under each other. Mix the two nearest ones. */
+function paintLatch() {
+  const { width, height } = latchPen.canvas;
+  const place = lift * 8;
+  const before = Math.floor(place);
+  const draw = (number: number, alpha: number) => {
+    latchPen.globalAlpha = alpha;
+    latchPen.drawImage(latchPictures, 0, number * height, width, height, 0, 0, width, height);
+  };
+  draw(before, 1);
+  if (place > before) draw(before + 1, place - before);
+}
+
+/** The latch lifts a little when you point at it, and drops into the hook with a small bounce. */
+function moveLatch(pointing = false) {
+  cancelAnimationFrame(lifting);
+  const from = lift;
+  const to = loggedOut ? (pointing ? 0.88 : 1) : pointing ? 0.14 : 0;
+  const falls = !loggedOut && from > 0.5;
+  const start = performance.now();
+  const step = (now: number) => {
+    const done = still.matches ? 1 : Math.min(1, Math.max(0, now - start) / (falls ? 520 : 380));
+    if (falls) {
+      const bounce = done < 0.6 ? 1 - (done / 0.6) ** 2 : 0.1 * Math.sin((Math.PI * (done - 0.6)) / 0.4);
+      lift = to + (from - to) * bounce;
+    } else {
+      lift = from + (to - from) * (1 - (1 - done) ** 3);
+    }
+    paintLatch();
+    if (done < 1) lifting = requestAnimationFrame(step);
+  };
+  lifting = requestAnimationFrame(step);
+}
+
 function resize() {
   const sharp = Math.min(devicePixelRatio || 1, 2);
   canvas.width = Math.round(hall.clientWidth * sharp);
@@ -148,13 +186,16 @@ function turn(out: boolean) {
   loggedOut = out;
   describe();
   move();
+  moveLatch();
 }
 
 async function startHallway() {
   const pictures = await Promise.all((JSON.parse(hall.dataset.pictures!) as string[]).map(load));
   closedDoor = pictures[0];
   light = pictures.slice(1).map(softEdges);
+  latchPictures = await load(latch.dataset.picture!);
   hall.classList.add('ready');
+  paintLatch();
   resize();
   new ResizeObserver(resize).observe(hall);
   const byItself = setTimeout(() => turn(true), 1500);
@@ -162,6 +203,8 @@ async function startHallway() {
     clearTimeout(byItself);
     turn(!loggedOut);
   });
+  latch.addEventListener('pointerenter', () => moveLatch(true));
+  latch.addEventListener('pointerleave', () => moveLatch());
   for (const door of doors) {
     door.button.addEventListener('click', () => {
       chosen = door;
