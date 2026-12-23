@@ -15,10 +15,12 @@ from unlatched.compose import (
     ComposeError,
     RealAddress,
     Sandbox,
+    add_dns,
     add_proxy,
     build_sandbox,
     entry_candidates,
     find_real_addresses,
+    own_names,
     untested_ports,
 )
 from unlatched.record import (
@@ -26,9 +28,12 @@ from unlatched.record import (
     BEFORE_LOGIN,
     LOGGED_IN,
     SIGNING_IN,
+    Contacted,
     Exchange,
     Phase,
+    load_lookups,
     load_recording,
+    server_names,
     split_by_phase,
     what_is_missing,
 )
@@ -95,16 +100,19 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
     if options.manual:
         replacements = _ask_replacements(person, addresses)
     built = build_sandbox(parsed.project, **settings, replacements=replacements)
+    user = f"{os.getuid()}:{os.getgid()}"
     compose = add_proxy(
         built.compose,
         run_id=run_id,
         addon=sandbox.ADDON,
         recordings=sandbox.recording_file(run_id).parent,
-        user=f"{os.getuid()}:{os.getgid()}",
+        user=user,
         canary=canary,
         entry=entry,
         port=port,
     )
+    notes = sandbox.lookups_file(run_id).parent
+    compose = add_dns(compose, run_id=run_id, script=sandbox.LOOKUPS, notes=notes, user=user)
 
     finished = False
     try:
@@ -124,7 +132,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *automatic.logins_from_compose(parsed.project),
             *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
         ]
-        test = _Test(person, run_id, port, canary, options, logins)
+        test = _Test(person, run_id, port, canary, options, logins, own_names(compose))
         skipped_ports = untested_ports(parsed.project, entry)
         report = test.run(compose_file, preview, started, skipped_ports)
         finished = True
@@ -167,13 +175,14 @@ class Recording:
 
 
 class _Test:
-    def __init__(self, person, run_id, port, canary, options, compose_logins):
+    def __init__(self, person, run_id, port, canary, options, compose_logins, names):
         self.person = person
         self.run_id = run_id
         self.port = port
         self.canary = canary
         self.options = options
         self.compose_logins = compose_logins
+        self.names = names  # of the containers in the sandbox
         self.recording = Recording(run_id)
 
     def run(
@@ -207,6 +216,8 @@ class _Test:
                 logout = check_after_logout(replayer, logged_out, self.recording.current())
             # At the end, because this fails to log in on purpose.
             stranger = visitor.come_back_as_a_stranger(stranger)
+            looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
+            contacted = Contacted(looked_up, visitor.contacted)
 
         used = [e for phase, group in recorded.items() if phase.account for e in group]
         report = build_report(
@@ -221,6 +232,7 @@ class _Test:
             stranger=stranger,
             others=others,
             well_known=well_known,
+            contacted=contacted,
             untested_ports=skipped_ports,
         )
         self.person.show("\n" + to_text(report))
@@ -275,6 +287,10 @@ class ByBrowser:
         self.recording = recording
         self.browser = browser
 
+    @property
+    def contacted(self) -> list[str]:
+        return server_names(self.browser.contacted)
+
     def do(self, command: str) -> dict:
         answer = self.browser.do(command)
         if not answer["ok"]:
@@ -322,6 +338,7 @@ class ByHand:
     """The user does it in their own browser, and presses Enter after each step."""
 
     name = "you, in your own browser"
+    contacted = None  # we can't see what someone's own browser loads from other servers
 
     def __init__(self, person: Person, recording: Recording, port: int, canary: str):
         self.person = person

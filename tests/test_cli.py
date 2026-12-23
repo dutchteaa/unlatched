@@ -150,6 +150,10 @@ def test_the_whole_flow(state_dir, monkeypatch):
     assert finding.title == "You stay logged in after logging out"
     assert report.untested_ports == ["web on port 5353/udp"]
     assert report.sign_up.startswith("not tested")
+    # In someone's own browser, we can't see what the pages contact.
+    assert report.contacted.services == {"web": ["updates.example.com"]}
+    assert report.contacted.pages is None
+    assert "web: updates.example.com" in ready
     assert "/notes" in finding.paths
     assert docker_objects(seen["run"]) == []
     assert list(state_dir.iterdir()) == []

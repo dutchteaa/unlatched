@@ -1,6 +1,7 @@
-"""Load what the proxy recorded and split it by phase."""
+"""Load what the proxy and the DNS server wrote down, and split the requests by phase."""
 
 import json
+import re
 from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
@@ -98,3 +99,43 @@ def what_is_missing(phase_name: str, exchanges: list[Exchange], canary: str) -> 
     if phase_name == LOGGED_IN and not any(e.canary_sent or e.canary_received for e in exchanges):
         return f"unlatched did not see {canary} yet. Without it, a leak can't be confirmed."
     return None
+
+
+# --- Servers that the app tried to contact ----------------------------------
+
+# The automatic browser types addresses such as https://example.com in forms itself.
+TYPED_BY_US = "example.com"
+
+
+@dataclass(frozen=True)
+class Contacted:
+    """Names of other servers. The sandbox has no internet, so nobody ever answered."""
+
+    services: dict[str, list[str]]  # what each container looked up
+    pages: list[str] | None  # what the pages load from, or None if we could not see that
+
+
+def load_lookups(path: Path, run_id: str, own_names: set[str]) -> dict[str, list[str]]:
+    """Return the names that each service looked up, without the names of the containers."""
+    found: dict[str, set[str]] = {}
+    for line in path.read_text().splitlines(keepends=True):
+        # The DNS server can be in the middle of writing the last line.
+        if not line.endswith("\n"):
+            continue
+        entry = json.loads(line)
+        name = entry["name"].rstrip(".").lower()
+        # `.arpa` asks for the name that belongs to an address, so it is not a server.
+        if name in own_names or name.endswith(".arpa"):
+            continue
+        # Docker calls a container `unlatched-<run>-<service>-<number>.<network>`.
+        container = re.match(rf"unlatched-{run_id}-(.+)-\d+\.", entry["who"])
+        found.setdefault(container[1] if container else "another container", set()).add(name)
+    services = {service: server_names(names) for service, names in sorted(found.items())}
+    return {service: names for service, names in services.items() if names}
+
+
+def server_names(names: Iterable[str]) -> list[str]:
+    """Clean up names for the report. They come from the app, so they can hold anything."""
+    clean = {re.sub(r"[^a-z0-9._-]", "?", name.lower()) for name in names}
+    # A name without a dot can only be another container.
+    return sorted(name for name in clean if "." in name and name != TYPED_BY_US)

@@ -5,14 +5,14 @@ import re
 import shlex
 import textwrap
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from unlatched.automatic import StrangerCheck
 from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
-from unlatched.record import CHANGES, LIVE
+from unlatched.record import CHANGES, LIVE, Contacted
 from unlatched.replay import (
     LoggedOutCheck,
     LogoutCheck,
@@ -138,6 +138,7 @@ class Report:
     well_known_addresses: str
     session_ended: bool
     canary_seen: bool
+    contacted: Contacted
     untested_ports: list[str] = field(default_factory=list)
     host_power: list[str] = field(default_factory=list)
 
@@ -163,6 +164,7 @@ def build_report(
     stranger: StrangerCheck,
     others: OtherAccountCheck,
     well_known: WellKnownCheck,
+    contacted: Contacted,
     untested_ports: list[str],
 ) -> Report:
     findings = [
@@ -209,6 +211,7 @@ def build_report(
         well_known_addresses=_well_known(well_known),
         session_ended=logged_out.session_ended,
         canary_seen=canary_seen,
+        contacted=contacted,
         untested_ports=untested_ports,
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
     )
@@ -355,6 +358,29 @@ def _details(report: Report) -> list[str]:
     return lines
 
 
+CONTACTED = "Other servers it tried to contact"
+CONTACTED_WHY = (
+    "The sandbox has no internet, so nothing was sent. This is often normal, such as a check for "
+    "updates. We can't see servers with a fixed address, or what the app only does after a while."
+)
+
+
+def _contacted(report: Report, shown: int | None = None) -> list[str]:
+    """List the servers, one line for each container. This is information and never a finding."""
+
+    def names(servers: list[str]) -> str:
+        more = len(servers) - shown if shown else 0
+        return ", ".join(servers[:shown]) + (f" and {more} more" if more > 0 else "")
+
+    lines = [f"{name}: {names(found)}" for name, found in report.contacted.services.items()]
+    lines = lines or ["The app looked up no names during this test"]
+    if report.contacted.pages is None:
+        lines.append("pages in your browser: not tested, only the automatic browser can see this")
+    else:
+        lines.append(f"pages in your browser: {names(report.contacted.pages) or 'none'}")
+    return lines
+
+
 PRIVATELY = (
     "Please report a confirmed problem privately to the makers of the app. Look for a security "
     "policy in their repository. A public issue would tell everyone before it is fixed."
@@ -379,6 +405,8 @@ def to_text(report: Report) -> str:
         else:
             lines.append(_wrap(f"Try it: {finding.steps}", "  "))
     lines += ["", *(_wrap(line) for line in _details(report))]
+    lines += ["", f"{CONTACTED}:", *(_wrap(line, "  ") for line in _contacted(report, SHOWN))]
+    lines.append(_wrap(CONTACTED_WHY))
     if report.findings:
         lines += ["", KEEP]
     if report.confirmed:
@@ -417,6 +445,8 @@ def to_markdown(report: Report) -> str:
         else:
             lines += ["", f"Try it: {_code(finding.steps)}", ""]
     lines += ["## Details", "", *(f"- {line}" for line in _details(report)), ""]
+    lines += [f"## {CONTACTED}", "", *(f"- {line}" for line in _contacted(report)), ""]
+    lines += [CONTACTED_WHY, ""]
     if report.findings:
         lines += [KEEP, ""]
     if report.confirmed:
@@ -447,6 +477,7 @@ def to_json(report: Report) -> str:
             "well_known_addresses": report.well_known_addresses,
             "session_ended": report.session_ended,
             "canary_seen": report.canary_seen,
+            "contacted": asdict(report.contacted),
             "untested_ports": report.untested_ports,
             "host_power": report.host_power,
             "findings": [

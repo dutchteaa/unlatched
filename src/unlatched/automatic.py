@@ -188,6 +188,7 @@ class AutomaticBrowser:
         self.password = self.config["password"]
         self.log = run_dir(run_id) / "browser.log"
         self.answers: queue.Queue = queue.Queue()
+        self.contacted: set[str] = set()  # other servers that the pages load something from
 
     def __enter__(self):
         with self.log.open("w") as log:
@@ -219,7 +220,9 @@ class AutomaticBrowser:
 
     def do(self, command: str, timeout: float = 300) -> dict:
         """Run one command. The answer always has `ok`, and `why` if it did not work."""
-        return self._send({"do": command}, timeout)
+        answer = self._send({"do": command}, timeout)
+        self.contacted.update(answer.pop("contacted", []))
+        return answer
 
     def _send(self, message: dict, timeout: float) -> dict:
         try:

@@ -18,9 +18,11 @@ import httpx
 
 from unlatched.addon import REPLAY_HEADER
 from unlatched.compose import (
+    DNS_SERVICE,
     DROPPED_CAPABILITIES,
     ISOLATED_NETWORK,
     LABEL,
+    LOOKUPS_NAME,
     PROXY_IMAGE,
     PROXY_SERVICE,
     RECORDING_NAME,
@@ -29,9 +31,11 @@ from unlatched.compose import (
     FileCopy,
     check_raw,
     env_file_paths,
+    use_dns,
 )
 
 ADDON = Path(__file__).with_name("addon.py")
+LOOKUPS = Path(__file__).with_name("lookups.py")
 
 
 class SandboxError(Exception):
@@ -187,11 +191,17 @@ def create_run_dir(run_id: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.mkdir(mode=0o700)
     recording_file(run_id).parent.mkdir(mode=0o700)
+    lookups_file(run_id).parent.mkdir(mode=0o700)
     return path
 
 
 def recording_file(run_id: str) -> Path:
     return run_dir(run_id) / "recordings" / RECORDING_NAME
+
+
+def lookups_file(run_id: str) -> Path:
+    # In another folder than the recordings, because only the proxy may see those.
+    return run_dir(run_id) / "lookups" / LOOKUPS_NAME
 
 
 # --- Isolation check --------------------------------------------------------
@@ -271,7 +281,6 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
         copy.target.parent.mkdir(exist_ok=True)
         shutil.copy(copy.source, copy.target)
     file = folder / "compose.json"
-    file.write_text(json.dumps(compose, indent=2))
 
     with _clean_environment() as env:
         # The clean environment also hides which Docker the user has selected.
@@ -280,12 +289,36 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
             *("docker", "compose", "--env-file", "/dev/null", "-f", str(file)),
             *("-p", f"unlatched-{run_id}", "up", "--detach", "--pull", "never"),
         ]
-        result = _run([*command, "--no-start"], env=env)
-        if not result.returncode:
-            _make_volumes_writable(run_id)
-            result = _run(command, env=env)
-    if result.returncode:
-        raise SandboxError(f"The app did not start:\n{result.stderr.strip()}")
+
+        def up(*args: str) -> None:
+            result = _run([*command, *args], env=env)
+            if result.returncode:
+                raise SandboxError(f"The app did not start:\n{result.stderr.strip()}")
+
+        # Docker chooses the address of our DNS server, because a fixed one can be in use on the
+        # user's network. So that one starts first, and then the app is told where it is.
+        file.write_text(json.dumps(compose, indent=2))
+        up(DNS_SERVICE)
+        compose = use_dns(compose, _dns_address(run_id))
+        file.write_text(json.dumps(compose, indent=2))
+        up("--no-start")
+        _make_volumes_writable(run_id)
+        up()
+
+
+def _dns_address(run_id: str, timeout: float = 15) -> str:
+    """Wait until our DNS server is ready, and return its address."""
+    deadline = time.monotonic() + timeout
+    while not lookups_file(run_id).exists():
+        if time.monotonic() > deadline or "exited" in _states(run_id, DNS_SERVICE):
+            raise SandboxError("The DNS server of the sandbox did not start.")
+        time.sleep(0.05)
+    [container] = docker(
+        *("ps", "--quiet", "--filter", f"label={LABEL}={run_id}"),
+        *("--filter", f"label=com.docker.compose.service={DNS_SERVICE}"),
+    ).split()
+    form = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"
+    return docker("inspect", "--format", form, container)
 
 
 def _make_volumes_writable(run_id: str) -> None:
@@ -341,13 +374,13 @@ def printable(text: str) -> str:
 
 
 def app_logs(run_id: str, lines: int = 20) -> str:
-    """Return the last log lines of every container except our proxy."""
+    """Return the last log lines of every container except our own."""
     form = '{{.ID}} {{.Label "com.docker.compose.service"}}'
     listing = docker("ps", "--all", "--format", form, "--filter", f"label={LABEL}={run_id}")
     parts = []
     for line in listing.splitlines():
         container, _, service = line.partition(" ")
-        if service != PROXY_SERVICE:
+        if service not in (PROXY_SERVICE, DNS_SERVICE):
             result = _run(["docker", "logs", "--tail", str(lines), container])
             text = printable(result.stdout + result.stderr)
             parts.append(f"--- {service} ---\n{text.strip()}")

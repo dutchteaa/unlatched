@@ -150,6 +150,7 @@ class Visitor:
         self.patience = 45  # seconds in the whole run to wait for an app that restarts
         self.waiting = set()  # requests without an answer yet
         self.endless = set()  # addresses that never finish, such as live updates
+        self.contacted = set()  # other servers that the pages load something from
         self.last_change = 0.0
         self.context = self.new_context()
         self.page = self.context.new_page()
@@ -177,7 +178,8 @@ class Visitor:
         page.on("request", self.on_request)
         page.on("response", self.on_response)
         page.on("requestfinished", self.on_answer)
-        page.on("requestfailed", self.on_answer)
+        page.on("requestfailed", self.on_failure)
+        page.on("websocket", lambda socket: self.remember_server(socket.url))
         page.on("dialog", self.on_dialog)
         page.on("filechooser", lambda chooser: self.choose_files(chooser))
 
@@ -197,6 +199,18 @@ class Visitor:
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
             self.on_answer(response.request)
+
+    def on_failure(self, request):
+        self.on_answer(request)
+        # "csp" means that the app itself doesn't allow this, so no browser would send it.
+        if "csp" not in (request.failure or "").lower():
+            self.remember_server(request.url)
+
+    def remember_server(self, address: str):
+        url = urlsplit(address)
+        if url.scheme in ("http", "https", "ws", "wss"):
+            if url.hostname not in ("127.0.0.1", "localhost"):
+                self.contacted.add(url.hostname)
 
     def on_answer(self, request):
         if request in self.waiting:
@@ -770,7 +784,7 @@ class Visitor:
         # With our password, it could end up in our account and look like someone new.
         other.password = f"Unlatched-{secrets.token_hex(6)}-8"
         other.taken = {self.user, self.email, self.full_name, *self.names}
-        other.endless = self.endless
+        other.endless, other.contacted = self.endless, self.contacted
         other.deadline = time.monotonic() + 90
         return other
 
@@ -858,6 +872,7 @@ def main():
                 answer = commands[command]()
             except Exception as error:
                 answer = {"ok": False, "why": f"the automatic browser failed: {error}"}
+            answer["contacted"] = sorted(visitor.contacted)
             print(json.dumps(answer), flush=True)
 
 

@@ -4,6 +4,7 @@ import html
 import json
 import os
 import re
+import socket
 import time
 import urllib.parse
 import urllib.request
@@ -14,6 +15,7 @@ NOTES = []
 FILES = {}
 
 HOME = """<h1>hello from tiny</h1>
+<script src="https://cdn.example.com/app.js"></script>
 <p><a href="/login">Log in</a></p>"""
 
 LOGIN = """<h1>Log in to tiny</h1>
@@ -137,4 +139,8 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+try:  # like an app that looks for updates
+    socket.gethostbyname("updates.example.com")
+except OSError:
+    pass
 ThreadingHTTPServer(("", 8000), Handler).serve_forever()

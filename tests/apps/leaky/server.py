@@ -63,8 +63,11 @@ SETUP = """<!doctype html><title>Setup</title><h1>Almost done</h1>
 <form method="post" action="/setup"><label>Title <input name="title"></label>
 <button type="button" onclick="this.form.submit()">Next</button></form>"""
 
-# This writes about numbers for a monitoring tool, but it doesn't have any.
-ABOUT = """<!doctype html><title>Notes</title><h1>About</h1><p>A small notes app. Its numbers look like
+# This writes about numbers for a monitoring tool, but it doesn't have any. And it has a picture from
+# another server, but doesn't let the browser load it.
+ABOUT = """<!doctype html><title>Notes</title>
+<meta http-equiv="Content-Security-Policy" content="img-src 'self'">
+<img src="https://blocked.example.com/x.png" alt=""><h1>About</h1><p>A small notes app. Its numbers look like
 this:</p><pre>
 # HELP notes_total All notes.
 notes_total 0

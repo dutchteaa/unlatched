@@ -17,7 +17,9 @@ APP_NETWORK = "app"
 OUTSIDE_NETWORK = "outside"
 PROXY_SERVICE = "unlatched-proxy"
 PROXY_PORT = 8080
+DNS_SERVICE = "unlatched-dns"
 RECORDING_NAME = "requests.jsonl"
+LOOKUPS_NAME = "lookups.jsonl"
 # Version 12.3.2. Pinned by digest, so nobody can swap the image under us.
 PROXY_IMAGE = (
     "mitmproxy/mitmproxy@sha256:1287b9c8624fb66542863408db36775f990404ad3963df85557ad430057e7687"
@@ -450,8 +452,7 @@ def add_proxy(
     `user` is the "uid:gid" of the person who runs unlatched. The recordings hold working
     sessions, so the proxy writes them as that person into a folder nobody else can open.
     """
-    if PROXY_SERVICE in compose["services"]:
-        raise ComposeError(f"The service name `{PROXY_SERVICE}` is reserved. Rename it first.")
+    _refuse_our_name(compose, PROXY_SERVICE)
     labels = {LABEL: run_id}
     service, service_port = entry
     proxy = {
@@ -482,19 +483,8 @@ def add_proxy(
         },
         "ports": [f"127.0.0.1:{port}:{PROXY_PORT}"],
         "volumes": [
-            {
-                "type": "bind",
-                "source": _escape(str(addon)),
-                "target": "/unlatched/addon.py",
-                "read_only": True,
-                "bind": {"create_host_path": False},
-            },
-            {
-                "type": "bind",
-                "source": _escape(str(recordings)),
-                "target": "/unlatched/recordings",
-                "bind": {"create_host_path": False},
-            },
+            {**_our_mount(addon, "/unlatched/addon.py"), "read_only": True},
+            _our_mount(recordings, "/unlatched/recordings"),
         ],
         "networks": {APP_NETWORK: {}, OUTSIDE_NETWORK: {}},
         "cap_drop": DROPPED_CAPABILITIES,
@@ -505,3 +495,61 @@ def add_proxy(
         "services": {**compose["services"], PROXY_SERVICE: proxy},
         "networks": {**compose["networks"], OUTSIDE_NETWORK: {"labels": labels}},
     }
+
+
+def _refuse_our_name(compose: dict, name: str) -> None:
+    if name in compose["services"]:
+        raise ComposeError(f"The service name `{name}` is reserved. Rename it first.")
+
+
+def _our_mount(source: Path, target: str) -> dict:
+    return {
+        "type": "bind",
+        "source": _escape(str(source)),
+        "target": target,
+        "bind": {"create_host_path": False},
+    }
+
+
+# --- DNS server -------------------------------------------------------------
+
+
+def add_dns(compose: dict, *, run_id: str, script: Path, notes: Path, user: str) -> dict:
+    """Return the compose file with our DNS server added, which writes down what the app looks up.
+
+    The proxy could do this too, but that one is also on a normal network. One mistake there would
+    send the names to the internet. A container without a way out can't make that mistake.
+    """
+    _refuse_our_name(compose, DNS_SERVICE)
+    dns = {
+        "image": PROXY_IMAGE,  # it has Python, and it is already downloaded
+        "user": user,
+        "entrypoint": ["python3", "/unlatched/lookups.py"],
+        "environment": {"UNLATCHED_LOOKUPS": f"/unlatched/notes/{LOOKUPS_NAME}"},
+        "volumes": [
+            {**_our_mount(script, "/unlatched/lookups.py"), "read_only": True},
+            _our_mount(notes, "/unlatched/notes"),
+        ],
+        "networks": {APP_NETWORK: {}},
+        "cap_drop": ["ALL"],
+        "labels": {LABEL: run_id},
+    }
+    return {**compose, "services": {**compose["services"], DNS_SERVICE: dns}}
+
+
+def use_dns(compose: dict, address: str) -> dict:
+    """Let the app's containers ask our DNS server. They still find each other through Docker."""
+    ours = (PROXY_SERVICE, DNS_SERVICE)
+    services = {
+        name: service if name in ours else {**service, "dns": [address]}
+        for name, service in compose["services"].items()
+    }
+    return {**compose, "services": services}
+
+
+def own_names(compose: dict) -> set[str]:
+    """List every name that a container in the sandbox has."""
+    names = set(compose["services"])
+    for service in compose["services"].values():
+        names.update(service["networks"][APP_NETWORK].get("aliases") or [])
+    return names

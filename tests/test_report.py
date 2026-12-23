@@ -9,6 +9,7 @@ import pytest
 from unlatched.automatic import StrangerCheck
 from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
+from unlatched.record import Contacted
 from unlatched.replay import LoggedOutCheck, LogoutCheck, OtherAccountCheck, WellKnownCheck
 from unlatched.report import build_report, save_report, to_json, to_markdown, to_text
 
@@ -36,6 +37,7 @@ def report(results=(), listings=(), logout=None, **options):
             "stranger": StrangerCheck(tried=4, no_sign_up="found no sign-up page"),
             "others": OtherAccountCheck(not_tested="found no sign-up page"),
             "well_known": WellKnownCheck(asked=13),
+            "contacted": Contacted(services={}, pages=[]),
             **options,
         },
     )
@@ -308,6 +310,45 @@ def test_well_known_addresses_do_not_make_a_run_look_more_complete(write):
     assert "Well-known addresses: none of the 13 answered" in text
     nothing = " ".join(write(report([FINE], well_known=WellKnownCheck())).split())
     assert "Well-known addresses: not tested" in nothing
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_servers_that_the_app_tried_to_contact_are_not_a_finding(write):
+    contacted = Contacted(
+        services={"notes": ["telemetry.example.com", "updates.example.com"]},
+        pages=["fonts.example.com"],
+    )
+    built = report([FINE], contacted=contacted)
+    assert not built.found
+    text = write(built)
+    assert "notes: telemetry.example.com, updates.example.com" in text
+    assert "pages in your browser: fonts.example.com" in text
+    # Most of these are normal, so the text must not sound like an accusation.
+    assert "check for updates" in " ".join(text.split())
+    data = json.loads(to_json(built))["contacted"]
+    assert data == {"services": contacted.services, "pages": contacted.pages}
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_no_lookups_does_not_mean_that_the_app_contacts_nobody(write):
+    text = " ".join(write(report([FINE])).split())
+    assert "The app looked up no names during this test" in text
+    assert "contacts nobody" not in text
+    assert "fixed address" in text
+
+
+def test_pages_in_someones_own_browser_are_not_called_clean():
+    built = report([FINE], contacted=Contacted(services={}, pages=None))
+    assert "pages in your browser: not tested" in to_text(built)
+    assert json.loads(to_json(built))["contacted"]["pages"] is None
+
+
+def test_a_long_list_of_servers_is_cut_off_on_the_screen():
+    names = [f"s{number:02}.example.com" for number in range(30)]
+    built = report([FINE], contacted=Contacted(services={"web": names}, pages=[]))
+    assert "s29.example.com" not in to_text(built)
+    assert "and 20 more" in " ".join(to_text(built).split())
+    assert "s29.example.com" in to_markdown(built)
 
 
 def test_listings_are_findings_too():

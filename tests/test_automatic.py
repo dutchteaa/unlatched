@@ -25,6 +25,7 @@ from unlatched.automatic import (
     logins_from_logs,
 )
 from unlatched.classify import Verdict
+from unlatched.record import Contacted
 from unlatched.run import Options, run_app
 from unlatched.sandbox import SandboxError
 
@@ -69,6 +70,28 @@ def test_pages_that_are_all_alike_have_the_same_shape():
     assert shape("http://a/notes") != shape("http://a/notes?q=one")
     assert shape("http://a/#/notes/1") == shape("http://a/#/notes/2")
     assert shape("http://a/#/notes") != shape("http://a/#/files")
+
+
+@pytest.mark.parametrize(
+    ("address", "failure", "contacted"),
+    [
+        ("https://cdn.example.org/a.js", "net::ERR_NAME_NOT_RESOLVED", {"cdn.example.org"}),
+        ("http://127.0.0.1:4000/a.js", "net::ERR_ABORTED", set()),
+        # This computer itself is not another server.
+        ("http://127.0.0.1:9999/a.js", "net::ERR_CONNECTION_REFUSED", set()),
+        ("http://localhost:9999/a.js", "net::ERR_CONNECTION_REFUSED", set()),
+        ("data:text/plain,x", "net::ERR_ABORTED", set()),
+        # The app itself doesn't allow this one, so no browser would send it.
+        ("https://blocked.example.org/a.js", "csp", set()),
+        ("https://blocked.example.org/a.js", "net::ERR_BLOCKED_BY_CSP", set()),
+        ("wss://live.example.org/feed", None, {"live.example.org"}),
+    ],
+)
+def test_requests_to_other_servers_are_remembered(address, failure, contacted):
+    visitor = object.__new__(browser.Visitor)
+    visitor.contacted, visitor.on_answer = set(), lambda request: None
+    visitor.on_failure(SimpleNamespace(url=address, failure=failure))
+    assert visitor.contacted == contacted
 
 
 def test_signing_up_is_tried_again_after_a_setup_page():
@@ -337,6 +360,7 @@ def test_nothing_is_found_in_tight():
     assert report.sign_up == "could not create a second account"
     assert report.other_accounts == "not tested: could not create a second account"
     assert report.well_known_addresses == "none of the 13 answered"
+    assert report.contacted == Contacted(services={}, pages=[])
 
 
 @pytest.mark.docker
@@ -411,6 +435,14 @@ def test_the_browser_only_reaches_the_app(run_id):
     with AutomaticBrowser(run_id, port, CANARY) as visitor:
         output = docker("exec", visitor.name, "python3", "-c", script, gateway, "22")
     assert output == "proxy"
+
+
+@pytest.mark.docker
+def test_servers_that_a_page_loads_something_from_are_noticed(run_id):
+    port = int(start(run_id).rpartition(":")[2])
+    with AutomaticBrowser(run_id, port, CANARY) as visitor:
+        assert visitor.do("before")["ok"]
+        assert visitor.contacted == {"cdn.example.com"}
 
 
 @pytest.mark.docker

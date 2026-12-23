@@ -11,6 +11,7 @@ import pytest
 from unlatched.compose import (
     LABEL,
     ComposeError,
+    add_dns,
     add_proxy,
     build_sandbox,
     check_raw,
@@ -18,6 +19,7 @@ from unlatched.compose import (
     env_file_paths,
     find_real_addresses,
     untested_ports,
+    use_dns,
 )
 
 RUN = "0123456789ab"
@@ -606,6 +608,47 @@ def test_only_the_proxy_can_see_the_recordings(build, tmp_path):
     assert "recordings" not in json.dumps(compose["services"]["web"])
 
 
-def test_a_service_with_the_name_of_our_proxy_is_refused(build, tmp_path):
-    with pytest.raises(ComposeError, match="unlatched-proxy"):
-        with_proxy(build(others={"unlatched-proxy": {"image": "x"}}), tmp_path)
+@pytest.mark.parametrize("name", ["unlatched-proxy", "unlatched-dns"])
+def test_a_service_with_the_name_of_one_of_ours_is_refused(build, tmp_path, name):
+    with pytest.raises(ComposeError, match=name):
+        with_dns(with_proxy(build(others={name: {"image": "x"}}), tmp_path), tmp_path)
+
+
+# --- DNS server -------------------------------------------------------------
+
+
+def with_dns(compose, tmp_path):
+    return add_dns(
+        compose,
+        run_id=RUN,
+        script=tmp_path / "lookups.py",
+        notes=tmp_path / "lookups",
+        user="1234:1234",
+    )
+
+
+def test_the_dns_server_has_no_way_out(build, tmp_path):
+    dns = with_dns(with_proxy(build(), tmp_path), tmp_path)["services"]["unlatched-dns"]
+    # The proxy is also on a normal network. This one never is, or names could reach the internet.
+    assert set(dns["networks"]) == {"app"}
+    assert "ports" not in dns
+    assert dns["cap_drop"] == ["ALL"]
+    assert dns["labels"] == {LABEL: RUN}
+    assert dns["user"] == "1234:1234"
+    assert "@sha256:" in dns["image"]
+    assert {v["source"]: v.get("read_only", False) for v in dns["volumes"]} == {
+        str(tmp_path / "lookups.py"): True,
+        str(tmp_path / "lookups"): False,
+    }
+
+
+def test_only_the_app_uses_the_dns_server(build, tmp_path):
+    compose = with_dns(with_proxy(build(others={"db": {"image": "x"}}), tmp_path), tmp_path)
+    services = use_dns(compose, "172.18.0.2")["services"]
+    asks = {name: service.get("dns") for name, service in services.items()}
+    assert asks == {
+        "web": ["172.18.0.2"],
+        "db": ["172.18.0.2"],
+        "unlatched-proxy": None,
+        "unlatched-dns": None,
+    }
