@@ -115,6 +115,23 @@ def logins_from_compose(project: dict) -> list[tuple[str, str]]:
     return logins[:4]
 
 
+def logins_from_logs(logs: str) -> list[tuple[str, str]]:
+    """Find the password that some apps make up at the first start and print in their log."""
+    logins, user = [], "admin"
+    for line in logs.splitlines():
+        if named := re.search(r"\buser(?:name)?\b\W+(?:is\W+)?([\w.@-]+)", line, re.I):
+            if not re.fullmatch("password|name", named[1], re.I):
+                user = named[1]
+        # The password comes after `:` or `=`, or else after "is".
+        for sign in ("[:=]", r"\bis\b"):
+            pattern = rf"password\b.*?{sign}\s*[\"'`]?([^\s\"'`]{{6,}})"
+            if secret := re.search(pattern, line, re.I):
+                break
+        if secret:
+            logins.append((user, secret[1]))
+    return logins[-4:]
+
+
 class AutomaticBrowser:
     """The browser container. Use it with `with`, and give it one command at a time."""
 

@@ -115,7 +115,10 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         except SandboxError:
             _explain_failure(person, run_id, built)
             raise
-        logins = automatic.logins_from_compose(parsed.project)
+        logins = [
+            *automatic.logins_from_compose(parsed.project),
+            *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
+        ]
         test = _Test(person, run_id, port, canary, options, logins)
         report = test.run(compose_file, preview, started)
         finished = True
