@@ -257,15 +257,15 @@ def check_logged_out(
             )
             report.results.append(Result(path, result.verdict, result.reason, phase.account))
             if result.verdict == Verdict.PROTECTED and control.ok and len(private) < 10:
-                private.append((path, exchange, control))
+                private.append((path, exchange, control, anonymous))
         # Ask for these once more. The logout check needs to know which parts always change, and
         # if they don't work anymore, the session ended while we were testing.
-        for path, exchange, control in private:
+        for path, exchange, control, anonymous in private:
             again = replayer.get(exchange.path, session.headers(exchange))
-            if again and again.status == control.status:
-                report.private.append(Private(path, exchange, session, [control, again]))
-            else:
+            if again is None or again.status != control.status:
                 report.session_ended = True
+            elif not same_page(anonymous, [control, again]):
+                report.private.append(Private(path, exchange, session, [control, again]))
     return report
 
 

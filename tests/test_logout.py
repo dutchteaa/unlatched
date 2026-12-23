@@ -49,6 +49,13 @@ def test_pages_that_change_every_time_are_still_recognised(web):
     assert "/a" in run(web, [logout()]).still_open
 
 
+def test_a_page_that_is_the_same_for_everyone_is_not_private(web):
+    # A single-page app sends this page for every address, with or without a login.
+    web.default = (200, {}, "<script src=app.js></script>")
+    first = check(web, [get("/dashboard", COOKIE), get("/a", COOKIE)])
+    assert [page.path for page in first.private] == ["/a"]
+
+
 def test_no_logout_means_not_tested(web):
     assert "no logout" in run(web, [get("/about")]).not_tested
     assert "no logout" in run(web, []).not_tested

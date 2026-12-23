@@ -86,6 +86,19 @@ def test_the_login_page_is_protected_although_it_says_200():
     assert verdict(login("t3", "/notes"), known_pages=[pages]) == Verdict.PROTECTED
 
 
+def test_a_login_page_that_was_also_shown_before_login_is_still_protected():
+    # The page itself is private. A visitor only ever got the login page there.
+    pages = [login("t1", "/a"), login("t2", "/b")]
+    shown = login("t3", "/notes")
+    assert verdict(shown, known_pages=[pages], public_before=True) == Verdict.PROTECTED
+
+
+def test_a_public_page_is_not_compared_with_itself():
+    about = answer("about us", path="/about")
+    result = verdict(about, path="/about", known_pages=[[about, about]], public_before=True)
+    assert result == Verdict.PUBLIC
+
+
 def test_a_page_like_the_login_page_with_something_extra_is_not_protected():
     pages = [login("t1", "/a"), login("t2", "/b")]
     leak = answer(login("t3").body + b"<p>secret</p>", path="/x")
