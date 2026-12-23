@@ -134,6 +134,16 @@ unlatched docker-compose.yml
 
 You first see what is different from your compose file, and nothing starts until you say yes. A run usually takes one to five minutes, and longer the first time.
 
+**Want to see what it finds first?** Try it on [leaky](tests/apps/leaky), a small app with mistakes on purpose. It should find ten:
+
+```bash
+git clone https://github.com/dutchteaa/unlatched
+```
+
+```bash
+unlatched unlatched/tests/apps/leaky/docker-compose.yml
+```
+
 > [!IMPORTANT]
 > Run it in a virtual machine if you don't trust the app. The sandbox is strict, but containers share the kernel of your computer, so they are not a perfect wall.
 
@@ -209,6 +219,16 @@ Yes, just run unlatched there. With `--manual`, it prints the command that makes
 
 Remove leftovers with `unlatched clean`, then `uv tool uninstall unlatched`. The browser and proxy images stay in Docker until you remove them with `docker image rm`. The browser library is in `~/.cache/unlatched`.
 </details>
+
+## Made with AI
+
+AI wrote most of the code of unlatched. I designed the sandbox and the rules it has to follow, read most of the code, and ran it on apps myself.
+
+You don't have to take my word for it:
+
+- [CLAUDE.md](CLAUDE.md) has the design and the hard rules, such as never touching your real data.
+- The [tests](tests) check that an app in the sandbox can't reach the internet or your computer.
+- They also run unlatched on an app with mistakes, and on [the same app without them](tests/apps/tight). It must find the first ones, and stay silent on the second.
 
 ## Contributing
 
