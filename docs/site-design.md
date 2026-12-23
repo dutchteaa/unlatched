@@ -66,8 +66,8 @@ The hallway is made of our own images: one closed door, and the light of an open
 ## Publishing
 
 1. A new workflow builds the site for every pull request, and publishes `main` to GitHub Pages.
-2. Before there is a domain, the address is `dutchteaa.github.io/unlatched`. The address is one setting, because links need `/unlatched` in front there and not on a domain.
-3. After the domain is bought: change that setting, add the domain in the GitHub settings and at the domain seller, and link the site in the README and `pyproject.toml`. `wiki.` can forward to `/docs/`.
+2. The address is `unlatched.dev`. It is one setting in `site/astro.config.mjs`.
+3. The domain is set in the GitHub settings under Pages, and points to GitHub at the domain seller. `wiki.` can forward to `/docs/`.
 
 Done by the maintainer: turning on GitHub Pages, and buying and connecting the domain.
 

@@ -17,8 +17,6 @@ uv run python site/check.py              # links, keyboard, phone and no outside
 | `src/data/` | The report and output of a real run on [leaky](../tests/apps/leaky). Replace both together |
 | `hallway/` | Makes the pictures of the doors |
 
-## Moving to an own domain
+## The address
 
-1. Change `ADDRESS` in `astro.config.mjs`.
-2. Add the domain in the settings of the repository, under Pages, and follow the steps there.
-3. Change the links to the site in the README.
+The site is at `unlatched.dev`. To move it, change `ADDRESS` in `astro.config.mjs`, the links in the main README and in `pyproject.toml`, and the domain in the settings of the repository, under Pages.
