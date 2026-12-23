@@ -31,10 +31,12 @@ It finds:
 
 It also shows which other servers the app tried to contact.
 
-You need Linux, Python 3.12 or newer, a recent [Docker Engine](https://docs.docker.com/engine/install/) and about 3 GB of disk space.
+You need Linux, Python 3.12 or newer, a recent [Docker Engine](https://docs.docker.com/engine/install/) and about 3 GB of disk space. Docker Desktop and rootless Docker don't work.
 
 "Nothing found" doesn't mean that an app is safe. It means nothing was found in the requests that were tested. Read [what it does not test](https://unlatched.dev/docs/limits/).
 
+- [Play the demo in your browser](https://unlatched.dev/demo/)
 - [Test your first app](https://unlatched.dev/docs/)
 - [All options](https://unlatched.dev/docs/options/)
 - [Source code](https://github.com/dutchteaa/unlatched)
+- [Ask a question on Discord](https://discord.gg/UuqkAwJURq)

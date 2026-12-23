@@ -110,7 +110,7 @@ Every finding has a label:
 ### Requirements
 
 - Linux, with Python 3.12 or newer.
-- A recent [Docker Engine](https://docs.docker.com/engine/install/) with Docker Compose. Packages from your Linux distribution can be too old. unlatched checks this and tells you.
+- A recent [Docker Engine](https://docs.docker.com/engine/install/) with Docker Compose. Packages from your Linux distribution can be too old. unlatched checks this and tells you. Docker Desktop and rootless Docker don't work, because unlatched can't check there if the app is isolated.
 - About 3 GB of disk space, plus the app itself. Most of that is the automatic browser, which is downloaded once.
 
 ### 1. Install unlatched
