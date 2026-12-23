@@ -136,7 +136,9 @@ def _address_forms(path: str) -> set[str]:
 def _words(text: str, ignore: list[str]) -> list[str]:
     if ignore:
         text = re.sub("|".join(map(re.escape, ignore)), "\0", text, flags=re.IGNORECASE)
-    return re.findall(r"[^\s<>\"'=&;:,(){}\[\]]+|[\s<>\"'=&;:,(){}\[\]]", text)
+    # Base64 can end with `=`, which is part of the word and not a separator.
+    base64 = r"[\w+/-]{8,}={1,2}(?=[\s\"'<&]|$)|"
+    return re.findall(base64 + r"[^\s<>\"'=&;:,(){}\[\]]+|[\s<>\"'=&;:,(){}\[\]]", text)
 
 
 # --- Files that came with the app -------------------------------------------

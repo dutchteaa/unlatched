@@ -1,6 +1,7 @@
 """Turn the results into a report for the terminal, Markdown and JSON."""
 
 import json
+import re
 import shlex
 import textwrap
 from collections import Counter
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
+from unlatched.record import CHANGES, LIVE
 from unlatched.replay import LoggedOutCheck, LogoutCheck
 
 SHOWN = 10  # addresses per finding in the terminal
@@ -17,7 +19,14 @@ SHOWN = 10  # addresses per finding in the terminal
 LEAK = (
     "Anyone can read this without logging in",
     "The answer contains the text we saved in the app while logged in, so other private data is "
-    "probably readable too. Did you or the app publish this on purpose? Then you can ignore it.",
+    "probably readable too. Some apps make new things public unless you choose otherwise. Is that "
+    "what you want? Then you can ignore this.",
+)
+SECRET_LINK = (
+    "Anyone with the link can read this without logging in",
+    "The address contains a long random code, so it is hard to guess. That is normal for share "
+    "links and feeds. But links also end up in browser history, logs and chats, so check that this "
+    "one is meant to work without a login.",
 )
 OPEN_PAGE = (
     "Answers without a login",
@@ -91,9 +100,9 @@ def build_report(
     if logout.still_open:
         reason = f"{len(logout.still_open)} of {logout.tested} private pages still open"
         if logout.token_expires:
-            expires = datetime.fromtimestamp(logout.token_expires, UTC)
-            reason += f", probably until the token expires on {expires:%Y-%m-%d %H:%M} UTC"
-        curl = _curl(url, logout.still_open[0]) + " -H 'Cookie: <your-session-cookie>'"
+            reason += f", {_expiry(logout.token_expires)}"
+        secret = "login-token" if logout.credential == "Authorization" else "session-cookie"
+        curl = _curl(url, logout.still_open[0]) + f" -H '{logout.credential}: <your-{secret}>'"
         findings.append(Finding(Verdict.CONFIRMED, *OLD_SESSION, reason, logout.still_open, curl))
     findings.sort(key=lambda f: f.verdict != Verdict.CONFIRMED)
 
@@ -123,20 +132,38 @@ def build_report(
 
 def _group(results: list[Result], url: str, confirmed: tuple, review: tuple) -> list[Finding]:
     """Put pages with the same problem together, so ten pages don't look like ten problems."""
-    groups: dict[tuple[Verdict, str], list[str]] = {}
+    groups: dict[tuple[Verdict, tuple, str], list[str]] = {}
     for result in results:
-        if result.verdict in (Verdict.CONFIRMED, Verdict.REVIEW):
-            groups.setdefault((result.verdict, result.reason), []).append(result.path)
+        if result.verdict == Verdict.CONFIRMED:
+            text = SECRET_LINK if confirmed == LEAK and _is_secret(result.path) else confirmed
+        elif result.verdict == Verdict.REVIEW:
+            text = review
+        else:
+            continue
+        groups.setdefault((result.verdict, text, result.reason), []).append(result.path)
     return [
-        Finding(
-            verdict,
-            *(confirmed if verdict == Verdict.CONFIRMED else review),
-            reason,
-            list(dict.fromkeys(paths)),
-            _curl(url, paths[0]),
-        )
-        for (verdict, reason), paths in groups.items()
+        Finding(verdict, *text, reason, list(dict.fromkeys(paths)), _curl(url, paths[0]))
+        for (verdict, text, reason), paths in groups.items()
     ]
+
+
+def _is_secret(path: str) -> bool:
+    """Tell if an address has a part that nobody can guess: a long random code or a UUID."""
+    if re.search(r"[0-9a-f]{20,}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", path, re.I):
+        return True
+    # Small letters, capitals and digits together. A long title in an address doesn't have those.
+    return any(
+        re.search(r"[a-z]", word) and re.search(r"[A-Z]", word) and re.search(r"\d", word)
+        for word in re.findall(r"[A-Za-z0-9]{20,}", path)
+    )
+
+
+def _expiry(expires: float) -> str:
+    minutes = round((expires - datetime.now(UTC).timestamp()) / 60)
+    if 0 < minutes <= 120:
+        return f"probably until the token expires in {minutes} minutes"
+    date = datetime.fromtimestamp(expires, UTC)
+    return f"probably until the token expires on {date:%Y-%m-%d %H:%M} UTC"
 
 
 def _curl(url: str, path: str) -> str:
@@ -170,6 +197,11 @@ def _details(report: Report) -> list[str]:
     if report.session_ended:
         lines.append(
             "Careful: the session ended during the test, so some pages may not be tested well"
+        )
+    if report.skipped[CHANGES] + report.skipped[LIVE] > report.tested:
+        lines.append(
+            "Careful: this app mostly uses live connections or requests that can change something, "
+            "and we don't repeat those. So this run only tested a small part of the app"
         )
     if not report.canary_seen:
         lines.append(

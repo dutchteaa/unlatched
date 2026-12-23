@@ -1,5 +1,6 @@
 """Sending requests again. A small web server on this machine plays the sandbox."""
 
+import base64
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -354,3 +355,35 @@ def test_every_parent_folder_is_asked_once_and_the_root_never(web):
 def test_folder_pages_that_are_not_listings_are_ignored(web):
     web.pages["/media/"] = "<title>Media</title>please log in"
     assert folders(web, "/media/a.png") == {}
+
+
+# --- Login pages that repeat the address in code ----------------------------
+
+
+@pytest.fixture
+def coded(web):
+    """Every address shows the login page, with the address in it as base64."""
+
+    def page(request):
+        if "session=s1" in request.headers.get("Cookie", ""):
+            return f"private {request.path}"
+        code = base64.b64encode(request.path.encode()).decode()
+        extra = "<p>mail for bob</p>" if "leak" in request.path else ""
+        return 200, {}, f'<h1>Log in</h1><input name="next" value="{code}" />{extra}'
+
+    web.default = page
+    return web
+
+
+LOGIN_SEEN = [get("/i/", started=1.0, response_headers=[("Content-Type", "text/html")])]
+
+
+def test_a_login_page_with_the_address_in_code_is_protected(coded):
+    pages = ["/i/?get=a", "/i/?get=ab", "/i/?get=abc&state=2"]
+    report = check(coded, [get(path, COOKIE) for path in pages], LOGIN_SEEN)
+    assert verdicts(report) == dict.fromkeys(pages, Verdict.PROTECTED)
+
+
+def test_a_login_page_with_something_extra_is_still_noticed(coded):
+    report = check(coded, [get("/i/?get=leak", COOKIE)], LOGIN_SEEN)
+    assert verdicts(report) == {"/i/?get=leak": Verdict.REVIEW}

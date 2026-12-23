@@ -1,6 +1,7 @@
 """The report must be clear, honest about what was skipped, and free of credentials."""
 
 import json
+import time
 from collections import Counter
 
 import pytest
@@ -111,6 +112,47 @@ def test_sessions_after_logout_are_one_finding_without_credentials():
     text = to_text(built)
     assert "<your-session-cookie>" in text
     assert "2027-01-15" in text
+
+
+def test_a_token_that_ends_soon_says_how_soon():
+    logout = LogoutCheck(tested=1, still_open=["/a"], token_expires=time.time() + 15 * 60 + 5)
+    assert "the token expires in 15 minutes" in to_text(report([FINE], logout=logout))
+
+
+def test_the_command_uses_the_kind_of_login_the_app_uses():
+    logout = LogoutCheck(tested=1, still_open=["/a"], credential="Authorization")
+    text = to_text(report([FINE], logout=logout))
+    assert "-H 'Authorization: <your-login-token>'" in text
+    assert "Cookie" not in text
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/feed/34b39f544476447f61b9419a0d91ae9cbd04f835/all",
+        "/file/0b9f3c52-7c1e-4a53-9d5e-3f1f6f0f9a11.png",
+        "/s/aB3dE5fG7hJ9kL1mN3pQ",
+    ],
+)
+def test_a_secret_link_is_not_called_open_to_anyone(path):
+    found = report([result(path, Verdict.CONFIRMED, "the answer contains unlatched-1"), LEAK])
+    assert [f.title for f in found.findings] == [
+        "Anyone with the link can read this without logging in",
+        "Anyone can read this without logging in",
+    ]
+    assert found.confirmed
+
+
+@pytest.mark.parametrize("path", ["/files/12", "/a-very-long-title-of-an-article-from-2024"])
+def test_an_address_that_can_be_guessed_is_open_to_anyone(path):
+    [finding] = report([result(path, Verdict.CONFIRMED, "the answer contains it")]).findings
+    assert finding.title == "Anyone can read this without logging in"
+
+
+def test_an_app_that_was_mostly_skipped_is_not_a_clean_result():
+    for much in ({"can change something": 30}, {"live connection (WebSocket)": 30}):
+        assert "only tested a small part" in to_text(report([FINE], skipped=Counter(much)))
+    assert "small part" not in to_text(report([FINE, CHECK], skipped=Counter({"other": 30})))
 
 
 def test_confirmed_findings_are_reported_privately():

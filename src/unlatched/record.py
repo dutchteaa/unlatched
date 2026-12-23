@@ -8,6 +8,9 @@ from pathlib import Path
 
 REPLAYABLE_METHODS = ("GET", "HEAD")
 
+CHANGES = "can change something"
+LIVE = "live connection (WebSocket)"
+
 BEFORE_LOGIN = "before login"
 SIGNING_IN = "signing in"
 LOGGED_IN = "logged in"
@@ -36,9 +39,11 @@ class Exchange:
     def why_skipped(self) -> str | None:
         """Return why this request is never replayed, or None if it can be."""
         if self.method not in REPLAYABLE_METHODS:
-            return "can change something"
-        if self.status == 101:
-            return "live connection (WebSocket)"
+            return CHANGES
+        # Socket.IO can do the same without a WebSocket. We don't test live connections.
+        polling = self.path.startswith("/socket.io/") and "transport=polling" in self.path
+        if self.status == 101 or polling:
+            return LIVE
         if self.status is None:
             return "no answer from the app"
         return None

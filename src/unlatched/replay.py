@@ -312,6 +312,11 @@ class _KnownPages:
             if is_page and len(self.login_pages) < 5:
                 headers = without_login(exchange, [])
                 self._add(self.login_pages, [path, path], headers)
+                # Some login pages have the address you came from in them, in code. Asking for two
+                # made-up addresses shows which part that is, so we can ignore exactly that part.
+                more = path + ("&" if "?" in path else "?")
+                made_up = [f"{more}unlatched={secrets.token_hex(n)}" for n in (4, 9)]
+                self._add(self.login_pages, made_up, headers)
 
     def like(self, path: str, headers: list) -> list[list[Answer]]:
         """Return the login pages, and the page for a path that can't exist next to this one."""
@@ -376,6 +381,7 @@ class LogoutCheck:
     still_open: list[str] = field(default_factory=list)
     not_tested: str | None = None  # why
     token_expires: float | None = None
+    credential: str = "Cookie"  # the header that keeps the user logged in
 
 
 def check_after_logout(
@@ -400,6 +406,8 @@ def check_after_logout(
         if answer and same_page(answer, page.samples):
             check.still_open.append(page.path)
             check.token_expires = token_expiry(page.session)
+            if page.session.authorization:
+                check.credential = "Authorization"
     return check
 
 
