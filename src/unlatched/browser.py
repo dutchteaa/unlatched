@@ -453,7 +453,11 @@ class Visitor:
             if self.find(LOG_OUT, visible=False) and not self.find(LOG_OUT, page, visible=False):
                 return True
             theirs = self.look(page)
-            return mine != theirs and (self.passwords(page) > 0 or mine[0] != theirs[0])
+            if mine == theirs:
+                return False
+            # On some start pages, only a button to log in shows that you are a visitor.
+            asks = self.find(LOG_IN, page) and not self.find(LOG_IN)
+            return bool(self.passwords(page) or mine[0] != theirs[0] or asks)
         finally:
             stranger.close()
 

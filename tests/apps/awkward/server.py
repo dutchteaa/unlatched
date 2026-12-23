@@ -1,9 +1,9 @@
 """An app without mistakes that is hard to use for an automatic browser.
 
-Everything happens in one page. It has an unreachable skip link, a sign-up form behind a button, a
-button that is only enabled after leaving a field, icons with their name as text, a dialog that is
-not a form, a menu that covers another one, a menu with only your name on it and a file field
-without a form.
+Everything happens in one page. It has an unreachable skip link, a login form behind a button, a
+hidden button to log out that is always there, a sign-up form behind another button, a button that
+is only enabled after leaving a field, icons with their name as text, a dialog that is not a form, a
+menu that covers another one, a menu with only your name on it and a file field without a form.
 """
 
 import json
@@ -17,10 +17,16 @@ USERS, SESSIONS, BOXES, FILES = {}, {}, [], {}
 PAGE = """<!doctype html><title>Boxes</title>
 <style>.skip { position: absolute; top: -99px } .cover { position: fixed; inset: 0; background: #eee }</style>
 <a class="skip" href="#main">Skip to content</a><div id="main"></div>
+<div hidden><button>Log out</button></div>
 <script>
 const show = html => { main.innerHTML = html };
 const on = (id, action) => { document.getElementById(id).onclick = action };
 const post = (path, data) => fetch(path, {method: "POST", body: JSON.stringify(data)});
+
+function welcome() {
+  show(`<p>Keep your things in boxes.</p><button id="enter">Log in</button>`);
+  on("enter", logIn);
+}
 
 function logIn() {
   show(`<form id="form"><input name="name" placeholder="Name">
@@ -77,7 +83,7 @@ async function home() {
   }
 }
 
-fetch("/api/me").then(answer => answer.ok ? home() : logIn());
+fetch("/api/me").then(answer => answer.ok ? home() : welcome());
 </script>"""
 
 
