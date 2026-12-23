@@ -10,6 +10,7 @@
 - Keeps up with apps that replace the session with every answer. Before, the report could say that the session ended during the test.
 - Gets into more apps: with a login from `--env-file`, with one form for both logging in and signing up, and with a setup that asks to choose something and then starts the app again.
 - Works with apps that only work on their own address, such as `http://localhost:3000`. With `--manual`, it suggests another address for them, or warns that the app can send you to your real one.
+- Works with apps whose pages use another port of the compose file, such as an API on `http://localhost:8000`, and tests that part too.
 - Notices that it is logged in if the start page only has a button to log in, and no form.
 - Doesn't report the login page anymore if the app started with a setup.
 - Apps that look for updates at their start are ready sooner, because the sandbox answers at once that the server doesn't exist.

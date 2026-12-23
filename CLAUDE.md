@@ -125,10 +125,21 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 **The app's own address on localhost.** Many compose files use an address such as `http://localhost:3000`. Some apps load everything from there, or refuse forms that come from another address. Then the automatic browser opens the app on that address: its container has a localhost of its own, and there the port leads to our proxy.
 
 - Never open that port on the user's machine. The live app can be on it, or a reverse proxy that would send strangers to the sandbox.
-- Look for the address on the start page first, and then in `environment`. Only the ports of the service that we open count. Never follow a redirect to it from the host.
+- Look for the address on the start page first, and then in `environment`. Never follow a redirect to it from the host.
 - Replays use our `127.0.0.1` address with the `Host` header that the browser sent, and so do the `curl` commands in the report.
 - In someone's own browser this can't work. With `--manual`, suggest the address of the sandbox instead. If the app still uses its own one, warn and ask before the first step.
-- An address on another port is another part of the app. We open one part, so say in the error which address the pages need.
+- If the pages need a port that isn't in the compose file, say so in the error.
+
+**Other parts of the app.** Some apps have their pages on one port and an API on another one, and the pages ask for `http://localhost:8000`. All of that goes through the one port of our proxy too: the addon looks at the `Host` header, and sends the request to the container that the compose file has on that port.
+
+- Only ports from the compose file count, and only containers from this run. Never publish a second port on the user's machine.
+- The automatic browser takes one look at the start page before the first phase, to see which parts the pages ask for. Then it waits until those answer. If that is only clear after a failed login, it tries once more.
+- After that look, it starts over as a new visitor. A browser keeps files, and what it doesn't load again before the login would later look like a leak.
+- Pages that use another part have to be on their own address as well. The other part often only accepts requests from there, and browsers only share cookies between ports of the same host.
+- A request to another part is recorded with its full address, such as `http://localhost:8000/notes`, because two parts can have the same path. The part that we open keeps the short one.
+- Don't record the question that a browser asks before some of these requests (`OPTIONS` with `Access-Control-Request-Method`). It isn't a request of the app.
+- A redirect from one part to another is only allowed for the automatic browser. In someone's own browser it stays blocked, because that port can be the live app.
+- The report lists every port that the pages didn't use as not tested.
 
 Some apps won't start like this. Show the container logs and say which removed setting is the likely cause.
 
@@ -195,7 +206,7 @@ A page can ask for a login and still not check whose login it is. The second acc
 
 ### 6. Well-known addresses
 
-Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, but scanners ask every new server for them first. This is the only check that doesn't use recorded requests. Right after check 1, send one GET without a login to each of these:
+Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, but scanners ask every new server for them first. This is the only check that doesn't use recorded requests. Right after check 1, send one GET without a login to each of these. Do the same for every other part of the app that the pages use:
 
 | Kind | Addresses | Result |
 |---|---|---|

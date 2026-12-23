@@ -29,9 +29,9 @@ There is one exception. unlatched also asks for 13 addresses that scanners try o
 
 ## Other ports
 
-Some compose files open more than one port, such as a page to manage the database. unlatched tests one of them per run, and the report names the others. Test another web page with [`--service` and `--port`](../options/#--service-and---port).
+Some compose files open more than one port, such as a page to manage the database. unlatched opens one of them per run. If its pages use another port, such as an API, that part is tested too. The report names the ports that were not tested. Test another web page with [`--service` and `--port`](../options/#--service-and---port).
 
-Some web pages can't work without another port, because they get everything from there. unlatched can't test those yet. It then says that it couldn't get in, and which address the pages need.
+Pages can only use another port if they ask for it on `localhost` or `127.0.0.1`, and if the port is in the compose file. An app in two parts that each have their own real address, such as `app.example.com` and `api.example.com`, can't be tested yet. With [`--manual`](../options/#--manual), the pages can't use another port at all.
 
 ## Everything the app contacts
 

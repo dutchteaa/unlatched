@@ -93,7 +93,7 @@ Second account: not tested: could not create a second account
 Well-known addresses: none of the 13 answered
 ```
 
-If more was skipped than tested, the report warns you. It also names every other port in your compose file, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
+If more was skipped than tested, the report warns you. It also names the ports in your compose file that were not tested, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
 ## Compare with an earlier report
 
