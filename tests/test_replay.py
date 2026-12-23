@@ -3,6 +3,7 @@
 import base64
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -51,7 +52,7 @@ class App:
                 page = app.pages.get(self.path, app.default)
                 page = page(self) if callable(page) else page
                 status, headers, body = page if isinstance(page, tuple) else (200, {}, page)
-                self.send_response(status)
+                self.send_response_only(status)
                 for name, value in headers.items():
                     self.send_header(name, value)
                 self.end_headers()
@@ -135,6 +136,50 @@ def test_a_header_from_before_login_is_harmless_if_the_value_is_the_same():
 )
 def test_credentials_are_removed_from_the_address(path, clean):
     assert without_credentials(path, secrets={"s1secret"}) == clean
+
+
+def test_the_login_of_music_apps_is_removed_from_the_address():
+    # Many music apps share an API that has the login in every address.
+    path = "/rest/picture?u=me&t=0123456789abcdef&s=a1b2c3&id=7&f=json"
+    assert without_credentials(path, secrets=set()) == "/rest/picture?id=7&f=json"
+    plain = "/music/rest/hello?u=me&p=secret&v=1"
+    assert without_credentials(plain, secrets=set()) == "/music/rest/hello?v=1"
+    # Elsewhere, such short names can mean anything.
+    assert without_credentials("/watch?t=12&s=3&u=me", secrets=set()) == "/watch?t=12&s=3&u=me"
+
+
+def test_live_updates_do_not_slow_down_every_request(web):
+    def stream(request):
+        time.sleep(0.6)
+        return 200, {}, "x"
+
+    replayer = Replayer(web.url, timeout=5, live_timeout=0.2)
+    web.pages = {"/events?a=1": (200, {"Content-Type": "text/event-stream"}, "data: 1\n\n")}
+    assert "data: 1" in replayer.get("/events?a=1", []).text
+    web.pages = {"/events?a=2": stream, "/other": stream}
+    assert replayer.get("/events?a=2", []) is None
+    assert replayer.get("/other", []).status == 200
+
+
+def test_an_error_from_the_proxy_is_not_an_answer_from_the_app(web):
+    # The app can close a connection at the moment that the proxy wants to use it again.
+    failures = [1, 1]
+
+    def sometimes(request):
+        if failures:
+            failures.pop()
+            return 502, {"Server": "mitmproxy 1.0"}, "server closed connection"
+        return "page"
+
+    replayer = Replayer(web.url, timeout=5)
+    web.pages = {
+        "/a": sometimes,
+        "/gone": (502, {"Server": "mitmproxy 1.0"}, "server closed connection"),
+        "/own": (502, {}, "the app is broken"),
+    }
+    assert replayer.get("/a", []).text.strip() == "page"
+    assert replayer.get("/gone", []) is None
+    assert replayer.get("/own", []).status == 502
 
 
 def test_the_control_uses_the_newest_session():

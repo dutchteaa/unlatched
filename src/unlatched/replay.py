@@ -71,6 +71,7 @@ class Replayer:
         url: str,
         *,
         timeout: float = 10,
+        live_timeout: float = 4,
         max_size: int = 5 * 1024 * 1024,
         pause: float = 5,
     ):
@@ -79,13 +80,22 @@ class Replayer:
             raise ValueError(f"not a sandbox address: {url}")
         self.url = httpx.URL(url)
         self.timeout = timeout
+        self.live_timeout = live_timeout
+        self.live: set[str] = set()  # pages that never end, such as live updates
         self.max_size = max_size
         self.pause = pause
         self.client = httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False)
 
     def get(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
         """Return the answer, or None if there was none."""
-        answer = self._get_once(path, headers)
+        # The app can close a connection at the moment that the proxy wants to use it again. That is
+        # an error from the proxy and says nothing about the app, so ask again.
+        for _ in range(3):
+            answer = self._get_once(path, headers)
+            if not (answer and _is_from_the_proxy(answer)):
+                break
+        else:
+            return None
         if answer and answer.status == 429:
             wait = answer.header("Retry-After")
             time.sleep(min(int(wait), 30) if wait.isdigit() else self.pause)
@@ -98,12 +108,20 @@ class Replayer:
         # httpx tidies up addresses, such as `/a/../b`. This sends it exactly as the browser did.
         exact = {"target": path.encode()}
         body = b""
-        deadline = time.monotonic() + self.timeout
+        page = path.partition("?")[0]
+        timeout = self.live_timeout if page in self.live else self.timeout
+        deadline = time.monotonic() + timeout
         response = None
         try:
             with self.client.stream(
-                "GET", self.url, headers=[*headers, (REPLAY_HEADER, "1")], extensions=exact
+                "GET",
+                self.url,
+                headers=[*headers, (REPLAY_HEADER, "1")],
+                extensions=exact,
+                timeout=timeout,
             ) as response:
+                if "event-stream" in response.headers.get("content-type", ""):
+                    self.live.add(page)
                 # A page can be endless, such as live updates. The start is enough.
                 for chunk in response.iter_bytes():
                     body += chunk
@@ -118,6 +136,10 @@ class Replayer:
         return Answer(path, response.status_code, response.headers.multi_items(), body)
 
 
+def _is_from_the_proxy(answer: Answer) -> bool:
+    return answer.status == 502 and answer.header("Server").startswith("mitmproxy")
+
+
 # --- Which requests, and with what ------------------------------------------
 
 
@@ -128,9 +150,15 @@ def is_logout(path: str) -> bool:
 def without_credentials(path: str, *, secrets: set[str]) -> str:
     """Remove the parameters that log someone in, by name or because the value is a known secret."""
     base, question, query = path.partition("?")
+    names = {part.partition("=")[0] for part in query.split("&")}
+    # Many music apps share an API with the login in every address: a name with a password, or
+    # with a token and its salt.
+    music_api = "/rest/" in base and "u" in names and ("p" in names or {"t", "s"} <= names)
     kept = []
     for parameter in query.split("&"):
         name, _, value = parameter.partition("=")
+        if music_api and name in ("u", "p", "t", "s"):
+            continue
         if not CREDENTIAL_PARAMETERS.fullmatch(unquote(name)) and unquote(value) not in secrets:
             kept.append(parameter)
     return base + question + "&".join(kept) if any(kept) else base
