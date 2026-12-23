@@ -204,24 +204,9 @@ Remove leftovers with `unlatched clean`, then `uv tool uninstall unlatched`. The
 
 ## Contributing
 
-Bug reports and ideas are welcome. **Please leave out findings about real apps**, because this repository is public.
+Bug reports, ideas and code are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to start. **Please leave out findings about real apps**, because this repository is public.
 
-```bash
-uv sync
-uv run pytest -m "not docker"   # fast
-uv run pytest -m docker         # needs Docker
-uv run ruff check . && uv run ruff format .
-```
-
-| Where | What |
-| --- | --- |
-| [site](site) | The website and the docs |
-| [tests/apps/leaky](tests/apps/leaky) | A small app with a mistake for every check. unlatched must find them all |
-| [tests/apps/tight](tests/apps/tight) | The same app without the mistakes. unlatched must stay silent |
-| [tests/apps/awkward](tests/apps/awkward) | An app without mistakes that is hard for a browser to use |
-| [CLAUDE.md](CLAUDE.md) | The design, and the rules that keep users safe |
-
-A false alarm is as serious as a missed bug.
+Found a security problem in unlatched itself? Report it privately, see [SECURITY.md](SECURITY.md).
 
 ## License
 

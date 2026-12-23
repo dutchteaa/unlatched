@@ -1,0 +1,87 @@
+# Contributing
+
+Bug reports, ideas and code are welcome.
+
+> [!IMPORTANT]
+> **Leave out findings about real apps.** This repository is public, so no names, addresses or details of apps that you tested, also not in code, tests or commits. Tell the makers of that app instead, privately.
+
+Found a way around the sandbox, or another security problem in unlatched itself? Don't open an issue. See [SECURITY.md](SECURITY.md).
+
+## Report a bug
+
+[Open an issue](https://github.com/dutchteaa/unlatched/issues) with:
+
+- What you did, and what you expected.
+- The message on your screen, without names and addresses from the app.
+- Your version of unlatched (`uv tool list`) and of Docker (`docker version`).
+
+Is an app hard to get into? Then describe its login page in general words, such as "the password field is on a second page".
+
+## Set up
+
+You need Linux, [uv](https://docs.astral.sh/uv/getting-started/installation/) and a recent [Docker Engine](https://docs.docker.com/engine/install/).
+
+```bash
+git clone https://github.com/dutchteaa/unlatched
+cd unlatched
+uv sync
+uv run unlatched tests/apps/leaky/docker-compose.yml
+```
+
+The last command tests an app with mistakes on purpose. It should find seven.
+
+## Where things are
+
+| Where | What |
+| --- | --- |
+| [src/unlatched](src/unlatched) | The program |
+| [tests/apps/leaky](tests/apps/leaky) | A small app with a mistake for every check. unlatched must find them all |
+| [tests/apps/tight](tests/apps/tight) | The same app without the mistakes. unlatched must stay silent |
+| [tests/apps/awkward](tests/apps/awkward) | An app without mistakes that is hard for a browser to use |
+| [docs/plans](docs/plans) | Plans for what may come next |
+| [site](site) | The website and the docs |
+| [CLAUDE.md](CLAUDE.md) | The design, and the rules that keep users safe |
+
+## Test your change
+
+```bash
+uv run pytest -m "not docker"   # fast, after every change
+uv run pytest -m docker         # needs Docker, before every commit
+uv run ruff check . && uv run ruff format .
+```
+
+If a test fails, fix the cause. Don't make a check less strict to get it to pass.
+
+## The rules
+
+**The hard rules in [CLAUDE.md](CLAUDE.md#hard-rules) always win.** They protect the person who runs unlatched. For example, it only tests containers that it started itself, so an option to test a website won't be added.
+
+**Every check needs both sides.** It finds the mistake in `leaky`, and stays silent on `tight`. Both apps run the same `server.py`, and `LEAKY` switches the mistakes on. A false alarm is as serious as a missed bug, so give `tight` something that looks like the mistake but isn't.
+
+**Be honest about what wasn't tested.** The report says what was skipped, and never calls an app safe.
+
+**Keep it simple.** Write code that a student can read and explain. Comments say why, not what. Ask before you add a dependency.
+
+## Send your change
+
+Open a pull request to `main` with small commits, one change each. Do you change an option or a finding? Then change the README and [the docs](site/src/content/docs/docs) too. [site/README.md](site/README.md) explains how to build the website.
+
+For something big, open an issue first, so you don't do work for nothing.
+
+## Make a release
+
+Only for maintainers. The workflow [release.yml](.github/workflows/release.yml) publishes to PyPI when a version tag is pushed.
+
+Once, before the first release:
+
+1. On PyPI, add a [pending trusted publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/): project `unlatched`, owner `dutchteaa`, repository `unlatched`, workflow `release.yml`, environment `pypi`.
+2. On GitHub, make an environment called `pypi` in the settings of the repository, and add yourself as a required reviewer. Then nothing is published before you approve it.
+
+For every release:
+
+1. Set the version in `pyproject.toml`, and run `uv lock`.
+2. In [CHANGELOG.md](CHANGELOG.md), write what changed, with the version and the date: `## 0.2.0 - 2027-01-31`.
+3. Merge that to `main`, and wait until all tests pass.
+4. Push the tag, such as `v0.2.0`, and approve the release on GitHub.
+
+After the first release, change the install commands in the README, the docs and the main page of the website to `uv tool install unlatched`.
