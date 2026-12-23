@@ -41,7 +41,7 @@ class Exchange:
         if self.method not in REPLAYABLE_METHODS:
             return CHANGES
         # Socket.IO can do the same without a WebSocket. We don't test live connections.
-        polling = self.path.startswith("/socket.io/") and "transport=polling" in self.path
+        polling = "/socket.io/" in self.path and "transport=polling" in self.path
         if self.status == 101 or polling:
             return LIVE
         if self.status is None:

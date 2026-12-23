@@ -94,8 +94,9 @@ def test_requests_that_are_never_sent_again_have_a_reason():
     assert exchange(method="POST").why_skipped == "can change something"
     assert exchange(method="DELETE").why_skipped == "can change something"
     assert exchange(status=101).why_skipped == "live connection (WebSocket)"
-    polling = exchange(path="/socket.io/?EIO=4&transport=polling&t=1")
-    assert polling.why_skipped == "live connection (WebSocket)"
+    for folder in ("", "/app"):
+        polling = exchange(path=f"{folder}/socket.io/?EIO=4&transport=polling&t=1")
+        assert polling.why_skipped == "live connection (WebSocket)"
     assert exchange(status=None).why_skipped == "no answer from the app"
     assert exchange(method="GET").why_skipped is None
 
