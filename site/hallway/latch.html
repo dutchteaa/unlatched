@@ -1,0 +1,115 @@
+<!doctype html>
+<!-- The brass latch of the switch, in the same way as light.html. See render.py. -->
+<canvas id=c></canvas>
+<script id=f type=x>#version 300 es
+precision highp float; precision highp int;
+uniform sampler2D prev; uniform int n; uniform float ang; uniform int base; uniform vec2 res; uniform vec4 win; out vec4 o;
+const float PI = 3.14159265;
+
+// Random numbers from 0 to 1.
+uint s;
+float R() {
+  s = s * 747796405u + 2891336453u;
+  uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return float((w >> 22u) ^ w) / 4294967296.;
+}
+
+// Shapes: the distance from a point to a box with round edges, and to a round disc.
+float box(vec3 p, vec3 size, float r) {
+  vec3 q = abs(p) - size + r;
+  return length(max(q, 0.)) + min(max(q.x, max(q.y, q.z)), 0.) - r;
+}
+float disc(vec3 p, float radius, float depth, float r) {
+  vec2 q = vec2(length(p.xy) - radius, abs(p.z) - depth) + r;
+  return min(max(q.x, q.y), 0.) + length(max(q, 0.)) - r;
+}
+float screw(vec3 p, float radius) {
+  float head = disc(p, radius, .07, .05);
+  vec2 slot = mat2(.8, .6, -.6, .8) * p.xy;
+  return max(head, -box(vec3(slot, p.z - .08), vec3(radius * 1.2, .028, .05), .005));
+}
+
+// Everything in the scene. Materials: 1 wall, 2 dark steel, 3 brass.
+vec2 near(vec2 a, vec2 b) { return a.x < b.x ? a : b; }
+vec2 map(vec3 p) {
+  vec2 d = vec2(p.z, 1);
+  // The hinge on the left.
+  d = near(d, vec2(box(p - vec3(-1.95, -.35, .05), vec3(.52, .62, .06), .05), 2));
+  d = near(d, vec2(screw(p - vec3(-1.95, .1, .12), .1), 2));
+  d = near(d, vec2(screw(p - vec3(-1.95, -.8, .12), .1), 2));
+  // The catch on the right: a plate with a hook that holds the bar.
+  d = near(d, vec2(box(p - vec3(1.6, -.35, .05), vec3(.36, .78, .06), .05), 2));
+  d = near(d, vec2(screw(p - vec3(1.6, .23, .12), .1), 2));
+  d = near(d, vec2(box(p - vec3(1.6, -.77, .34), vec3(.2, .09, .32), .06), 2));
+  d = near(d, vec2(box(p - vec3(1.6, -.58, .64), vec3(.2, .28, .07), .06), 2));
+  // The bar turns around the hinge, and has a knob to lift it with.
+  vec3 q = p - vec3(-1.95, -.35, .33);
+  float c = cos(ang), k = sin(ang);
+  q.xy = vec2(c * q.x + k * q.y, -k * q.x + c * q.y);
+  float bar = box(q - vec3(2.05, 0, 0), vec3(2.4, .25, .13), .09);
+  bar = min(bar, disc(q - vec3(2.55, 0, .3), .13, .22, .03));
+  bar = min(bar, length((q - vec3(2.55, 0, .56)) * vec3(1, 1, 1.35)) / 1.35 - .25);
+  d = near(d, vec2(bar, 3));
+  d = near(d, vec2(screw(q - vec3(0, 0, .15), .15), 2));
+  return d;
+}
+
+// A lamp above on the left, a faint blue one on the right, and a room that is not quite dark.
+float lamp(vec3 d, vec3 to, float size) { return smoothstep(size - .12, size + .05, dot(d, normalize(to))); }
+vec3 env(vec3 d) {
+  vec3 light = vec3(.05, .06, .085) + vec3(.56, .54, .52) * smoothstep(-.35, .8, d.y) * smoothstep(-.2, .7, d.z);
+  light += vec3(1., .93, .82) * 5.5 * lamp(d, vec3(-.55, 1., .75), .86);
+  light += vec3(.45, .62, 1.) * 1.1 * lamp(d, vec3(1., .15, .4), .88);
+  return light;
+}
+
+vec3 cosd(vec3 n) {
+  float a = 2. * PI * R(), z = 2. * R() - 1., r = sqrt(1. - z * z);
+  return normalize(n + vec3(r * cos(a), r * sin(a), z) * .999);
+}
+
+// Follow one ray backwards from the camera, up to four bounces.
+vec3 path(vec3 ro, vec3 rd) {
+  vec3 T = vec3(1);
+  for (int b = 0; b < 4; b++) {
+    float t = 0.; vec2 d = vec2(1, 0); bool found = false;
+    for (int i = 0; i < 90; i++) {
+      vec3 p = ro + rd * t;
+      if (p.z > 1.2 && rd.z > 0.) break;
+      d = map(p);
+      if (d.x < .0008) { found = true; break; }
+      t += d.x;
+      if (t > 40.) break;
+    }
+    if (!found) return min(T * env(rd), vec3(6));
+    vec3 p = ro + rd * t, v = vec3(.0015, -.0015, 0);
+    vec3 n = normalize(v.xyy * map(p + v.xyy).x + v.yyx * map(p + v.yyx).x + v.yxy * map(p + v.yxy).x + v.xxx * map(p + v.xxx).x);
+    float edge = pow(1. - max(0., -dot(n, rd)), 5.);
+    if (d.y > 1.5) {
+      bool brass = d.y > 2.5;
+      vec3 metal = brass ? vec3(.93, .62, .22) : vec3(.27, .29, .33);
+      T *= mix(metal, vec3(1), edge);
+      rd = reflect(rd, n);
+      rd = normalize(rd + (brass ? .2 : .34) * (cosd(rd) - rd));
+      if (dot(rd, n) <= 0.) return vec3(0);
+    } else {
+      T *= vec3(.017, .0215, .032);
+      rd = cosd(n);
+    }
+    ro = p + n * .003;
+  }
+  return vec3(0);
+}
+
+void main() {
+  s = uint(gl_FragCoord.x) * 1973u + uint(gl_FragCoord.y) * 9277u + uint(n) * 26699u + 1u; R(); R();
+  vec3 c = vec3(0);
+  for (int i = 0; i < 4; i++) {
+    vec2 u = (gl_FragCoord.xy + vec2(R(), R()) - .5) / res;
+    vec3 eye = vec3(.6, 2.6, 11), to = vec3(mix(win.x, win.y, u.x), mix(win.z, win.w, u.y), .3);
+    c += path(eye, normalize(to - eye));
+  }
+  o = texelFetch(prev, ivec2(gl_FragCoord.xy), 0) + vec4(c, 4);
+}
+</script>
+<script src="trace.js"></script>

@@ -1,0 +1,14 @@
+{
+  "name": "unlatched-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.4",
+    "@fontsource-variable/figtree": "5.3.1",
+    "astro": "7.5.3"
+  }
+}

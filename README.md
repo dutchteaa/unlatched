@@ -1,58 +1,109 @@
-# unlatched
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo-light.svg" alt="unlatched" height="80">
+  </picture>
+</h1>
 
-**Find out what your self-hosted apps leave open, before someone else does.**
+<p align="center">
+  <strong>Find out what your self-hosted apps leave open, before someone else does.</strong><br>
+  Give it a <code>docker-compose.yml</code>. It tests a copy of the app and shows what answers without a login.
+</p>
 
-You found a nice app, you have its `docker-compose.yml`, and you wonder if you can trust it. Give the file to unlatched:
+<p align="center">
+  <a href="https://dutchteaa.github.io/unlatched/">Website</a> |
+  <a href="https://dutchteaa.github.io/unlatched/docs/">Docs</a> |
+  <a href="#quickstart">Quickstart</a> |
+  <a href="#how-it-works">How it works</a> |
+  <a href="#what-it-finds">What it finds</a> |
+  <a href="#what-it-does-not-test">Limits</a> |
+  <a href="#questions">Questions</a> |
+  <a href="#contributing">Contributing</a>
+</p>
 
-```bash
-unlatched docker-compose.yml
+<div align="center">
+
+[![Tests](https://github.com/dutchteaa/unlatched/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/dutchteaa/unlatched/actions/workflows/test.yml)
+[![License](https://img.shields.io/github/license/dutchteaa/unlatched?label=License)](LICENSE)
+![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776ab)
+![Linux](https://img.shields.io/badge/Platform-Linux-555)
+
+</div>
+
+<p align="center">
+  <img src="docs/images/example.png" alt="unlatched tests an app and reports that anyone can read /api/notes and four uploaded files without logging in" width="720"><br>
+  <sub>Part of a real run on <a href="tests/apps/leaky">leaky</a>, a test app in this repository with mistakes on purpose.</sub>
+</p>
+
+## What is unlatched?
+
+You found a nice app, you have its `docker-compose.yml`, and you wonder what it leaves open. A login page doesn't tell you much: the page can be locked while the data behind it is open to anyone who knows the address.
+
+unlatched finds out by trying. It starts a copy of the app in an isolated sandbox, and an automatic browser signs up, saves some test data, uploads files and clicks around. Then it asks for the same pages again **without a login**, and shows you what still answers.
+
+Your running app and your data are never touched.
+
+## Who is it for?
+
+unlatched is made for people who run apps at home and want to know:
+
+- What could a stranger see if I open this app to the internet?
+- What does this small project that I found yesterday leave open?
+- Does logging out really log me out?
+
+You don't need an API description, a config file or a security background.
+
+## How it works
+
+```mermaid
+flowchart LR
+  file[docker-compose.yml] --> unlatched
+  unlatched --> report[Report]
+  subgraph sandbox [Sandbox without internet]
+    browser[Automatic browser] --> proxy[Recording proxy]
+    proxy --> app[Copy of the app]
+  end
+  unlatched -- "same pages, no login" --> proxy
 ```
 
-It starts a copy of the app in an isolated sandbox. An automatic browser signs up, saves some test data, uploads a file and clicks around. Then unlatched asks for the same pages again **without a login**, and shows you what still answers.
-
-You don't need an API description, a config file or a security background. It never touches your running app or your data.
-
-```text
-Trying to get in...
-  created an account
-Saving test data and clicking around. This can take a few minutes...
-  opened 9 pages, sent 6 forms, uploaded 4 files
-
-Asking for the same pages without a login...
-Logging out, to test if the session really ends...
-
-Result: 3 confirmed and 1 to review, in the 12 requests we tested.
-
-CONFIRMED: Anyone can read this without logging in
-  The answer contains the text we saved in the app while logged in, so other private
-  data is probably readable too. Some apps make new things public unless you choose
-  otherwise. Is that what you want? Then you can ignore this.
-
-  What we saw: the answer contains unlatched-4190250d
-    /api/notes
-    /files/afa0b0d97b54.txt
-  Try it: curl http://127.0.0.1:43011/api/notes
-```
-
-*Shortened output from the [leaky test app](tests/apps/leaky) in this repository.*
+1. **Start.** unlatched makes a safer version of your compose file and starts it with empty data.
+2. **Use.** The browser looks around as a visitor, then signs up or logs in and uses the app. The proxy records every request.
+3. **Ask again.** unlatched repeats the recorded page requests without a login and compares the answers.
+4. **Log out.** The browser logs out, and unlatched checks if the old session still works.
+5. **Report and clean up.** You get the report, and the sandbox is removed.
 
 ## What it finds
 
 | Check | Example |
-|---|---|
+| --- | --- |
 | **Pages and files that answer without a login** | Your notes are behind a login page, but `/api/notes` gives them to anyone |
 | **Open folder listings** | `/files/` shows the name of every upload |
 | **Sessions that survive a logout** | Someone with a copied cookie is still logged in after you log out |
 
-A finding is **confirmed** if the answer contains the random text that unlatched saved while it was logged in. Everything else that looks odd is marked **review**: open it yourself and decide. Every finding comes with a `curl` command to see it with your own eyes.
+Every finding has a label:
 
-## Install
+- **Confirmed:** there is proof. For example, the answer contains the random text that unlatched saved while it was logged in.
+- **Review:** it looks odd, but only you can decide. Open it in a private window and see for yourself.
 
-You need:
+## Features
 
-- Linux, with Python 3.12 or newer
+- Signs up, logs in, finishes setup pages and logs out by itself.
+- Finds the login in your compose file, or the password that some apps print in their log.
+- Lets you take over in your own browser if the automatic one can't get in.
+- Gives a `curl` command for every finding, so you don't have to take its word for it.
+- Writes the report to your screen, to Markdown and to JSON.
+- Always says how much was tested and what was skipped.
+- Has exit codes for use in scripts.
+
+## Quickstart
+
+### Requirements
+
+- Linux, with Python 3.12 or newer.
 - A recent [Docker Engine](https://docs.docker.com/engine/install/) with Docker Compose. Packages from your Linux distribution can be too old. unlatched checks this and tells you.
-- About 3 GB of disk space. Most of that is the automatic browser, which is downloaded once.
+- About 3 GB of disk space, plus the app itself. Most of that is the automatic browser, which is downloaded once.
+
+### 1. Install unlatched
 
 With [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
@@ -66,20 +117,30 @@ Or with [pipx](https://pipx.pypa.io/):
 pipx install git+https://github.com/dutchteaa/unlatched
 ```
 
-> [!IMPORTANT]
-> Run it in a virtual machine if you don't trust the app. The sandbox is strict, but containers share the kernel of your computer, so they are not a perfect wall.
-
-## Use
+### 2. Test an app
 
 ```bash
 unlatched docker-compose.yml
 ```
 
-You first see what is different from your compose file, and nothing starts until you say yes. A run usually takes one to five minutes, and longer the first time. The report is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
+You first see what is different from your compose file, and nothing starts until you say yes. A run usually takes one to five minutes, and longer the first time.
+
+> [!IMPORTANT]
+> Run it in a virtual machine if you don't trust the app. The sandbox is strict, but containers share the kernel of your computer, so they are not a perfect wall.
+
+### 3. Read the report
+
+It is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
+
+**Not every finding is a mistake.** Many apps have things that are public on purpose, such as share links, a status page or profile pictures. unlatched can't know what you want to be public. You can.
+
+**Found something real?** Report it privately to the makers of the app. Look for a security policy in their repository. A public issue would tell everyone before it is fixed.
+
+## Options
 
 | Option | What it does |
-|---|---|
-| `--user`, `--password` | Log in with this account instead of signing up. For apps with a default login |
+| --- | --- |
+| `--user`, `--password` | Log in with this account instead of signing up |
 | `--manual` | Use the app yourself, in your own browser. unlatched tells you what to do in three steps |
 | `--service`, `--port` | Choose what to open, if unlatched can't tell |
 | `--env-file` | Test values for variables in the compose file. **Never use your real `.env`** |
@@ -87,48 +148,56 @@ You first see what is different from your compose file, and nothing starts until
 | `--output` | Folder for the report |
 | `--yes` | Don't ask any questions, for example in a script |
 
-If the automatic browser can't get in, it says why and lets you take over in your own browser.
+Exit codes: `0` nothing found, `1` something found, `2` the test failed.
 
-Exit codes for scripts: `0` nothing found, `1` something found, `2` the test failed.
+## What it does not test
 
-## How to read the result
-
-**Not every finding is a mistake.** Many apps have things that are public on purpose, such as share links, a status page or profile pictures. unlatched can't know what you want to be public. You can.
-
-**"Nothing found" doesn't mean the app is safe.** It means nothing was found in the requests that were tested. The report always says how many that were, and what was skipped. unlatched does not test:
+**"Nothing found" doesn't mean the app is safe.** It means nothing was found in the requests that were tested. unlatched does not test:
 
 - Requests that change something, such as `POST`. Some apps use those for almost everything, and then the report warns you.
-- Live connections, such as WebSockets
-- Whether one user can see the data of another user
-- Pages that the browser didn't open
+- Live connections, such as WebSockets.
+- Whether one user can see the data of another user.
+- Pages that the browser didn't open.
 - Known vulnerabilities in the software. Use a scanner such as [Trivy](https://github.com/aquasecurity/trivy) for that.
 
-**Found something real?** Report it privately to the makers of the app. Look for a security policy in their repository. A public issue would tell everyone before it is fixed.
-
-## What happens to your compose file
+## How the sandbox protects you
 
 unlatched never runs your compose file. It makes a new one, with only the parts that are known to be harmless.
 
-- **No connection to the outside.** The app can't reach the internet, your network or your computer. It only opens on your own computer, on `127.0.0.1`.
-- **None of your data.** Volumes are new and empty, and your `.env` is not read. Only small files next to the compose file are copied, such as a config file. You see which ones before the start.
-- **No extra power.** Things like `privileged` and access to `docker.sock` are removed. The report mentions that the app asks for them.
-- **It cleans up after itself.** Only things that unlatched made are removed, also after Ctrl+C.
+| | In the sandbox |
+| --- | --- |
+| **Network** | The app can't reach the internet, your network or your computer. You can only open it on your own computer, on `127.0.0.1` |
+| **Your data** | Volumes are new and empty, and your `.env` is not read. Only small files next to the compose file are copied, such as a config file, and you see which ones first |
+| **Extra power** | `privileged`, access to `docker.sock` and similar settings are removed. The report mentions that the app asks for them |
+| **Cleaning up** | Only things that unlatched made are removed, also after Ctrl+C |
 
 An app that can't work this way won't start. unlatched then shows the last messages of the app and what probably caused it.
 
 ## Questions
 
-**Can I test an app that is already running, or a website?**
+<details>
+<summary><strong>Can I test a website, or an app that is already running?</strong></summary>
+
 No, and that won't be added. unlatched only sends requests to containers it started itself, so nobody can use it against someone else's server.
+</details>
 
-**My compose file builds the image itself.**
-That isn't supported yet. The app needs a published image.
+<details>
+<summary><strong>My compose file builds the image itself. Does that work?</strong></summary>
 
-**The app isn't on my own computer, but on a server I use with SSH.**
-Just run unlatched there. With `--manual`, it prints the command that makes the app open on your own computer.
+Not yet. The app needs a published image.
+</details>
 
-**How do I remove everything?**
+<details>
+<summary><strong>Can I use it on a server over SSH?</strong></summary>
+
+Yes, just run unlatched there. With `--manual`, it prints the command that makes the app open on your own computer.
+</details>
+
+<details>
+<summary><strong>How do I remove everything?</strong></summary>
+
 Remove leftovers with `unlatched clean`, then `uv tool uninstall unlatched`. The browser and proxy images stay in Docker until you remove them with `docker image rm`. The browser library is in `~/.cache/unlatched`.
+</details>
 
 ## Contributing
 
@@ -141,7 +210,15 @@ uv run pytest -m docker         # needs Docker
 uv run ruff check . && uv run ruff format .
 ```
 
-Every check is tested on two versions of the same small app: [leaky](tests/apps/leaky) has the bugs, and [tight](tests/apps/tight) doesn't. A false alarm is as serious as a missed bug. [CLAUDE.md](CLAUDE.md) describes the design and the rules that keep users safe.
+| Where | What |
+| --- | --- |
+| [site](site) | The website and the docs |
+| [tests/apps/leaky](tests/apps/leaky) | A small app with a mistake for every check. unlatched must find them all |
+| [tests/apps/tight](tests/apps/tight) | The same app without the mistakes. unlatched must stay silent |
+| [tests/apps/awkward](tests/apps/awkward) | An app without mistakes that is hard for a browser to use |
+| [CLAUDE.md](CLAUDE.md) | The design, and the rules that keep users safe |
+
+A false alarm is as serious as a missed bug.
 
 ## License
 

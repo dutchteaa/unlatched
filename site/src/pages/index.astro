@@ -1,0 +1,347 @@
+---
+import '@fontsource-variable/figtree';
+import '../styles/tokens.css';
+import '../styles/home.css';
+import type { ImageMetadata } from 'astro';
+import logo from '../assets/logo-dark.svg?raw';
+import report from '../data/report.json';
+import output from '../data/output.txt?raw';
+
+const github = 'https://github.com/dutchteaa/unlatched';
+const home = import.meta.env.BASE_URL.replace(/\/*$/, '/');
+const docs = `${home}docs/`;
+const here = new URL(home, Astro.site);
+const title = 'unlatched: see which doors your apps leave open';
+const description =
+  'unlatched signs up to a copy of your self-hosted app, looks around, and then tries every page again without a login.';
+
+const files = import.meta.glob<{ default: ImageMetadata }>('../assets/hall/*.webp', { eager: true });
+const picture = (name: string) => files[`../assets/hall/${name}.webp`].default;
+const pictures = ['base', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6'].map((name) => picture(name).src);
+
+// The doors are addresses from a real report. The private pages are the ones that the logout check
+// used, because a stranger could not open them.
+const [readable, listing, session] = report.findings;
+const upload = readable.paths.find((path) => path.endsWith('.txt'))!;
+const [setup, notes, uploads, settings] = session.paths;
+const closed = (path: string, phone = false) => ({
+  path,
+  phone,
+  leaks: false,
+  about: 'Closed. A stranger gets the login page.',
+});
+const open = (path: string, about: string, phone = false) => ({ path, phone, leaks: true, about });
+const doors = [
+  closed(setup),
+  closed(notes, true),
+  open(readable.paths[0], 'Open. Everything on the notes page, without a login.', true),
+  closed(settings, true),
+  open(listing.paths[0], 'Open. A list of every file that was uploaded.', true),
+  open(upload, 'Open. A private file that was uploaded a minute earlier.'),
+  closed(uploads),
+];
+const canary = readable.reason.split(' ').at(-1);
+
+const steps = [
+  {
+    name: 'Start a copy',
+    text: 'It builds a safer version of your compose file and starts it with empty data.',
+    lines: /^(Checking|Starting)/,
+  },
+  {
+    name: 'Sign up',
+    text: 'A real browser makes an account, the way you would.',
+    lines: /^(Opening|Trying|  created)/,
+  },
+  {
+    name: 'Leave something private',
+    text: 'It saves a random text and uploads files, so it can recognise them later.',
+    lines: /^(Saving|  opened)/,
+  },
+  {
+    name: 'Come back as a stranger',
+    text: 'It asks for every page again, without the login.',
+    lines: /^Asking/,
+  },
+  {
+    name: 'Log out, report, clean up',
+    text: 'It checks if the old session still works, shows the report and removes everything it started.',
+    lines: /^(Logging|Result|Removing)/,
+  },
+];
+const lines = output
+  .trim()
+  .split('\n')
+  .map((text) => ({ text, step: steps.findIndex((step) => step.lines.test(text)) }));
+
+const untested = [
+  'Requests that change something',
+  'Live connections',
+  "Other users' data",
+  "Pages it didn't open",
+  'Known vulnerabilities',
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={here} />
+    <link rel="icon" href={`${home}favicon.svg`} type="image/svg+xml" />
+    <meta name="theme-color" content="#0e121a" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={here} />
+    <meta property="og:image" content={new URL('share.png', here)} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script is:inline>
+      document.documentElement.classList.add('js');
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to the content</a>
+    <div class="hero out">
+      <header>
+        <a class="logo" href={home}><Fragment set:html={logo} /></a>
+        <nav aria-label="Main">
+          <a href="#how" class="wide">How it works</a>
+          <a href={docs}>Docs</a>
+          <a href={github}>GitHub</a>
+        </nav>
+      </header>
+      <main id="main" class="top">
+        <div>
+          <h1>See which doors your apps leave open</h1>
+          <p class="lead">{description}</p>
+        </div>
+        <div class="act">
+          <button
+            class="switch"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-label="Login"
+            data-picture={picture('latch').src}
+          >
+            <canvas width="728" height="224" aria-hidden="true"></canvas>
+            <span><strong>Logged out</strong><small>3 doors are still open</small></span>
+          </button>
+          <a class="button" href={docs}>Test your first app</a>
+        </div>
+      </main>
+      <div class="hall" data-pictures={JSON.stringify(pictures)}>
+        <div class="still" aria-hidden="true">
+          {
+            doors.map((door) => (
+              <div class:list={{ phone: door.phone }}>
+                <img class="closed" src={picture('base').src} alt="" />
+                {door.leaks && <img class="light" src={picture('d6').src} alt="" />}
+              </div>
+            ))
+          }
+        </div>
+        <canvas aria-hidden="true"></canvas>
+        <div class="doors" role="group" aria-label="Addresses of the app">
+          {
+            doors.map((door) => (
+              <button
+                type="button"
+                class:list={{ phone: door.phone, lit: door.leaks }}
+                data-path={door.path}
+                data-leaks={String(door.leaks)}
+                data-about={door.about}
+              >
+                <span set:html={door.path.replace(/(.\/)(?=.)/, '$1<wbr>')} />
+              </button>
+            ))
+          }
+        </div>
+      </div>
+      <p class="say" aria-live="polite">
+        The lit doors answer without a login. This is a real test of a small app with mistakes on purpose.
+      </p>
+    </div>
+
+    <section>
+      <h2>The page is locked. The data isn't.</h2>
+      <div class="split">
+        <p class="lead">
+          Many apps protect the page you see, and forget the address that fills it. You never notice, because you are always logged in.
+        </p>
+        <div class="windows">
+          <div class="window">
+            <div class="address">{notes}</div>
+            <div class="page" aria-hidden="true">
+              <h3>Log in</h3>
+              <span class="field">Name</span>
+              <span class="field">Password</span>
+              <span class="fake">Log in</span>
+            </div>
+            <p>A stranger has to log in.</p>
+          </div>
+          <div class="window leak">
+            <div class="address">{readable.paths[0]}</div>
+            <pre class="page">["{canary}"]</pre>
+            <p>A stranger reads your notes.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="tone" id="how">
+      <h2>One command, a few minutes</h2>
+      <div class="run">
+        <ol class="steps">
+          {
+            steps.map((step) => (
+              <li>
+                <button type="button">
+                  <strong>{step.name}</strong>
+                  <span>{step.text}</span>
+                </button>
+              </li>
+            ))
+          }
+        </ol>
+        <pre class="term"><span>$ unlatched docker-compose.yml</span>{lines.map((line) => <span data-step={line.step}>{line.text}</span>)}</pre>
+      </div>
+    </section>
+
+    <section>
+      <h2>Every finding comes with proof</h2>
+      <p class="lead">
+        You get the address, the reason, and a command to check it yourself. This is a real report about our own test app, which has mistakes on purpose.
+      </p>
+      <div class="findings">
+        {
+          report.findings.map((finding, i) => (
+            <details open={i === 0}>
+              <summary>
+                <span class:list={['label', finding.verdict]}>{finding.verdict}</span>
+                <h3>{finding.title}</h3>
+                <span class="plus" aria-hidden="true" />
+              </summary>
+              <div class="inside">
+                <p>{finding.why}</p>
+                <pre>{finding.paths.join('\n')}</pre>
+                <pre class="command">{finding.curl}</pre>
+              </div>
+            </details>
+          ))
+        }
+      </div>
+    </section>
+
+    <section class="dark">
+      <h2>Your own data stays out of it</h2>
+      <p class="lead">
+        unlatched never runs your compose file. It starts a safer copy, and shows you the differences before it begins.
+      </p>
+      <div class="compare">
+        <div>
+          <h3>Your compose file</h3>
+          <pre set:html={`services:
+  notes:
+    image: notes
+    <s>ports: ["8000:8000"]</s>
+    <s>env_file: .env</s>
+    <s>privileged: true</s>
+    volumes:
+      - <s>./data</s>:/data
+      - <s>/var/run/docker.sock:/var/run/docker.sock</s>`} />
+        </div>
+        <div>
+          <h3>What unlatched starts</h3>
+          <pre set:html={`services:
+  notes:
+    image: notes
+    <b>networks: [sandbox]</b>  <i># no internet</i>
+    <b>cap_drop: [NET_RAW]</b>  <i># fewer rights</i>
+    volumes:
+      - <b>sandbox-data</b>:/data  <i># new and empty</i>`} />
+        </div>
+      </div>
+      <div class="three">
+        <div>
+          <h3>Your running app isn't touched</h3>
+          <p>unlatched only talks to containers it started itself.</p>
+        </div>
+        <div>
+          <h3>Your secrets aren't read</h3>
+          <p>Your .env file is never loaded or copied.</p>
+        </div>
+        <div>
+          <h3>Nothing is left behind</h3>
+          <p>It removes everything it started, also after Ctrl+C.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="dark limits">
+      <h2>The doors it doesn't try</h2>
+      <p class="lead">
+        “Nothing found” doesn't mean an app is safe. It means nothing was found in the requests we tested. <a href={`${docs}limits/`}>See everything it doesn't test</a>
+      </p>
+      <ul class="shut">
+        {
+          untested.map((name) => (
+            <li>
+              <img src={picture('base').src} alt="" loading="lazy" />
+              <span>{name}</span>
+            </li>
+          ))
+        }
+      </ul>
+    </section>
+
+    <section>
+      <div class="split top-aligned">
+        <h2>Good to know</h2>
+        <div class="questions">
+          <div>
+            <h3>Can I test a website?</h3>
+            <p>No, and that won't be added. Nobody can use unlatched against someone else's server.</p>
+          </div>
+          <div>
+            <h3>What do I need?</h3>
+            <p>Linux, a recent Docker, Python 3.12 or newer and about 3 GB of disk space.</p>
+          </div>
+          <div>
+            <h3>How long does it take?</h3>
+            <p>Usually one to five minutes, and longer the first time.</p>
+          </div>
+          <div>
+            <h3>Is every finding a mistake?</h3>
+            <p>No. Some things are public on purpose, such as share links. You decide.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="end">
+      <div class="try">
+        <h2>Try it on one of your apps</h2>
+        <pre class="install">uv tool install git+https://github.com/dutchteaa/unlatched
+unlatched docker-compose.yml</pre>
+        <div class="row">
+          <a class="button" href={docs}>Read the guide</a>
+          <button class="copy" type="button">Copy the commands</button>
+        </div>
+      </div>
+      <img src={picture('big').src} alt="Light falls through an open door into a dark hallway" loading="lazy" />
+    </section>
+
+    <footer>
+      <a class="logo" href={home}><Fragment set:html={logo} /></a>
+      <span>Free and open source, MIT license</span>
+      <a href={docs}>Docs</a>
+      <a href={github}>GitHub</a>
+    </footer>
+    <script src="../scripts/home.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,58 @@
+---
+title: Questions
+description: Common questions about unlatched.
+---
+
+## Can I test a website, or an app that is already running?
+
+No, and that won't be added. unlatched only sends requests to containers it started itself, so nobody can use it against someone else's server.
+
+## Can it break my running app?
+
+It doesn't touch it. unlatched starts a copy with its own name, network and empty volumes. Your app can keep running.
+
+## Do I have to know anything about security?
+
+No. The report explains each finding in plain words, and gives you a command to check it.
+
+## How long does a test take?
+
+Usually one to five minutes. The first time is longer, because Docker has to download the browser and the app.
+
+## The browser can't log in. What now?
+
+Give it a login with `--user` and `--password`, or use the app yourself with `--manual`. See [Options](../options/#getting-in).
+
+## My compose file builds the image itself. Does that work?
+
+Not yet. The app needs a published image.
+
+## Can I use it on a server over SSH?
+
+Yes, just run unlatched there. With `--manual`, it prints the command that makes the app open on your own computer.
+
+## Does it work on Windows or macOS?
+
+Not directly. It needs Linux and Docker Engine. A virtual machine with Linux works.
+
+## Does it send anything to the internet?
+
+It downloads the app, the browser and the proxy, and nothing else. The report stays on your computer.
+
+## How do I remove everything?
+
+First remove leftovers, then the program:
+
+```bash
+unlatched clean
+```
+
+```bash
+uv tool uninstall unlatched
+```
+
+The browser and proxy images stay in Docker until you remove them with `docker image rm`. The browser library is in `~/.cache/unlatched`.
+
+## I found a mistake in unlatched
+
+Please [open an issue](https://github.com/dutchteaa/unlatched/issues). Leave out findings about real apps, because everyone can read it.

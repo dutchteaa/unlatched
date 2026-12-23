@@ -1,0 +1,60 @@
+---
+title: Test your first app
+description: Install unlatched and test a self-hosted app in a few minutes.
+---
+
+You need the `docker-compose.yml` of an app. unlatched starts a copy of that app with empty data, uses it with an automatic browser, and shows you what still answers without a login.
+
+## What you need
+
+- **Linux**, with Python 3.12 or newer.
+- **A recent [Docker Engine](https://docs.docker.com/engine/install/)** with Docker Compose. The version from your Linux distribution can be too old. unlatched checks this and tells you.
+- **About 3 GB of disk space**, plus the app itself. Most of that is the automatic browser, which is downloaded once.
+
+:::caution[Don't trust the app?]
+Then run unlatched in a virtual machine. The sandbox is strict, but containers share the kernel of your computer, so they are not a perfect wall.
+:::
+
+## 1. Install unlatched
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/):
+
+```bash
+uv tool install git+https://github.com/dutchteaa/unlatched
+```
+
+Or with [pipx](https://pipx.pypa.io/):
+
+```bash
+pipx install git+https://github.com/dutchteaa/unlatched
+```
+
+## 2. Start the test
+
+Go to the folder with the compose file, and run:
+
+```bash
+unlatched docker-compose.yml
+```
+
+You first see what will be different from your compose file. Nothing starts until you say yes.
+
+Then you can sit back. unlatched signs up, saves some test data, uploads files, clicks around and logs out again. This usually takes one to five minutes, and longer the first time.
+
+### If the browser can't get in
+
+Some apps have a sign-up page that is too unusual for the automatic browser. unlatched then asks you to do that part in your own browser, and tells you what to click.
+
+Does the app have a fixed login, such as `admin` with a password you know? Then give it to unlatched:
+
+```bash
+unlatched docker-compose.yml --user admin --password changeme
+```
+
+Never use a password that you also use somewhere else.
+
+## 3. Read the report
+
+The report is on your screen, and saved as `unlatched-report.md` and `unlatched-report.json`. After that, unlatched removes the copy of the app.
+
+**Not every finding is a mistake.** Some things are public on purpose. [Read the report](report/) explains how to tell the difference.

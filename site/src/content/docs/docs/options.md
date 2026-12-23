@@ -1,0 +1,98 @@
+---
+title: Options
+description: Every option of unlatched, with an example.
+---
+
+Most of the time you don't need any:
+
+```bash
+unlatched docker-compose.yml
+```
+
+## Getting in
+
+### `--user` and `--password`
+
+Log in with this account instead of signing up. They belong together.
+
+```bash
+unlatched docker-compose.yml --user admin --password changeme
+```
+
+Other programs on your computer can see a password in a command. Set `UNLATCHED_PASSWORD` instead if you mind that.
+
+### `--manual`
+
+Use the app yourself, in your own browser. unlatched tells you what to do in three steps, and asks you to press Enter after each one. Use a private window, so cookies from your other apps stay out of the sandbox.
+
+```bash
+unlatched docker-compose.yml --manual
+```
+
+## Choosing what to test
+
+### `--service` and `--port`
+
+What to open, if the compose file has more than one web page and unlatched can't tell which one is the app. The port is the one inside the container.
+
+```bash
+unlatched docker-compose.yml --service web --port 8080
+```
+
+### `--env-file`
+
+A file with test values, if the compose file needs variables or an `env_file`. unlatched tells you which ones are missing.
+
+```bash
+unlatched docker-compose.yml --env-file test.env
+```
+
+**Never use your real `.env`.** Make up new values.
+
+## Before and after
+
+### `--yes`, `-y`
+
+Don't ask any questions, for example in a script. If the browser can't get in, the test fails instead of asking you to help.
+
+```bash
+unlatched docker-compose.yml --yes
+```
+
+### `--keep`
+
+Leave the app running after the report, so you can try the `curl` commands. Remove it with `unlatched clean`.
+
+```bash
+unlatched docker-compose.yml --keep
+```
+
+### `--output`
+
+The folder for the report. Without this, it is the folder you are in.
+
+```bash
+unlatched docker-compose.yml --output reports
+```
+
+### `--help`
+
+Show all options.
+
+## Removing leftovers
+
+```bash
+unlatched clean
+```
+
+This removes what earlier tests left behind, and asks before every one of them. It never touches other containers.
+
+## Exit codes
+
+For use in scripts:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Nothing found in the requests that were tested |
+| `1` | Something was found, confirmed or review |
+| `2` | The test failed, so it says nothing about the app |
