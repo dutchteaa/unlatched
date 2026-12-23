@@ -1,6 +1,6 @@
 # Changelog
 
-**Not released yet**
+## 0.2.0 - 2026-12-23
 
 - Makes a second account, and finds private pages that other accounts can open.
 - Finds open addresses that scanners try first, such as `/.git/config` and `/metrics`.
