@@ -9,6 +9,7 @@ the browser saw in site/dist-pictures.
 import contextlib
 import functools
 import http.server
+import json
 import os
 import re
 import subprocess
@@ -21,8 +22,9 @@ from urllib.parse import unquote, urljoin, urlsplit
 SITE = Path(__file__).parent
 DIST = SITE / "dist"
 PICTURES = SITE / "dist-pictures"
-PAGES = ["", "docs/", "docs/report/", "docs/options/", "docs/sandbox/", "docs/limits/"]
-PAGES += ["docs/questions/", "404.html"]
+DOCS = ["docs/", "docs/report/", "docs/options/", "docs/sandbox/", "docs/limits/"]
+DOCS += ["docs/questions/", "404.html"]
+PAGES = ["", "demo/", *DOCS]
 problems = []
 
 
@@ -250,6 +252,61 @@ def check_without_javascript(browser, root: str, pictures: bool) -> None:
             page.screenshot(path=PICTURES / "home-without-javascript.png")
 
 
+def check_demo(browser, root: str, width: int, pictures: bool) -> None:
+    """Save a note, log out, and open every address. It must say the same as the real run."""
+    name = f"/demo/ at {width}"
+    report = json.loads((SITE / "src/data/report.json").read_text())
+    checks = ("without a login", "folder listing", "well-known address")
+    results = {p["path"]: p["result"] for p in report["pages"] if p["check"] in checks}
+    secret = 'my <b>"secret"</b> & more'
+    with visit(browser, root, "demo/", width, reduced_motion="reduce") as page:
+        sent = []
+        page.on("request", lambda request: sent.append(request.url))
+        shown = page.locator(".window .page")
+        press(page, ".window .out")
+        expect("Add a note first" in page.locator(".screen .say").inner_text(), f"{name}: no note")
+        does = page.locator(".tool p")
+        explained = [does.inner_text()]
+        page.locator("#note").fill(secret)
+        page.keyboard.press("Enter")
+        expect(secret in shown.inner_text(), f"{name}: the note is not in the app")
+        explained.append(does.inner_text())
+        press(page, ".window .out")
+        explained.append(does.inner_text())
+        expect("Log in" in shown.inner_text(), f"{name}: logging out does not work")
+        if pictures:
+            page.wait_for_timeout(300)
+            page.screenshot(path=PICTURES / f"demo-{width}.png")
+        buttons = page.locator(".addresses button")
+        for number in range(buttons.count()):
+            press(page, ".addresses button", number)
+            path = buttons.nth(number).get_attribute("data-path")
+            is_open = results[path] in ("confirmed", "review")
+            expect(page.locator(".address").inner_text() == path, f"{name}: opens not {path}")
+            said = page.locator(".screen .say").inner_text()
+            expect(said.startswith("Open." if is_open else "Closed."), f"{name}: {path}: {said}")
+            expect(("Log in" in shown.inner_text()) != is_open, f"{name}: {path} shows wrong page")
+            confirmed = "calls it confirmed" in does.inner_text()
+            expect(confirmed == (results[path] == "confirmed"), f"{name}: {path} explained wrong")
+            leaks = json.dumps(secret) in shown.inner_text()
+            expect(leaks == (path == "/api/notes"), f"{name}: the note is wrong on {path}")
+        expect(len({*explained}) == 3 and all(explained), f"{name}: a step is not explained")
+        expect("4 of the 6" in page.locator(".result").inner_text(), f"{name}: no result")
+        press(page, ".addresses button", 3)
+        press(page, ".window .page .link")
+        focus = page.evaluate("document.activeElement.className")
+        expect("Dear diary" in shown.inner_text(), f"{name}: no file")
+        expect(focus == "page", f"{name}: the focus is lost after opening the file")
+        press(page, ".addresses button", 0)
+        press(page, ".window .page .button")
+        expect(secret in shown.inner_text(), f"{name}: you can't log in again")
+        expect(not sent, f"{name}: sends something: {sent}")
+        headlines(page, name, width)
+    with visit(browser, root, "demo/", width, java_script_enabled=False) as page:
+        shown = page.locator(".addresses p:visible").count()
+        expect(shown == 12, f"{name}: without JavaScript only {shown} of 12 texts show")
+
+
 def check_copy(browser, root: str) -> None:
     allowed = ["clipboard-read", "clipboard-write"]
     with visit(browser, root, "", 1440, permissions=allowed) as page:
@@ -263,7 +320,7 @@ def check_copy(browser, root: str) -> None:
 
 
 def check_docs(browser, root: str, width: int, theme: str, pictures: bool) -> None:
-    for path in PAGES[1:]:
+    for path in DOCS:
         with visit(browser, root, path, width, color_scheme=theme) as page:
             if pictures:
                 name = path.strip("/").replace("/", "-")
@@ -275,13 +332,16 @@ def check_clicks(browser, root: str) -> None:
     with visit(browser, root, "", 1440) as page:
         page.locator("header nav a", has_text="Docs").click()
         page.wait_for_url(root + "docs/")
-        for path in PAGES[2:-1]:
+        for path in DOCS[1:-1]:
             page.locator(f"nav.sidebar a[href$='/{path}']").click()
             page.wait_for_url(root + path)
         page.locator("a.site-title").click()
         page.wait_for_url(root)
-        page.locator(".act .button").click()
+        page.locator(".act .button", has_text="Test your first app").click()
         page.wait_for_url(root + "docs/")
+        page.goto(root)
+        page.locator(".act .button", has_text="Try the demo").click()
+        page.wait_for_url(root + "demo/")
 
 
 def share_picture(browser, root: str) -> None:
@@ -314,6 +374,8 @@ def in_container(pictures: bool) -> None:
         check_bar(browser, root, 1440)
         check_bar(browser, root, 390)
         check_without_javascript(browser, root, pictures)
+        for width in (1440, 390, 320):
+            check_demo(browser, root, width, pictures)
         check_copy(browser, root)
         check_docs(browser, root, 1440, "dark", pictures)
         check_docs(browser, root, 390, "light", pictures)

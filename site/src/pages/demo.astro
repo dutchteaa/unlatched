@@ -1,0 +1,148 @@
+---
+import '../styles/demo.css';
+import Page from '../layouts/Page.astro';
+import report from '../data/report.json';
+
+const home = import.meta.env.BASE_URL.replace(/\/*$/, '/');
+const docs = `${home}docs/`;
+const title = 'Demo: be the stranger | unlatched';
+const description =
+  'Save something private in a small app, log out, and see which addresses still give it away.';
+
+const confirmed = report.findings.filter((finding) => finding.verdict === 'confirmed').length;
+const upload = report.pages.find((page) => /^\/files\/\w+\.txt$/.test(page.path))!.path;
+
+// What the app shows is in demo.ts. If an address is open comes from the report of a real run on the
+// same app, so the demo can't tell anything else than that.
+const asStranger = ['without a login', 'folder listing', 'well-known address'];
+function result(path: string) {
+  const page = report.pages.find((page) => page.path === path && asStranger.includes(page.check));
+  if (!page) throw new Error(`The report says nothing about ${path}, so the demo can't use it.`);
+  return page.result;
+}
+const locked = {
+  about: 'The app asks a stranger to log in.',
+  unlatched: 'It gets the login page here, so this address is closed.',
+};
+const addresses = [
+  { path: '/notes', ...locked },
+  {
+    path: '/api/notes',
+    about: 'The page with your notes gets them from here. That page is locked, but this address is not.',
+    unlatched: 'It looks for its random text in the answer. The text is there, so this is a leak.',
+  },
+  { path: '/settings', ...locked },
+  {
+    path: '/files/',
+    about: 'A list of every uploaded file. Now a stranger knows their names.',
+    unlatched: 'For every file it saw, it also opens the folder. Its own file is in this list.',
+  },
+  {
+    path: upload,
+    about: 'This is diary.txt, a private file from your account.',
+    unlatched: 'It uploaded a file with the random text in it. It can read that file without the login.',
+  },
+  {
+    path: '/.git/config',
+    about: 'This gives away the source code. No page links to it, but scanners try it on every server.',
+    unlatched:
+      'It asks every app for a short list of addresses like this one, and checks if the answer is the real thing.',
+  },
+].map((address) => {
+  const found = result(address.path);
+  const proof = found === 'confirmed' ? ' The report calls it confirmed.' : '';
+  const open = found === 'confirmed' || found === 'review';
+  return { ...address, open, unlatched: address.unlatched + proof };
+});
+
+// What the visitor does, and what unlatched does at that moment.
+const steps = [
+  {
+    title: 'Save something private',
+    text: 'Add a note in the app.',
+    unlatched:
+      'It starts a copy of the app, and a browser that works by itself signs up. That browser saves a random text, such as unlatched-3f9c1a7e, and clicks around. unlatched writes down every address that the app uses.',
+  },
+  {
+    title: 'Log out',
+    text: 'The link is at the top of the app.',
+    unlatched:
+      'It logs out too, but only after it tried the addresses. While the login still works, it can compare the answers with and without it. After logging out, it checks that the old login stopped working.',
+  },
+  {
+    title: 'Come back as a stranger',
+    text: 'Try these addresses, without a login.',
+    unlatched:
+      'It asks for every address again without the login, and compares the answers. It only repeats requests that read something, never ones that change something.',
+  },
+];
+---
+
+<Page title={title} description={description}>
+  <main id="main" class="demo">
+    <div class="intro">
+      <h1>Be the stranger</h1>
+      <p class="lead">
+        unlatched looks for private things that open without a login. Here you do that yourself, in a small app with mistakes on purpose, and see what unlatched does at each step. The app only exists in this page: nothing you type is sent or saved.
+      </p>
+    </div>
+    <div class="guide">
+      <ol class="todo" aria-label="What to do">
+        {
+          steps.map(({ title, text, unlatched }, i) => (
+            <li data-step={i + 1} data-unlatched={unlatched}>
+              <strong>{title}</strong>
+              <span>{text}</span>
+            </li>
+          ))
+        }
+      </ol>
+      <noscript><p>The app needs JavaScript. This is what a stranger finds in it:</p></noscript>
+      <ul class="addresses">
+        {
+          addresses.map(({ path, open, about, unlatched }) => (
+            <li>
+              <button
+                type="button"
+                data-path={path}
+                data-open={String(open)}
+                data-about={about}
+                data-unlatched={unlatched}
+              >
+                <code>{path}</code>
+                <b class:list={{ open }}>{open ? 'Open' : 'Closed'}</b>
+              </button>
+              <p>{about}</p>
+              <p>unlatched: {unlatched}</p>
+            </li>
+          ))
+        }
+      </ul>
+      <p class="result" aria-live="polite" hidden></p>
+    </div>
+    <div class="screen">
+      <div class="who">Logged in as you</div>
+      <div class="window">
+        <div class="address">/notes</div>
+        <div class="page" tabindex="-1" data-upload={upload}></div>
+      </div>
+      <p class="say" aria-live="polite"></p>
+      <div class="tool" aria-live="polite">
+        <h2>What unlatched does</h2>
+        <p></p>
+      </div>
+    </div>
+  </main>
+
+  <section class="next">
+    <h2>Now test your own app</h2>
+    <p class="lead">
+      You give it the compose file of an app. It does all of these steps by itself, in a copy that it removes afterwards. The real version of this app has more mistakes. A real run found {confirmed} confirmed problems, and {report.findings.length - confirmed} things to look at.
+    </p>
+    <div class="row">
+      <a class="button" href={docs}>Test your first app</a>
+      <a href={`${home}#report`}>See the findings of that run</a>
+    </div>
+  </section>
+  <script src="../scripts/demo.ts"></script>
+</Page>

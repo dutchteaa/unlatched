@@ -1,0 +1,257 @@
+/* The demo. The colours, buttons and windows come from the main page. */
+.demo {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: clamp(28px, 3.4vw, 52px) clamp(32px, 5vw, 84px);
+  align-items: start;
+  padding: clamp(24px, 3.6vw, 56px) var(--side) clamp(56px, 6vw, 96px);
+  background: linear-gradient(var(--deep), #1f2533 70%);
+  color: #fff;
+}
+.intro {
+  grid-column: 1 / -1;
+}
+.demo .lead {
+  color: #c5cdd8;
+  max-width: 64ch;
+}
+
+/* What to do */
+html:not(.js) .todo {
+  display: none;
+}
+.guide noscript p {
+  margin-bottom: 20px;
+}
+.todo li {
+  position: relative;
+  padding: 0 0 20px 50px;
+}
+.todo li::before {
+  /* Not a counter: on a phone, the other steps are hidden and don't count. */
+  content: attr(data-step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 32px;
+  line-height: 32px;
+  text-align: center;
+  font-weight: 700;
+  background: var(--panel);
+}
+.todo strong {
+  display: block;
+  font-size: 21px;
+  line-height: 32px;
+  letter-spacing: -0.012em;
+}
+.todo span {
+  color: var(--soft);
+}
+.js .todo li:not([aria-current]) strong {
+  color: var(--soft);
+}
+.todo [aria-current]::before {
+  background: var(--brass);
+  color: var(--ink);
+}
+.todo .done::before {
+  content: '✓';
+}
+
+/* The addresses */
+.addresses li + li {
+  margin-top: 6px;
+}
+.addresses button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 16px;
+  background: #2a3342;
+  color: #fff;
+}
+.addresses code {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.addresses b {
+  flex: none;
+  font-size: 15px;
+  color: #c5cdd8;
+}
+.addresses .open {
+  color: var(--brass);
+}
+.addresses p {
+  padding: 6px 16px 12px;
+  color: var(--soft);
+}
+.addresses p + p {
+  padding-top: 0;
+}
+.js .addresses p {
+  display: none;
+}
+.js .demo:not(.stranger) .addresses, .js .demo:not(.stranger) .result {
+  display: none;
+}
+.addresses button:hover, .addresses [aria-pressed='true'] {
+  background: #414e63;
+}
+.result {
+  margin-top: 20px;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+
+/* The app */
+.screen {
+  display: none;
+  color: var(--ink);
+}
+.js .screen {
+  display: block;
+}
+.who {
+  color: #c5cdd8;
+  font-size: 16px;
+  margin-bottom: 10px;
+}
+.screen .page {
+  min-height: 260px;
+}
+.screen .page:focus {
+  outline: none;
+}
+.screen h2 {
+  font-size: 30px;
+  letter-spacing: -0.02em;
+}
+.screen pre {
+  font-size: 18px;
+  tab-size: 4;
+}
+.screen .leak .page {
+  font-size: inherit;
+}
+.menu {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  padding-bottom: 14px;
+  margin-bottom: 22px;
+  border-bottom: 1px solid #c9d0d9;
+}
+.link {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.link[aria-current] {
+  text-decoration: none;
+}
+.menu .out {
+  margin-left: auto;
+}
+.screen :focus-visible {
+  outline-color: var(--ink);
+}
+.screen ul {
+  margin: 14px 0 22px;
+}
+.screen li {
+  background: #fff;
+  padding: 10px 14px;
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+.screen label {
+  font-weight: 700;
+}
+.screen form {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+.screen input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  padding: 11px 14px;
+  border: 1px solid #8590a0;
+  border-radius: 0;
+  background: #fff;
+}
+.screen .field {
+  max-width: 380px;
+}
+.screen .page .button {
+  background: var(--ink);
+  color: #fff;
+  padding: 12px 20px;
+}
+.screen .field + .field {
+  margin-bottom: 14px;
+}
+.screen .say {
+  display: block;
+  margin-top: 0;
+  padding: 18px 20px;
+  color: #fff;
+}
+.tool {
+  margin-top: 12px;
+  padding: 18px 20px 20px;
+  background: #2a3342;
+  color: #e9edf2;
+}
+.screen .tool h2 {
+  font-size: 19px;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  color: #fff;
+}
+
+.next .row {
+  margin-top: 30px;
+}
+.next .lead {
+  max-width: 62ch;
+}
+
+@media (max-width: 900px) {
+  .demo {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+  /* Only the step you are at, so the app stays in view. */
+  .js .todo li:not([aria-current]) {
+    display: none;
+  }
+  .js .todo li {
+    padding-bottom: 0;
+  }
+  .js .addresses {
+    margin-top: 16px;
+  }
+  .addresses button {
+    padding: 9px 14px;
+  }
+  .screen .page {
+    min-height: 220px;
+  }
+  .screen form {
+    flex-direction: column;
+    align-items: start;
+  }
+  .screen input {
+    width: 100%;
+  }
+}

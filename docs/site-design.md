@@ -28,6 +28,7 @@ People should try unlatched. The site shows in a few seconds what it does, and t
 | Address | Content |
 | --- | --- |
 | `/` | The main page, see below |
+| `/demo/` | A small app with mistakes to try yourself, see below |
 | `/docs/` | Install unlatched and test the first app |
 | `/docs/report/` | Confirmed and review, how to check a finding, how to report it privately |
 | `/docs/options/` | Every option with an example, and the exit codes |
@@ -41,7 +42,7 @@ The README stays complete enough to use the tool, and links to the docs for the 
 
 The idea: **every page of an app is a door in a dark hallway. Take the login away, and the doors close. Light still falls through the ones that stay open.**
 
-1. **The hallway.** The headline "See which doors your apps leave open", one sentence, a button to `/docs/`, and the latch from the logo as a switch. Below it are seven doors with addresses from a real run on `leaky`, three of them open. All doors start open, because the visitor is logged in. After a moment the latch lifts and four doors close. Choose a door to read what a stranger finds there. A phone shows four doors.
+1. **The hallway.** The headline "See which doors your apps leave open", one sentence, a button to `/docs/`, one to `/demo/`, and the latch from the logo as a switch. Below it are seven doors with addresses from a real run on `leaky`, three of them open. All doors start open, because the visitor is logged in. After a moment the latch lifts and four doors close. Choose a door to read what a stranger finds there. A phone shows four doors.
 2. **The page is locked. The data isn't.** Two windows: `/notes` asks a stranger to log in, `/api/notes` just answers.
 3. **One command, a few minutes.** Five steps next to the real output. Choosing a step lights up its lines.
 4. **Every finding comes with proof.** The findings of the run as a list that opens, with the reason, the addresses and how to check it.
@@ -53,6 +54,17 @@ The idea: **every page of an app is a door in a dark hallway. Take the login awa
 Look: night blue, white, a light grey, and one accent colour, the brass `#ffb638` of the light. The accent is only for light, the main button and what leaks. One free font, served from our own site; the mockup uses a stand-in. No other decoration: the hallway is the picture.
 
 The hallway is made of our own images: one closed door, and the light of an open door at several angles. The page adds the light on top. The switch is a brass latch, made in the same way. The images come from a small script that calculates the light, saved in `site/` so anyone can make them again.
+
+## The demo
+
+The visitor plays the stranger: save something private in a small app, log out, and open six addresses. Reading your own secret on `/api/notes` explains more than a text about it.
+
+- Next to every step and address, it says what unlatched does at that moment. This has to fit what the program does.
+- The app is a copy of a part of `leaky`, and only exists in the page. Nothing is sent or saved.
+- If an address is open comes from the same JSON report as the main page. The build fails if that report doesn't have the address.
+- It has no field for an address, because that looks like a scanner. It also has no fields for a name and password, so nobody types a real one.
+- Without JavaScript, the page lists the addresses with what a stranger finds there.
+- It never runs unlatched itself. That needs a server that starts apps from strangers.
 
 ## Rules for the build
 
@@ -76,11 +88,12 @@ Done by the maintainer: turning on GitHub Pages, and buying and connecting the d
 - The build fails on a broken link.
 - A test compares the options in the docs with those of the program, so the docs can't fall behind.
 - The main page is opened at 1440, 768 and 390 pixels: nothing is wider than the screen, headlines take two lines at most (three on a phone for the first one), and the latch, doors, steps and findings work with only a keyboard.
+- The demo works with only a keyboard at 1440, 390 and 320 pixels, says the same as the report, and sends nothing.
 - The site has no requests to other websites.
 
 ## Not now
 
-Blog, translations, accounts, a live demo, visitor numbers, and documentation for older versions.
+Blog, translations, accounts, visitor numbers, and documentation for older versions.
 
 ## Left to the builder
 
