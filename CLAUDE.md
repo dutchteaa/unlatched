@@ -1,0 +1,191 @@
+# unlatched
+
+Find out what your self-hosted apps leave open, before someone else does.
+
+`unlatched docker-compose.yml` starts an app in an isolated sandbox, signs up and clicks around in it with an automatic browser, then replays those requests without a login and reports what still answers. It is for homelab users deciding whether to trust an app. They have no API spec and no security background, so never ask them for either.
+
+## Hard rules
+
+These protect the person running the tool. Don't work around them, even to make a test pass. If one blocks you, stop and ask.
+
+1. **Only test what we started.** Requests go only to containers from the current run. There is no option to scan a URL, IP address or running app, and we don't add one.
+2. **Never run the user's compose file directly.** Build a new one from an allowlist of keys (see Sandbox).
+3. **Never touch their real data.** Don't mount their folders, reuse their volumes or load their `.env`.
+4. **Only delete what we created.** Everything gets the label `dev.unlatched.run=<run-id>`, and cleanup filters on it. Volumes from an image's own `VOLUME` line don't get the label, so remove containers with `docker rm -f -v`. No `docker system prune`, ever.
+5. **Listen on `127.0.0.1` by default.**
+6. **Replay only GET and HEAD.** Never replay login, logout or anything that writes.
+7. **Never call an app "safe" or "secure".** The best result is "Nothing found in the N requests we tested". Always show what was skipped.
+8. **Keep real findings out of this repo.** It is public. No names, paths or details from real apps in code, tests, commits or docs. Test apps are generic and written from scratch.
+
+## Version 1
+
+The user answers one question and gets a report. By default, a browser in the sandbox does the work:
+
+1. Read the compose file, show what will be removed or changed, and ask to continue (`--yes` skips the question).
+2. Start the app.
+3. **Before login:** open the start page and the login and sign-up pages. Anything loaded here is public by design.
+4. **Logged in:** sign up, finish a setup page, or log in with credentials from the compose file or `--user` and `--password`. Then create something with the canary (see Checks), upload the canary files and click around.
+5. Run the logged-out check while the session is still valid.
+6. **After logout:** log out. Run the logout check.
+7. Print the report, save it, and remove everything.
+
+If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies.
+
+Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result.
+
+Not in v1: comparing two accounts, a web UI, replaying POST requests, linting compose files (other tools do that), CVE lookups. Two accounts comes first in v2, so don't hardcode "one user" into the data model.
+
+## Stack
+
+- Python 3.12+, `uv`, `typer` for the CLI, `httpx` for replay, `pyyaml` to check the raw compose file, `pytest`, `ruff`. Ask before adding a runtime dependency.
+- Docker through the `docker` CLI with `subprocess` and argument lists. Never `shell=True`.
+- mitmproxy runs as a container, pinned by digest, with our addon mounted read-only. It is not a Python dependency.
+- The automatic browser is Playwright's own image, pinned by digest, with our script mounted read-only. It is not a Python dependency either. The image lacks Playwright's Python library, so we download that once, check its hash and mount it too. Don't install it in a container: containers can't always reach the internet, for example with a VPN on the host.
+- Linux only. License: MIT.
+
+```bash
+uv sync
+uv run unlatched path/to/docker-compose.yml
+uv run pytest -m "not docker"   # fast, run after every change
+uv run pytest -m docker         # needs Docker, run before every commit
+uv run ruff check . && uv run ruff format .
+```
+
+## Layout
+
+```
+src/unlatched/
+  cli.py        commands and prompts, no logic
+  run.py        one complete run, by the automatic browser or by hand
+  compose.py    read the compose file, build the sandbox version (pure functions)
+  sandbox.py    start, wait until ready, clean up
+  addon.py      mitmproxy addon, standalone: it runs inside the proxy container
+  automatic.py  start the automatic browser and give it commands
+  browser.py    automatic browser, standalone: it runs inside the browser container
+  record.py     load recordings, split them by phase
+  replay.py     send requests with, without and with old credentials
+  classify.py   decide what a response means (pure functions)
+  report.py     terminal, Markdown and JSON output
+tests/
+  apps/leaky/   small app with one bug per check
+  apps/tight/   the same app done right
+```
+
+Waiting for the user goes through a function passed in as an argument, so tests can run the whole flow with `httpx` in place of a person.
+
+## Sandbox
+
+This network setup was tested on Docker 29.10 and works:
+
+- The app's networks are `internal: true` **and** use the driver option `com.docker.network.bridge.gateway_mode_ipv4: isolated`. `internal` alone is not enough: the app can still reach services on the host through the bridge address.
+- The proxy container joins the app's network plus a normal bridge network, and is the only one with a published port. It runs `mitmdump --mode reverse:http://<service>:<port> --set keep_host_header=true`.
+- The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It opens the same `127.0.0.1` address as the user would and goes through the same proxy.
+- It may fill in and send forms, because it only ever talks to the sandbox. It never clicks on anything that looks like delete, and only logs out in step 6.
+- Replays go through the same proxy with the header `X-Unlatched-Replay: 1`. The addon removes it before forwarding and doesn't record that request.
+
+- Every app container gets `cap_drop: [NET_RAW]`. The host always has an IPv6 link-local address (`fe80::`) on the bridge once a container joins, and with Docker's default capabilities a raw packet from the app reaches it, even with IPv6 off in the container.
+
+At startup, create a throwaway network with these options, attach a container, and check the host's addresses on its bridge (`br-` plus the first 12 characters of the network ID). Any IPv4 address or any IPv6 address outside `fe80::/10` is a failure, and so is a bridge we can't find. An idle bridge shows no address at all, so the check means nothing without a container. Don't rely on `docker network create` failing: Docker 26.1 accepts `isolated` without an error and ignores it. If the check fails, stop and explain that Docker needs updating. Don't fall back to a weaker setup. Distro packages can be too old for it.
+
+**Reading the compose file.** Use Docker's own parser with a clean environment:
+
+```bash
+env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
+  -f <compose> config --no-env-resolution --format json
+```
+
+- Without `--env-file`, Compose loads the user's real `.env`. Without the clean environment, their shell variables end up in the app.
+- Run `config --variables` first. If required variables are missing, list them and ask for `--env-file` with test values.
+- Refuse files with a top-level `include:`, and check this in the raw YAML before calling Compose. An included file loads the `.env` from its own folder, even with the command above.
+- `--no-env-resolution` keeps service-level `env_file:` entries from being read. List them and ask for test values too.
+
+**Building the sandbox version.** Copy only these service keys: `image`, `command`, `entrypoint`, `environment`, `expose`, `healthcheck`, `depends_on`, `working_dir`, `user`, `tmpfs`, `shm_size`, `ulimits`. Handle the rest like this:
+
+| In the original | In the sandbox |
+|---|---|
+| `ports` | Dropped. Used to guess which service and port to open; ask if unclear, or use `--service` and `--port` |
+| `container_name` and network aliases | Dropped, but added as aliases on the sandbox network, because apps use them as hostnames (`DB_HOST=my_db`) |
+| Named or external volumes | New empty volumes |
+| Bind mount of a small regular file (up to 1 MB) inside the compose folder | Mounted from a copy, and listed before starting. Resolve symlinks first and refuse any that lead outside |
+| Bind mount of an env file (`.env`, `.env.*`, `*.env`, or anything listed in `env_file`) | Never copied, because it holds real secrets (rule 3). New empty volume, with a warning |
+| Any other bind mount | New empty volume, with a warning |
+| `docker.sock`, `privileged`, `cap_add`, `devices`, host network, PID or IPC | Dropped and listed in the report, because the user should know the app asks for them |
+| `build` without `image` | Stop with a clear message. v1 needs a published image |
+| Any other key | Dropped and listed |
+
+**Addresses of the real app.** `environment` can contain the user's own address, such as `APP_URL=https://cloud.example.com`, and the app may then redirect the browser to the live app. Show these values before starting and ask for a replacement. The addon also blocks redirects to any other host and says so.
+
+Some apps won't start like this. Show the container logs and say which removed setting is the likely cause.
+
+Containers are not a perfect security boundary. The README must recommend running this in a VM.
+
+## Checks
+
+**Canary.** Each run creates a random text such as `unlatched-3f9c1a7e`. Ask the user to use it as the name of something they create, and to upload a file containing it. The addon serves that file at `/__unlatched__/canary.txt` and `.png`, so it works when the browser is on another machine. The download is named after the canary (`unlatched-3f9c1a7e.txt`), because check 2 looks for that name in folder listings and `canary.txt` could be anyone's file. A logged-out response containing the canary proves a leak.
+
+**Credentials.** For logged-out requests, send only headers we know are harmless (such as `Accept` and `User-Agent`) and headers the browser already sent with the same value before login. Never send cookies or `Authorization`. An unusual login header then can't slip through. Remove query parameters such as `token`, `api_key` and `access_token`, and any whose value is also used as a credential.
+
+**Logout links.** Never request a URL that looks like a logout link, not even with GET, because it can end the user's session halfway through the check. Count it as skipped.
+
+**A repeated address is not a leak.** "Cannot GET /files/unlatched-3f9c1a7e.txt" contains the canary but reveals nothing. If the URL itself contains the canary, also request it with a made-up name. If the answers are the same apart from that name, the canary doesn't count.
+
+### 1. Answers without a login
+
+For each unique GET recorded while logged in, send it once with credentials (the control) and once without. First match wins:
+
+1. The control fails: skipped, and counted in the report.
+2. The logged-out response contains the canary, and doesn't just repeat the address: **confirmed**.
+3. 401, 403, 404 or a redirect: protected.
+4. Same as the login page, or as the page for a random path that doesn't exist: protected. Many single-page apps answer 200 for everything.
+5. The URL was also loaded before login: public by design. This comes after the login page rule, because some apps show their login page on every address.
+6. It came with the app: public. That is a script, stylesheet or font, or a file with a `Last-Modified` date from before the run, because the sandbox starts empty. Ignore dates up to 1980, which some apps send for live pages. The report shows how many files this covers.
+7. 2xx and matches the control: **review**.
+8. Anything else: **review**, with the reason.
+
+Two pages are the same only if they are equal after ignoring the parts that change on every request. Never use "looks similar", because that can hide a leak. Some login pages contain the requested address in code. Request the login page with two made-up query parameters to find that part, and ignore only what differs.
+
+Don't ignore images and downloads. Private uploads are often the thing that leaks.
+
+### 2. Open folder listings
+
+For each recorded file URL, request its parent folders without a login. A listing that contains the canary's filename, or the name the app gave that file, is **confirmed**. Any other listing is **review**.
+
+### 3. Session works after logout
+
+Only use URLs that check 1 found to be protected and that look different without a login. Replay them with the old credentials after logout. If they still return the control's content, report **one** finding with the affected URLs, not one per URL. If no logout request was recorded, say "not tested". For a JWT, mention when it expires.
+
+## Report
+
+- Confirmed findings first, then review. Each has a plain title, why it matters in one or two sentences, and a `curl` command to reproduce it.
+- If a confirmed address has a long random code in it, say "anyone with the link" instead of "anyone". It stays confirmed.
+- If more was skipped than tested (writing requests and live connections, including Socket.IO polling), say that only a small part of the app was tested.
+- Replace credentials with `<your-session-cookie>` or similar, in every output format.
+- `--keep` leaves the sandbox running so the `curl` commands work. `unlatched clean` removes leftovers.
+- If something is confirmed, tell the user to report it privately to the project and link to its security policy if known. Don't suggest a public issue.
+- Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed.
+- Recordings contain working sessions. Store them in a `0700` folder and delete them on cleanup.
+
+## Testing
+
+- Every check needs both sides: it finds the bug in `leaky` and stays silent on `tight`. A false alarm is as serious as a missed bug.
+- `tight` includes the hard cases: 200 for unknown paths, a login page that returns 200, public pages, and responses that change on every request.
+- Sandbox tests prove that the app can't reach the internet, DNS or a service on the host, and that cleanup also works after Ctrl+C and after a crash.
+- Compose tests cover each row of the table above, including symlinks that lead outside the folder, a refused `include:` and addresses of the real app.
+- If a test fails, fix the cause. Don't loosen a check or change the expected result without asking.
+
+## Build order
+
+One milestone at a time, with all tests passing before the next one starts. Don't wait for approval in between: the goal is a usable product. Still stop and ask when a hard rule is in the way, and never push, publish or tag without being asked.
+
+1. **Sandbox:** compose handling, isolated start, proxy address that works in a browser, cleanup.
+2. **Recording:** the three phases, and the canary files.
+3. **Logged-out check:** checks 1 and 2, with `leaky` and `tight`.
+4. **Logout check:** check 3.
+5. **Automatic browser:** sign up, canary, clicking around and logging out.
+6. **Release:** reports, README with an example, GitHub Actions, PyPI package.
+
+## Working style
+
+- Prefer simple code that a student can read and explain. Comment on why, not what.
+- Small commits, one change each. Never push, publish or tag without being asked.
+- If this file turns out to be wrong, say so and suggest an edit instead of quietly doing something else.

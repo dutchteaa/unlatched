@@ -1,0 +1,421 @@
+"""Everything that talks to Docker: read the compose file, check isolation, start, clean up."""
+
+import contextlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+
+from unlatched.addon import REPLAY_HEADER
+from unlatched.compose import (
+    DROPPED_CAPABILITIES,
+    ISOLATED_NETWORK,
+    LABEL,
+    PROXY_IMAGE,
+    PROXY_SERVICE,
+    RECORDING_NAME,
+    Change,
+    ComposeError,
+    FileCopy,
+    check_raw,
+    env_file_paths,
+)
+
+ADDON = Path(__file__).with_name("addon.py")
+
+
+class SandboxError(Exception):
+    """Docker can't do what we need. The message is shown to the user."""
+
+
+# --- Running docker ---------------------------------------------------------
+
+
+def _run(args: list[str], *, env: dict | None = None, show: bool = False):
+    """Run a command. Its own session keeps Ctrl+C from also killing a cleanup command."""
+    return subprocess.run(
+        args,
+        env=env,
+        capture_output=not show,
+        encoding="utf-8",
+        errors="replace",  # app logs can contain anything
+        start_new_session=True,
+        check=False,
+    )
+
+
+def docker(*args: str) -> str:
+    result = _run(["docker", *args])
+    if result.returncode:
+        raise SandboxError(f"`docker {args[0]}` failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+@contextlib.contextmanager
+def _clean_environment():
+    """Yield an environment for `docker compose` without the user's variables and settings."""
+    with tempfile.TemporaryDirectory(prefix="unlatched-") as home:
+        # Compose can be installed as a plugin in the user's own Docker folder.
+        plugins = Path.home() / ".docker" / "cli-plugins"
+        if plugins.is_dir():
+            (Path(home) / ".docker").mkdir()
+            (Path(home) / ".docker" / "cli-plugins").symlink_to(plugins)
+        yield {"PATH": os.environ.get("PATH", ""), "HOME": home}
+
+
+def has_image(image: str) -> bool:
+    return _run(["docker", "image", "inspect", image]).returncode == 0
+
+
+def pull_images(images: list[str]) -> None:
+    """Pull with the user's normal Docker login, because `compose up` won't have access to it."""
+    for image in dict.fromkeys(images):
+        if has_image(image):
+            continue
+        if _run(["docker", "pull", image], show=True).returncode:
+            raise SandboxError(f"Could not download the image {image}.")
+
+
+# --- Reading the compose file -----------------------------------------------
+
+
+@dataclass
+class Parsed:
+    project: dict
+    test_env: dict[str, str] = field(default_factory=dict)
+    blank_variables: list[str] = field(default_factory=list)
+
+
+def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
+    """Let Compose parse the file, without the user's `.env`, shell variables or `env_file:`s."""
+    path = path.absolute()
+    try:
+        check_raw(path.read_text())
+    except (OSError, UnicodeDecodeError) as error:
+        raise ComposeError(f"Can't read {path}: {error}") from error
+    if env_file:
+        env_file = env_file.absolute()
+        _refuse_real_env_file(env_file, [path.parent / ".env"])
+
+    with _clean_environment() as env:
+
+        def config(file: Path, *args: str) -> dict:
+            command = ["docker", "compose", "--env-file", str(env_file or "/dev/null")]
+            command += ["-f", str(file), "config", "--format", "json", *args]
+            result = _run(command, env=env)
+            if result.returncode:
+                raise ComposeError(f"Compose can't read this file:\n{result.stderr.strip()}")
+            return json.loads(result.stdout or "null") or {}
+
+        test_env = _read_test_values(config, env_file, Path(env["HOME"])) if env_file else {}
+        variables = config(path, "--variables")
+        unset = {n: v for n, v in variables.items() if n not in test_env and not v["DefaultValue"]}
+        missing = sorted(n for n, v in unset.items() if v["Required"])
+        if missing:
+            raise ComposeError(
+                f"This app needs a value for: {', '.join(missing)}. Put test values in a file, "
+                "one NAME=value per line, and pass it with --env-file. Don't use your real ones."
+            )
+        project = config(path, "--no-env-resolution")
+
+    if not project.get("services"):
+        raise ComposeError("There are no services to start in this file.")
+    if env_file:
+        used = [Path(p) for paths in env_file_paths(project).values() for p in paths]
+        _refuse_real_env_file(env_file, used)
+    blank = sorted(n for n, v in unset.items() if not v["PresenceValue"])
+    return Parsed(project, test_env, blank)
+
+
+def _refuse_real_env_file(env_file: Path, real: list[Path]) -> None:
+    if env_file.resolve() in {p.resolve() for p in real}:
+        raise ComposeError(
+            f"{env_file} is the file your app normally uses, so it holds your real settings. "
+            "Make a separate file with test values."
+        )
+
+
+def _read_test_values(config, env_file: Path, folder: Path) -> dict[str, str]:
+    """Let Compose read the file through a made-up service, so quotes work as the user expects."""
+    file = folder / "values.json"
+    path = str(env_file).replace("$", "$$")
+    file.write_text(json.dumps({"services": {"values": {"image": "none", "env_file": [path]}}}))
+    values = config(file)["services"]["values"].get("environment") or {}
+    # `NAME` without `=` means "take it from the shell".
+    return {name: value for name, value in values.items() if value is not None}
+
+
+# --- One run ----------------------------------------------------------------
+
+
+def new_run_id() -> str:
+    return secrets.token_hex(6)
+
+
+def new_canary() -> str:
+    return f"unlatched-{secrets.token_hex(4)}"
+
+
+def _check_run_id(run_id: str) -> None:
+    # Cleanup deletes whatever matches this, so never let an empty or odd value through.
+    if not re.fullmatch(r"[0-9a-f]{12}", run_id):
+        raise ValueError(f"not a run id: {run_id!r}")
+
+
+def _runs_dir() -> Path:
+    state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+    return Path(state) / "unlatched"
+
+
+def run_dir(run_id: str) -> Path:
+    _check_run_id(run_id)
+    return _runs_dir() / run_id
+
+
+def create_run_dir(run_id: str) -> Path:
+    path = run_dir(run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.mkdir(mode=0o700)
+    recording_file(run_id).parent.mkdir(mode=0o700)
+    return path
+
+
+def recording_file(run_id: str) -> Path:
+    return run_dir(run_id) / "recordings" / RECORDING_NAME
+
+
+# --- Isolation check --------------------------------------------------------
+
+
+def bridge_name(network_id: str) -> str:
+    return f"br-{network_id[:12]}"
+
+
+def reachable_addresses(addresses: list[dict]) -> list[str]:
+    """Return the host addresses on a bridge that a container could use.
+
+    The host always has an fe80:: address there. Containers can't use it: they have no IPv6, and
+    we take away the raw sockets that could get around that.
+    """
+    link_local = ipaddress.ip_network("fe80::/10")
+    return [
+        a["local"]
+        for a in addresses
+        if a["family"] != "inet6" or ipaddress.ip_address(a["local"]) not in link_local
+    ]
+
+
+def check_isolation(run_id: str) -> None:
+    """Prove on a throwaway network that a container can't reach this machine.
+
+    Older Docker versions accept the `isolated` option and ignore it, so no error means nothing.
+    """
+    _check_run_id(run_id)
+    name = f"unlatched-{run_id}-check"
+    label = f"{LABEL}={run_id}"
+    options = [f"--opt={k}={v}" for k, v in ISOLATED_NETWORK["driver_opts"].items()]
+    try:
+        network = docker("network", "create", "--internal", "--label", label, *options, name)
+        # Without a container the bridge is down and shows no address at all.
+        docker(
+            *("run", "--detach", "--label", label, "--name", name, "--network", name),
+            *(f"--cap-drop={capability}" for capability in DROPPED_CAPABILITIES),
+            *("--entrypoint", "sleep", PROXY_IMAGE, "60"),
+        )
+        found = reachable_addresses(_host_addresses(bridge_name(network)))
+    finally:
+        _remove_docker_objects(run_id)
+    if found:
+        raise SandboxError(
+            f"Docker can't fully isolate the app: it could reach this machine at "
+            f"{', '.join(found)}. Please update Docker to a recent version from docker.com. "
+            "Packages from your Linux distribution can be too old."
+        )
+
+
+def _host_addresses(bridge: str) -> list[dict]:
+    try:
+        result = _run(["ip", "-json", "address", "show", "dev", bridge])
+    except FileNotFoundError:
+        raise SandboxError("The `ip` command is missing. Install the iproute2 package.") from None
+    if result.returncode:
+        raise SandboxError(
+            "Can't check if the app will be isolated, because Docker's network is not on this "
+            "machine. unlatched needs Docker to run directly on this Linux system."
+        )
+    return [address for link in json.loads(result.stdout) for address in link.get("addr_info", [])]
+
+
+# --- Starting ---------------------------------------------------------------
+
+
+def free_port() -> int:
+    """Pick the port before starting, so we can suggest the address as a replacement."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        return server.getsockname()[1]
+
+
+def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
+    folder = run_dir(run_id)
+    for copy in copies:
+        copy.target.parent.mkdir(exist_ok=True)
+        shutil.copy(copy.source, copy.target)
+    file = folder / "compose.json"
+    file.write_text(json.dumps(compose, indent=2))
+
+    with _clean_environment() as env:
+        # The clean environment also hides which Docker the user has selected.
+        env["DOCKER_HOST"] = docker("context", "inspect", "-f", "{{.Endpoints.docker.Host}}")
+        command = [
+            *("docker", "compose", "--env-file", "/dev/null", "-f", str(file)),
+            *("-p", f"unlatched-{run_id}", "up", "--detach", "--pull", "never"),
+        ]
+        result = _run([*command, "--no-start"], env=env)
+        if not result.returncode:
+            _make_volumes_writable(run_id)
+            result = _run(command, env=env)
+    if result.returncode:
+        raise SandboxError(f"The app did not start:\n{result.stderr.strip()}")
+
+
+def _make_volumes_writable(run_id: str) -> None:
+    """Let apps that don't run as root write to their empty volumes.
+
+    Docker gives a new volume to root. The user's own folder had the right owner, but we don't use
+    that one. This changes only new volumes from this run that belong to root.
+    """
+    containers = docker("ps", "--all", "--quiet", "--filter", f"label={LABEL}={run_id}").split()
+    volumes = []
+    for container in json.loads(docker("inspect", *containers)):
+        if (container["Config"]["User"] or "root").partition(":")[0] not in ("root", "0"):
+            volumes += [m["Name"] for m in container["Mounts"] if m["Type"] == "volume"]
+    if not volumes:
+        return
+    script = 'for d in /v/*; do [ "$(stat -c %u "$d")" != 0 ] || chmod 0777 "$d"; done'
+    mounts = [f"--volume={name}:/v/{number}" for number, name in enumerate(volumes)]
+    docker(
+        *("run", "--rm", "--label", f"{LABEL}={run_id}", "--network", "none", "--pull", "never"),
+        *("--cap-drop", "ALL", "--user", "0:0", "--entrypoint", "sh", *mounts),
+        *(PROXY_IMAGE, "-c", script),
+    )
+
+
+def wait_until_ready(run_id: str, url: str, service: str, timeout: float = 120) -> None:
+    """Wait until the app answers through the proxy. Until then the proxy says 502."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with contextlib.suppress(httpx.TransportError):
+            # trust_env=False: never send this through a proxy from the user's settings.
+            # The header keeps our own requests out of the recording.
+            response = httpx.get(url, timeout=5, trust_env=False, headers={REPLAY_HEADER: "1"})
+            if response.status_code not in (502, 503, 504):
+                return
+        for name in (service, PROXY_SERVICE):
+            if any(state in ("exited", "dead") for state in _states(run_id, name)):
+                raise SandboxError(f"Service `{name}` stopped, so the app can't be used.")
+        time.sleep(0.5)
+    raise SandboxError(f"The app did not answer within {timeout:.0f} seconds.")
+
+
+def _states(run_id: str, service: str) -> list[str]:
+    return docker(
+        *("ps", "--all", "--format", "{{.State}}"),
+        *("--filter", f"label={LABEL}={run_id}"),
+        *("--filter", f"label=com.docker.compose.service={service}"),
+    ).split()
+
+
+def printable(text: str) -> str:
+    """Leave out control characters. In text from an app, they could change the user's terminal."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
+
+
+def app_logs(run_id: str, lines: int = 20) -> str:
+    """Return the last log lines of every container except our proxy."""
+    form = '{{.ID}} {{.Label "com.docker.compose.service"}}'
+    listing = docker("ps", "--all", "--format", form, "--filter", f"label={LABEL}={run_id}")
+    parts = []
+    for line in listing.splitlines():
+        container, _, service = line.partition(" ")
+        if service != PROXY_SERVICE:
+            result = _run(["docker", "logs", "--tail", str(lines), container])
+            text = printable(result.stdout + result.stderr)
+            parts.append(f"--- {service} ---\n{text.strip()}")
+    return "\n".join(parts)
+
+
+def likely_cause(logs: str, changes: list[Change]) -> Change | None:
+    """Guess which removed setting the app misses. It is a hint, so it may be wrong."""
+    host_power = [c for c in changes if c.host_power]
+    warnings = [c for c in changes if c.warning]
+    by_key = {c.key: c for c in reversed(changes)}
+
+    guesses = []
+    if re.search(r"/run/secrets", logs):
+        guesses.append(by_key.get("secrets"))
+    if re.search(r"permission denied|not permitted", logs, re.IGNORECASE):
+        guesses += host_power
+    if re.search(r"no such file|not found|is a directory", logs, re.IGNORECASE):
+        guesses += [c for c in warnings if c.key == "volumes"] + [by_key.get("configs")]
+    if re.search(r"not set|required|missing|undefined", logs, re.IGNORECASE):
+        guesses.append(by_key.get("env_file"))
+    return next((c for c in [*guesses, *host_power, *warnings] if c), None)
+
+
+# --- Cleanup ----------------------------------------------------------------
+
+
+def cleanup(run_id: str) -> None:
+    """Remove everything from one run, and nothing else."""
+    folder = run_dir(run_id)
+    _remove_docker_objects(run_id)
+    if folder.exists():
+        shutil.rmtree(folder)
+
+
+def _remove_docker_objects(run_id: str) -> None:
+    _check_run_id(run_id)
+    label = f"label={LABEL}={run_id}"
+    error = None
+    # After Ctrl+C, Docker can still be busy creating the last container, so look again until
+    # there is nothing left.
+    for _ in range(10):
+        found = False
+        for listing, remove in (
+            # -v also removes volumes from an image's VOLUME line. Those don't have our label.
+            (("ps", "--all"), ("rm", "--force", "--volumes")),
+            (("network", "ls"), ("network", "rm")),
+            (("volume", "ls"), ("volume", "rm")),
+        ):
+            ids = docker(*listing, "--quiet", "--filter", label).split()
+            if ids:
+                found = True
+                try:
+                    docker(*remove, *ids)
+                except SandboxError as problem:
+                    error = problem
+        if not found:
+            return
+        time.sleep(0.3)
+    raise SandboxError(f"Could not remove everything from run {run_id}. {error or ''}")
+
+
+def leftover_runs() -> list[str]:
+    """List the runs that still have something in Docker or on disk."""
+    form = ["--filter", f"label={LABEL}", "--format", f'{{{{.Label "{LABEL}"}}}}']
+    runs = set()
+    for listing in (("ps", "--all"), ("network", "ls"), ("volume", "ls")):
+        runs.update(docker(*listing, *form).split())
+    if _runs_dir().is_dir():
+        runs.update(p.name for p in _runs_dir().iterdir())
+    return sorted(r for r in runs if re.fullmatch(r"[0-9a-f]{12}", r))

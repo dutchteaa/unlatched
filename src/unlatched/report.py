@@ -1,0 +1,328 @@
+"""Turn the results into a report for the terminal, Markdown and JSON."""
+
+import json
+import re
+import shlex
+import textwrap
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from unlatched.classify import Result, Verdict
+from unlatched.compose import Change
+from unlatched.record import CHANGES, LIVE
+from unlatched.replay import LoggedOutCheck, LogoutCheck
+from unlatched.sandbox import printable
+
+SHOWN = 10  # addresses per finding in the terminal
+
+LEAK = (
+    "Anyone can read this without logging in",
+    "The answer contains the text we saved in the app while logged in, so other private data is "
+    "probably readable too. Some apps make new things public unless you choose otherwise. Is that "
+    "what you want? Then you can ignore this.",
+)
+SECRET_LINK = (
+    "Anyone with the link can read this without logging in",
+    "The address contains a long random code, so it is hard to guess. That is normal for share "
+    "links and feeds. But links also end up in browser history, logs and chats, so check that this "
+    "one is meant to work without a login.",
+)
+OPEN_PAGE = (
+    "Answers without a login",
+    "This may be meant for everyone, such as a logo. Open it in a private window and decide "
+    "whether everyone may see it.",
+)
+OUR_LISTING = (
+    "Anyone can list the uploaded files",
+    "The app shows a list of files in this folder, including the one we uploaded. That makes "
+    "private files easy to find.",
+)
+LISTING = (
+    "Shows a list of files",
+    "Anyone can see which files are in this folder. Check that nothing private is in it.",
+)
+OLD_SESSION = (
+    "You stay logged in after logging out",
+    "The app still accepts the old session after a logout. If someone copied it, for example on a "
+    "shared computer, logging out does not stop them.",
+)
+
+
+@dataclass(frozen=True)
+class Finding:
+    verdict: Verdict
+    title: str
+    why: str
+    reason: str
+    paths: list[str]
+    curl: str
+
+
+@dataclass
+class Report:
+    app: str
+    created: str
+    opened_by: str
+    findings: list[Finding]
+    tested: int
+    verdicts: Counter
+    skipped: Counter
+    logout: str
+    session_ended: bool
+    canary_seen: bool
+    host_power: list[str] = field(default_factory=list)
+
+    @property
+    def found(self) -> bool:
+        return bool(self.findings)
+
+    @property
+    def confirmed(self) -> bool:
+        return any(f.verdict == Verdict.CONFIRMED for f in self.findings)
+
+
+def build_report(
+    *,
+    app: str,
+    url: str,
+    logged_out: LoggedOutCheck,
+    listings: list[Result],
+    logout: LogoutCheck,
+    changes: list[Change],
+    opened_by: str,
+    canary_seen: bool,
+) -> Report:
+    findings = [
+        *_group(logged_out.results, url, LEAK, OPEN_PAGE),
+        *_group(listings, url, OUR_LISTING, LISTING),
+    ]
+    if logout.still_open:
+        reason = f"{len(logout.still_open)} of {logout.tested} private pages still open"
+        if logout.token_expires:
+            reason += f", {_expiry(logout.token_expires)}"
+        secret = "login-token" if logout.credential == "Authorization" else "session-cookie"
+        curl = _curl(url, logout.still_open[0]) + f" -H '{logout.credential}: <your-{secret}>'"
+        findings.append(Finding(Verdict.CONFIRMED, *OLD_SESSION, reason, logout.still_open, curl))
+    findings.sort(key=lambda f: f.verdict != Verdict.CONFIRMED)
+
+    skipped = Counter(logged_out.skipped)
+    skipped.update(r.reason for r in logged_out.results if r.verdict == Verdict.SKIPPED)
+    verdicts = Counter(r.verdict for r in logged_out.results if r.verdict != Verdict.SKIPPED)
+    if logout.not_tested:
+        after = f"not tested: {logout.not_tested}"
+    elif logout.still_open:
+        after = "the old session still works"
+    else:
+        after = f"the old session stopped working ({logout.tested} pages tested)"
+    return Report(
+        app=app,
+        created=f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
+        opened_by=opened_by,
+        findings=findings,
+        tested=verdicts.total() + len(listings),
+        verdicts=verdicts,
+        skipped=skipped,
+        logout=after,
+        session_ended=logged_out.session_ended,
+        canary_seen=canary_seen,
+        host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
+    )
+
+
+def _group(results: list[Result], url: str, confirmed: tuple, review: tuple) -> list[Finding]:
+    """Put pages with the same problem together, so ten pages don't look like ten problems."""
+    groups: dict[tuple[Verdict, tuple, str], list[str]] = {}
+    for result in results:
+        if result.verdict == Verdict.CONFIRMED:
+            text = SECRET_LINK if confirmed == LEAK and _is_secret(result.path) else confirmed
+        elif result.verdict == Verdict.REVIEW:
+            text = review
+        else:
+            continue
+        groups.setdefault((result.verdict, text, result.reason), []).append(result.path)
+    return [
+        Finding(verdict, *text, reason, list(dict.fromkeys(paths)), _curl(url, paths[0]))
+        for (verdict, text, reason), paths in groups.items()
+    ]
+
+
+def _is_secret(path: str) -> bool:
+    """Tell if an address has a part that nobody can guess: a long random code or a UUID."""
+    if re.search(r"[0-9a-f]{20,}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", path, re.I):
+        return True
+    # Small letters, capitals and digits together. A long title in an address doesn't have those.
+    return any(
+        re.search(r"[a-z]", word) and re.search(r"[A-Z]", word) and re.search(r"\d", word)
+        for word in re.findall(r"[A-Za-z0-9]{20,}", path)
+    )
+
+
+def _expiry(expires: float) -> str:
+    minutes = round((expires - datetime.now(UTC).timestamp()) / 60)
+    if 0 < minutes <= 120:
+        return f"probably until the token expires in {minutes} minutes"
+    date = datetime.fromtimestamp(expires, UTC)
+    return f"probably until the token expires on {date:%Y-%m-%d %H:%M} UTC"
+
+
+def _curl(url: str, path: str) -> str:
+    return f"curl {shlex.quote(url + path)}"
+
+
+# --- Text that all formats share --------------------------------------------
+
+
+def _conclusion(report: Report) -> str:
+    if report.tested == 0:
+        return "Nothing was tested, so this says nothing about the app."
+    if report.findings:
+        confirmed = sum(f.verdict == Verdict.CONFIRMED for f in report.findings)
+        return (
+            f"{confirmed} confirmed and {len(report.findings) - confirmed} to review, "
+            f"in the {report.tested} requests we tested."
+        )
+    return f"Nothing found in the {report.tested} requests we tested."
+
+
+def _details(report: Report) -> list[str]:
+    tested = ", ".join(f"{count} {verdict.value}" for verdict, count in report.verdicts.items())
+    skipped = ", ".join(f"{count} {why}" for why, count in report.skipped.items())
+    lines = [
+        f"Opened by: {report.opened_by}",
+        f"Tested without a login: {tested or 'nothing'}",
+        f"Skipped: {skipped or 'nothing'}",
+        f"After logout: {report.logout}",
+    ]
+    if report.session_ended:
+        lines.append(
+            "Careful: the session ended during the test, so some pages may not be tested well"
+        )
+    if report.skipped[CHANGES] + report.skipped[LIVE] > report.tested:
+        lines.append(
+            "Careful: this app mostly uses live connections or requests that can change something, "
+            "and we don't repeat those. So this run only tested a small part of the app"
+        )
+    if not report.canary_seen:
+        lines.append(
+            "Careful: our test text could not be saved in the app, so a leak can only show up as "
+            "something to review"
+        )
+    if report.host_power:
+        lines.append(
+            f"The app asks for power over your machine: {', '.join(report.host_power)}. "
+            "We removed that for the test"
+        )
+    return lines
+
+
+PRIVATELY = (
+    "Please report a confirmed problem privately to the makers of the app. Look for a security "
+    "policy in their repository. A public issue would tell everyone before it is fixed."
+)
+KEEP = "The commands only work while the sandbox runs. Use --keep to leave it on."
+
+
+# --- Formats ----------------------------------------------------------------
+
+
+def to_text(report: Report) -> str:
+    lines = [f"Result: {_conclusion(report)}"]
+    for finding in report.findings:
+        lines += ["", f"{finding.verdict.name}: {finding.title}", _wrap(finding.why, "  "), ""]
+        lines.append(f"  What we saw: {finding.reason}")
+        paths = _alike(finding.paths)
+        lines += [f"    {path}" for path in paths[:SHOWN]]
+        if len(paths) > SHOWN:
+            lines.append(f"    and {len(paths) - SHOWN} more")
+        lines.append(f"  Try it: {finding.curl}")
+    lines += ["", *(_wrap(line) for line in _details(report))]
+    if report.findings:
+        lines += ["", KEEP]
+    if report.confirmed:
+        lines += ["", _wrap(PRIVATELY)]
+    return "\n".join(lines)
+
+
+def _alike(paths: list[str]) -> list[str]:
+    """Show a page once if only the values after the `?` differ. The JSON has all of them."""
+    groups: dict[tuple, list[str]] = {}
+    for path in paths:
+        page, _, query = path.partition("?")
+        names = tuple(sorted(part.partition("=")[0] for part in query.split("&")))
+        groups.setdefault((page, names), []).append(path)
+    return [
+        first + (f" (and {len(others)} more with other values)" if others else "")
+        for first, *others in groups.values()
+    ]
+
+
+def _wrap(text: str, indent: str = "") -> str:
+    return textwrap.fill(
+        text, 88, initial_indent=indent, subsequent_indent=indent, break_on_hyphens=False
+    )
+
+
+def to_markdown(report: Report) -> str:
+    lines = [f"# unlatched report: {_code(report.app)}", "", f"{report.created}", ""]
+    lines += [f"**{_conclusion(report)}**", ""]
+    for finding in report.findings:
+        lines += [f"## {finding.verdict.value.capitalize()}: {finding.title}", "", finding.why, ""]
+        lines += [f"What we saw: {_code(finding.reason)}", ""]
+        lines += [f"- {_code(path)}" for path in finding.paths]
+        lines += ["", "```bash", finding.curl, "```", ""]
+    lines += ["## Details", "", *(f"- {line}" for line in _details(report)), ""]
+    if report.findings:
+        lines += [KEEP, ""]
+    if report.confirmed:
+        lines += [PRIVATELY, ""]
+    return printable("\n".join(lines))
+
+
+def _code(text: str) -> str:
+    # Addresses come from the app. Two backticks keep one inside from ending the code.
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
+
+
+def to_json(report: Report) -> str:
+    return json.dumps(
+        {
+            "app": report.app,
+            "created": report.created,
+            "opened_by": report.opened_by,
+            "conclusion": _conclusion(report),
+            "tested": report.tested,
+            "verdicts": {verdict.value: count for verdict, count in report.verdicts.items()},
+            "skipped": dict(report.skipped),
+            "after_logout": report.logout,
+            "session_ended": report.session_ended,
+            "canary_seen": report.canary_seen,
+            "host_power": report.host_power,
+            "findings": [
+                {
+                    "verdict": finding.verdict.value,
+                    "title": finding.title,
+                    "why": finding.why,
+                    "reason": finding.reason,
+                    "paths": finding.paths,
+                    "curl": finding.curl,
+                }
+                for finding in report.findings
+            ],
+        },
+        indent=2,
+    )
+
+
+def save_report(report: Report, folder: Path) -> list[Path]:
+    """Save the report next to the user's own files, readable only by them."""
+    folder.mkdir(parents=True, exist_ok=True)
+    files = {"unlatched-report.md": to_markdown, "unlatched-report.json": to_json}
+    paths = []
+    for name, write in files.items():
+        path = folder / name
+        path.touch(mode=0o600)
+        path.write_text(write(report) + "\n")
+        paths.append(path)
+    return paths

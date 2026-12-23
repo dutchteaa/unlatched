@@ -1,0 +1,10 @@
+# A small notes app with one bug per check. See server.py.
+services:
+  notes:
+    image: python:3-alpine
+    command: ["python3", "/srv/server.py"]
+    environment:
+      LEAKY: "1"
+    ports: ["8000:8000"]
+    volumes:
+      - ./server.py:/srv/server.py:ro

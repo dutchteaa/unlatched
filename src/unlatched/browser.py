@@ -1,0 +1,769 @@
+"""The automatic browser. Runs inside its own container, so it can't import the rest of unlatched.
+
+It reads one command per line from stdin, such as {"do": "before"}, and answers with one line of
+JSON. It has never seen the app before, so everything here is a guess based on words and fields that
+most apps share. It only ever talks to the sandbox.
+"""
+
+import json
+import re
+import socket
+import sys
+import threading
+import time
+from contextlib import suppress
+from urllib.parse import unquote, urljoin, urlsplit
+from urllib.request import urlopen
+
+LOG_IN = re.compile(r"\b(log|sign)[ -]?(in|on)\b", re.I)
+SIGN_UP = re.compile(
+    r"\bsign[ -]?up\b|\bregist(er|ration)\b|\bcreate\b.{0,12}\b(account|user)\b|\bget started\b"
+    r"|\bset ?up\b|\binstall(ation)?\b",
+    re.I,
+)
+LOG_OUT = re.compile(r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])", re.I)
+MENU = re.compile(r"account|profile|user|avatar|menu|settings", re.I)
+# Never click on these. Losing the account or the test data would end the test.
+DANGER = re.compile(
+    r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear|purge"
+    r"|shut ?down|restart|reboot|leave|archive|block",
+    re.I,
+)
+OTHER_LOGIN = re.compile(
+    r"google|github|gitlab|facebook|apple|microsoft|sso|openid|oauth|saml", re.I
+)
+ADD = re.compile(r"^\W*(new|add|create|compose|write|upload|start)\b|^\W*\+\W*$|\b(add|new)$", re.I)
+SEND = re.compile(
+    r"\b(save|create|add|submit|post|publish|send|upload|continue|next|finish|done|ok|install"
+    r"|set ?up|register|sign ?up|log ?in|sign ?in|start|confirm|go)\b",
+    re.I,
+)
+NEXT = re.compile(r"\b(next|continue|proceed|finish|complete)\b", re.I)
+SETUP = re.compile(r"\b(set ?up|install(ation|er)?|wizard|first run|onboarding)\b", re.I)
+GO_AWAY = re.compile(
+    r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close|dismiss)\b", re.I
+)
+NOT_SEND = re.compile(r"cancel|back|show|hide|forgot|help|language|theme", re.I)
+
+LOGIN_PATHS = ("/login", "/signin", "/auth/login", "/user/login", "/admin", "/account/login")
+SIGNUP_PATHS = ("/signup", "/register", "/setup", "/install", "/auth/register", "/auth/signup")
+
+CONTROLS = (
+    "a, button, summary, input[type=submit], input[type=button], [role=button], "
+    "[role=menuitem], [role=link], [role=tab], [aria-haspopup], [data-bs-toggle], [data-toggle]"
+)
+FIELDS = "input, textarea, select, [contenteditable=true], [contenteditable='']"
+
+VISIBLE = """
+const visible = e => {
+  const box = e.getBoundingClientRect();
+  // Inside a closed <details>, an element still has a size. checkVisibility knows better.
+  return box.width > 0 && box.height > 0 && e.checkVisibility({visibilityProperty: true});
+};
+"""
+READ_CONTROLS = (
+    "els => {"
+    + VISIBLE
+    + """
+  return els.map((e, index) => ({
+    index, visible: visible(e) && !e.disabled, href: e.tagName === 'A' ? e.href : null,
+    submit: e.type === 'submit',
+    menu: e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]'),
+    // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
+    label: [...new Set([e.getAttribute('aria-label'), e.title,
+      (e.innerText || e.value || '').replace(/^([a-z_]{3,})(?=[A-Z])/, '$1 ')])]
+      .filter(Boolean).join(' ').trim().slice(0, 200),
+  }));
+}"""
+)
+READ_FIELDS = (
+    "els => {"
+    + VISIBLE
+    + """
+  return els.map((e, index) => ({
+    index, visible: visible(e) && !e.disabled && !e.readOnly,
+    kind: e.isContentEditable ? 'editor' : e.tagName === 'INPUT' ? e.type : e.tagName.toLowerCase(),
+    value: e.type === 'password' ? '' : e.value || '',
+    empty: e.isContentEditable ? !e.innerText.trim() : !e.value,
+    required: !!e.required, checked: !!e.checked, accept: e.accept || '',
+    search: e.type === 'search' || e.getAttribute('role') === 'searchbox' || e.name === 'q'
+      || /^(search|filter)/i.test(e.placeholder || ''),
+    name: [e.name, e.id, e.placeholder, e.autocomplete, e.getAttribute('aria-label'),
+      e.labels && e.labels[0] && e.labels[0].innerText].filter(Boolean).join(' '),
+    options: e.tagName === 'SELECT' ? [...e.options].map(o => o.value) : [],
+  }));
+}"""
+)
+
+
+def shape(address: str) -> str:
+    """Return the same text for pages that only differ in a number or a search word."""
+    url = urlsplit(address)
+    names = sorted(part.partition("=")[0] for part in url.query.split("&"))
+    return re.sub(r"[0-9a-f-]{8,}|\d+", "N", f"{url.path}#{url.fragment}") + "?" + "&".join(names)
+
+
+def forward(port: int, target: tuple[str, int]) -> None:
+    """Make 127.0.0.1:port in this container lead to our proxy.
+
+    The app then sees the same address as when a person opens it, so redirects and cookies work.
+    """
+
+    def copy(source, destination):
+        with suppress(OSError):
+            while data := source.recv(65536):
+                destination.sendall(data)
+        with suppress(OSError):
+            destination.shutdown(socket.SHUT_WR)
+
+    def serve():
+        while True:
+            client, _ = server.accept()
+            try:
+                upstream = socket.create_connection(target)
+            except OSError:
+                client.close()
+                continue
+            for pair in ((client, upstream), (upstream, client)):
+                threading.Thread(target=copy, args=pair, daemon=True).start()
+
+    server = socket.create_server(("127.0.0.1", port), backlog=100)
+    threading.Thread(target=serve, daemon=True).start()
+
+
+class Visitor:
+    def __init__(self, browser, config: dict):
+        self.browser = browser
+        self.base = f"http://127.0.0.1:{config['port']}"
+        self.canary = config["canary"]
+        self.password = config["password"]
+        self.user = "unlatched"
+        self.email = "unlatched@example.com"
+        self.given_logins = config["given_logins"]  # from --user, or from the compose file
+        self.common_logins = config["common_logins"]
+        self.only_given = config["only_given"]
+        self.patience = 45  # seconds in the whole run to wait for an app that restarts
+        self.waiting = set()  # requests without an answer yet
+        self.endless = set()  # addresses that never finish, such as live updates
+        self.last_change = 0.0
+        self.context = self.new_context()
+        self.page = self.context.new_page()
+        self.old_labels = set()  # buttons that were there before we opened a dialog
+        self.names = []  # account names that we may have signed up with
+        self.uploads = 0
+        self.made = 0
+        self.tried = set()
+        self.deadline = 0.0
+
+    def new_context(self, **options):
+        context = self.browser.new_context(
+            locale="en-US",
+            viewport={"width": 1366, "height": 900},
+            # A service worker would answer requests itself, and the proxy would never see them.
+            service_workers="block",
+            **options,
+        )
+        context.set_default_timeout(4000)
+        context.set_default_navigation_timeout(15000)
+        context.on("page", self.on_page)
+        return context
+
+    def on_page(self, page):
+        page.on("request", self.on_request)
+        page.on("response", self.on_response)
+        page.on("requestfinished", self.on_answer)
+        page.on("requestfailed", self.on_answer)
+        page.on("dialog", self.on_dialog)
+        page.on("filechooser", lambda chooser: self.choose_files(chooser))
+
+    def on_dialog(self, dialog):
+        # Say no to every question, except "Do you want to leave this page?".
+        if dialog.type == "beforeunload":
+            dialog.accept()
+        else:
+            dialog.dismiss()
+
+    def on_request(self, request):
+        if shape(request.url) not in self.endless:
+            self.waiting.add(request)
+            self.last_change = time.monotonic()
+
+    def on_response(self, response):
+        # Live updates stay open for as long as the page does, so don't wait for the end.
+        if "event-stream" in response.headers.get("content-type", ""):
+            self.on_answer(response.request)
+
+    def on_answer(self, request):
+        if request in self.waiting:
+            self.waiting.discard(request)
+            self.last_change = time.monotonic()
+
+    # --- Small steps --------------------------------------------------------
+
+    def settle(self, page=None):
+        """Wait until the page is quiet, but not for long: some pages never are.
+
+        Playwright's own "networkidle" is no help after a click. It looks at the page load, so it is
+        already true while a form that uses JavaScript is still being sent.
+        """
+        page = page or self.page
+        with suppress(Exception):
+            page.wait_for_load_state("domcontentloaded", timeout=5000)
+        limit = time.monotonic() + 6
+        self.last_change = time.monotonic()
+        with suppress(Exception):
+            while time.monotonic() < limit:
+                page.wait_for_timeout(50)
+                if not self.waiting and time.monotonic() - self.last_change > 0.35:
+                    break
+        # Whatever is still open now is probably never answered, so don't wait for it again.
+        self.endless |= {shape(request.url) for request in self.waiting}
+        self.waiting.clear()
+        for other in self.context.pages:
+            if other != self.page:
+                with suppress(Exception):
+                    other.close()
+
+    def open(self, address: str, page=None) -> bool:
+        page = page or self.page
+        with suppress(Exception):
+            answer = page.goto(urljoin(self.base, address), wait_until="domcontentloaded")
+            # Some apps restart after their setup. The proxy answers 502 until they are back.
+            while answer and answer.status in (502, 503) and self.patience > 0:
+                self.patience -= 1
+                page.wait_for_timeout(1000)
+                answer = page.goto(urljoin(self.base, address), wait_until="domcontentloaded")
+            self.settle(page)
+            return True
+        return False
+
+    def controls(self, root=None):
+        return self.read(CONTROLS, READ_CONTROLS, root)
+
+    def fields(self, root=None):
+        return self.read(FIELDS, READ_FIELDS, root)
+
+    def read(self, selector: str, script: str, root):
+        """Read all matching elements at once, because asking them one by one is slow."""
+        locator = (root or self.page).locator(selector)
+        with suppress(Exception):
+            return [(info, locator.nth(info["index"])) for info in locator.evaluate_all(script)]
+        return []
+
+    def find(self, pattern, root=None, visible=True, avoid=None):
+        for info, control in self.controls(root):
+            href = info["href"] or self.base
+            if not href.startswith((self.base, "javascript:")):
+                continue  # another website, and the sandbox can't reach that
+            text = info["label"] + " " + unquote(urlsplit(href).path)
+            if (info["visible"] or not visible) and pattern.search(text):
+                if not (avoid and avoid.search(text)):
+                    return info, control
+        return None
+
+    def click(self, control) -> bool:
+        with suppress(Exception):
+            control.click()
+            self.settle()
+            return True
+        return False
+
+    def passwords(self, page=None) -> int:
+        fields = self.fields(page)
+        return sum(info["kind"] == "password" and info["visible"] for info, _ in fields)
+
+    def time_left(self) -> bool:
+        return time.monotonic() < self.deadline
+
+    # --- Forms --------------------------------------------------------------
+
+    def fill(self, root, text: str, user: str | None = None, password: str | None = None) -> int:
+        """Fill in every empty field with something that fits. Return how many we filled.
+
+        With a user, this is a login page: also replace what is already in the fields.
+        """
+        filled = 0
+        for info, field in self.fields(root):
+            kind, name = info["kind"], info["name"].lower()
+            if not info["visible"] or info["search"]:
+                continue
+            with suppress(Exception):
+                if kind in ("checkbox", "radio"):
+                    terms = re.search(r"agree|terms|accept|privacy|consent", name)
+                    if not info["checked"] and (info["required"] or terms):
+                        field.check(force=True)
+                elif kind == "select":
+                    choices = [value for value in info["options"] if value]
+                    if info["empty"] and choices:
+                        field.select_option(choices[0])
+                elif kind == "editor":
+                    if info["empty"]:
+                        field.click()
+                        self.page.keyboard.type(text)
+                        filled += 1
+                elif info["empty"] or (user and kind in ("text", "email", "password")):
+                    value = self.value_for(kind, name, text, user, password)
+                    if value is not None:
+                        field.fill(value, timeout=1000)
+                        filled += 1
+        # Some apps only check a field, or enable their button, after you leave it.
+        with suppress(Exception):
+            self.page.evaluate("document.activeElement && document.activeElement.blur()")
+            self.page.wait_for_timeout(100)
+        return filled
+
+    def value_for(self, kind, name, text, user, password) -> str | None:
+        if kind == "password":
+            return password or self.password
+        if user:
+            return user
+        if kind == "email" or "mail" in name:
+            return self.email
+        if kind == "url" or re.search(r"\burl\b|website|link", name):
+            return f"https://example.com/{text}"
+        special = {"tel": "5550100", "number": "1", "date": "2026-01-02", "time": "12:00"}
+        special |= {"datetime-local": "2026-01-02T12:00", "month": "2026-01", "week": "2026-W02"}
+        if kind in special:
+            return special[kind]
+        if kind in ("text", "textarea"):
+            if re.search(r"user|login|nick", name):
+                return self.user
+            return text
+        return None
+
+    def send(self, root) -> bool:
+        """Press the button that sends this form."""
+        button = self.send_button(root) or self.send_button(self.page.locator("body"), outside=True)
+        if button:
+            return self.click(button)
+        with suppress(Exception):
+            self.page.keyboard.press("Enter")
+            self.settle()
+            return True
+        return False
+
+    def send_button(self, root, outside: bool = False):
+        """Find the best button. With `outside`, it is not in the form, so be more careful."""
+        options = []
+        for info, control in self.controls(root):
+            label = info["label"]
+            if not info["visible"] or DANGER.search(label) or OTHER_LOGIN.search(label):
+                continue
+            if NOT_SEND.search(label) or (info["href"] and not NEXT.search(label)):
+                continue
+            if not info["submit"] and re.search("password", label, re.I):
+                continue  # this shows the password
+            if outside and (LOG_IN.search(label) or label in self.old_labels):
+                continue
+            if info["submit"] or SEND.search(label) or NEXT.search(label):
+                # A link such as "Next step" is only used if there is no real button.
+                old = label in self.old_labels
+                # In a setup, other buttons add something optional and only "Next" moves on.
+                other = self.in_setup() and not NEXT.search(label)
+                rank = (bool(info["href"]), old, other, not info["submit"], not SEND.search(label))
+                options.append((*rank, info["index"], control))
+        return min(options, key=lambda option: option[:6])[6] if options else None
+
+    def form_with_password(self):
+        """Return the form around the password field, or the page if there is no form."""
+        for index in range(self.page.locator("form").count()):
+            form = self.page.locator("form").nth(index)
+            if self.passwords(form):
+                return form
+        return self.page.locator("body")
+
+    # --- Getting in ---------------------------------------------------------
+
+    def before(self) -> dict:
+        """Open everything that is meant for people without an account."""
+        self.deadline = time.monotonic() + 60
+        if not self.open("/"):
+            return {"ok": False, "why": "the start page did not open"}
+        title, start, public = self.page.title(), self.page.url, []
+        for pattern in (LOG_IN, SIGN_UP):
+            public += self.links()
+            found = self.find(pattern, avoid=OTHER_LOGIN)
+            # Without a link it can be the button of the login form itself, so leave that alone.
+            if found and (found[0]["href"] or not self.passwords()) and self.click(found[1]):
+                public += self.links()
+                self.open(start)
+        # Whatever these pages link to is public too, such as "About" or "Help".
+        self.visit_pages(public, create=False, limit=15)
+        return {"ok": True, "title": title}
+
+    def logged_in(self) -> bool:
+        """Compare what we see with what a new visitor sees."""
+        if not self.open("/") or self.passwords():
+            return False
+        mine = self.look(self.page)
+        # The header keeps this visit out of the recording, because it is not ours.
+        stranger = self.new_context(extra_http_headers={"X-Unlatched-Replay": "1"})
+        try:
+            page = stranger.new_page()
+            self.open("/", page)
+            if self.find(LOG_OUT, visible=False) and not self.find(LOG_OUT, page, visible=False):
+                return True
+            theirs = self.look(page)
+            return mine != theirs and (self.passwords(page) > 0 or mine[0] != theirs[0])
+        finally:
+            stranger.close()
+
+    def look(self, page) -> tuple[str, str]:
+        with suppress(Exception):
+            text = re.sub(r"[\d\s]+", " ", page.locator("body").inner_text())
+            return urlsplit(page.url).path, text
+        return "", ""
+
+    def enter(self) -> dict:
+        self.deadline = time.monotonic() + 180
+        for user, password in self.given_logins:
+            if self.log_in(user, password):
+                return {"ok": True, "how": f"logged in as {user}"}
+        if self.only_given:
+            return {"ok": False, "why": "the app did not accept this --user and --password"}
+        if self.use_filled_in_login():
+            return {"ok": True, "how": "used the login that the app had already filled in"}
+        # The first time can be a setup page, which leads to the sign-up page.
+        if self.sign_up() or (self.tried_sign_up and self.sign_up()):
+            return {"ok": True, "how": "created an account"}
+        for user in dict.fromkeys([*self.names, self.user, self.email]):
+            # Some apps ask to log in after signing up. Without a sign-up this can't work.
+            if self.tried_sign_up and self.log_in(user, self.password):
+                return {"ok": True, "how": "created an account and logged in"}
+        for user, password in self.common_logins:
+            if self.time_left() and self.log_in(user, password):
+                return {"ok": True, "how": f"logged in with the well-known login {user}/{password}"}
+        if self.logged_in():
+            return {"ok": True, "how": "got in"}
+        if not self.passwords() and not self.find(LOG_IN):
+            return {"ok": False, "why": "found no login or sign-up page"}
+        return {"ok": False, "why": "could not create an account or log in"}
+
+    def use_filled_in_login(self) -> bool:
+        if not self.go_to_login():
+            return False
+        root = self.form_with_password()
+        secrets = [info for info, _ in self.fields(root) if info["kind"] == "password"]
+        if not secrets or any(info["empty"] for info in secrets):
+            return False
+        self.send(root)
+        return self.logged_in()
+
+    def log_in(self, user: str, password: str) -> bool:
+        if not self.go_to_login():
+            return False
+        root = self.form_with_password()
+        if not self.passwords():
+            # Some apps ask for the name first and the password on the next page.
+            self.fill(root, user, user=user)
+            self.send(root)
+            root = self.form_with_password()
+        self.fill(root, user, user=user, password=password)
+        self.send(root)
+        return self.logged_in()
+
+    def go_to_login(self) -> bool:
+        self.open("/")
+        if self.passwords():
+            return True
+        found = self.find(LOG_IN, avoid=OTHER_LOGIN)
+        if found and self.click(found[1]) and any(i["visible"] for i, _ in self.fields()):
+            return True
+        return any(self.open(path) and self.passwords() for path in LOGIN_PATHS)
+
+    tried_sign_up = False
+
+    def sign_up(self) -> bool:
+        if not self.go_to_sign_up():
+            return False
+        self.tried_sign_up = True
+        for _ in range(8):  # some apps have a setup with several pages
+            before = self.look(self.page), self.page.url
+            root = self.form_with_password() if self.passwords() else self.page.locator("body")
+            self.fill_and_send(root)
+            now = self.look(self.page), self.page.url
+            if now == before or not self.time_left():
+                break
+            if self.passwords() == 1 and not self.is_sign_up():
+                break  # we have an account, and now the app wants us to log in
+            more = self.find(SEND, avoid=NOT_SEND) or self.find(NEXT, avoid=NOT_SEND)
+            if not self.passwords() and not more:
+                break
+            if self.find(LOG_OUT, visible=False):
+                break
+        return self.logged_in()
+
+    def fill_and_send(self, root):
+        self.fill(root, "unlatched test")
+        # Some apps choose the account name themselves. We need it to log in later.
+        for info, _ in self.fields(root):
+            if info["value"] and re.search(r"user|login|nick|name|mail", info["name"], re.I):
+                self.names.append(info["value"])
+        if not self.send(root):
+            self.clear_the_way()  # a message can cover the button
+            self.send(root)
+
+    def in_setup(self) -> bool:
+        return bool(SETUP.search(f"{self.page.title()} {urlsplit(self.page.url).path}"))
+
+    def finish_setup(self):
+        """Go through the setup that some apps show after the first login."""
+        for _ in range(8):
+            if not self.in_setup():
+                return
+            before = self.look(self.page), self.page.url
+            root = self.form_with_password() if self.passwords() else self.page.locator("body")
+            self.fill_and_send(root)
+            if (self.look(self.page), self.page.url) == before:
+                return
+
+    def go_to_sign_up(self) -> bool:
+        self.open("/")
+        if self.is_sign_up():
+            return True
+        found = self.find(SIGN_UP, avoid=OTHER_LOGIN)
+        if found and self.click(found[1]) and any(i["visible"] for i, _ in self.fields()):
+            return True
+        if self.go_to_login():
+            found = self.find(SIGN_UP, avoid=OTHER_LOGIN)
+            if found and self.click(found[1]) and any(i["visible"] for i, _ in self.fields()):
+                return True
+        return any(self.open(path) and self.is_sign_up() for path in SIGNUP_PATHS)
+
+    def is_sign_up(self) -> bool:
+        if self.passwords() > 1:
+            return True
+        # The first page of a setup often only asks for a language.
+        if self.in_setup():
+            return any(info["submit"] and info["visible"] for info, _ in self.controls())
+        words = self.look(self.page)[1]
+        # A button outside the form can switch from logging in to signing up.
+        button = self.find(SIGN_UP, self.form_with_password())
+        return self.passwords() == 1 and bool(
+            button and not button[0]["href"] and SIGN_UP.search(words)
+        )
+
+    # --- Using the app ------------------------------------------------------
+
+    def use(self) -> dict:
+        """Click around, save the canary wherever we can, and look at what we made."""
+        self.deadline = time.monotonic() + 180
+        self.open("/")
+        self.finish_setup()
+        self.open("/")
+        self.clear_the_way()
+        self.start = self.page.url
+        seen = self.visit_pages([self.start], create=True, limit=25)
+        # Once more, because the lists now show what we made.
+        self.visit_pages([self.start, *seen], create=False, limit=60)
+        return {"ok": True, "pages": len(seen), "made": self.made, "uploads": self.uploads}
+
+    def clear_the_way(self):
+        """Close welcome messages and finish or skip an introduction."""
+        for _ in range(6):
+            found = self.find(GO_AWAY)
+            if not found or not self.click(found[1]):
+                return
+
+    def visit_pages(self, queue: list[str], create: bool, limit: int) -> list[str]:
+        seen, shapes = [], {}
+        while queue and len(seen) < limit and self.time_left():
+            # Pages with the canary first: those are ours, so they matter most.
+            queue.sort(key=lambda link: self.canary not in unquote(link))
+            address = queue.pop(0)
+            # A calendar or a long list has endless pages that are all alike.
+            kind = shape(address)
+            if address in seen or shapes.get(kind, 0) >= 4:
+                continue
+            seen.append(address)
+            shapes[kind] = shapes.get(kind, 0) + 1
+            if self.is_file(address):
+                self.fetch(address)
+                continue
+            if not self.open(address):
+                continue
+            if create:
+                self.create_things(address)
+            queue += [link for link in self.links() if link not in seen]
+        return seen
+
+    def links(self) -> list[str]:
+        """Return the links on this page that stay in the app and are harmless to open."""
+        links = {}
+        for info, _ in self.controls():
+            href, label = info["href"], info["label"]
+            if not href or not href.startswith(self.base + "/"):
+                continue
+            if "#" in href and "#/" not in href and "#!" not in href:
+                href = href.partition("#")[0]
+            words = f"{label} {unquote(href.removeprefix(self.base))}"
+            if not DANGER.search(words) and not LOG_OUT.search(words):
+                # Links named after the canary lead to what we made.
+                links[href] = self.canary in words
+        return sorted(links, key=lambda link: not links[link])
+
+    def is_file(self, address: str) -> bool:
+        name = urlsplit(address).path.rpartition("/")[2]
+        suffix = name.rpartition(".")[2].lower() if "." in name else ""
+        return bool(suffix) and suffix not in ("html", "htm", "php", "aspx", "jsp", "cgi", "pl")
+
+    def fetch(self, address: str):
+        """Open a file the way a page would, so it doesn't become a download."""
+        with suppress(Exception):
+            self.page.evaluate(
+                "url => fetch(url).then(r => r.arrayBuffer()).then(() => 1)", address
+            )
+
+    def create_things(self, address: str):
+        """Fill in the forms on this page, and the ones behind buttons such as "New note"."""
+        self.use_forms(address)
+        self.use_loose_files(address)
+        for info, _ in self.controls():
+            label = info["label"]
+            key = (label.lower(), "button")
+            if not info["visible"] or not ADD.search(label) or DANGER.search(label):
+                continue
+            if key in self.tried or self.made > 12 or not self.time_left():
+                continue
+            self.tried.add(key)
+            # The page may have changed since we read it, so look the button up again.
+            found = self.find(re.compile(rf"^\W*{re.escape(label)}\W*", re.I))
+            self.old_labels = {info["label"] for info, _ in self.controls() if info["visible"]}
+            if found and self.click(found[1]):
+                self.use_forms(self.page.url, opened_by=label)
+            self.old_labels = set()
+            if found:
+                if self.page.url != address or self.page.locator("[role=dialog]").count():
+                    self.open(address)
+
+    def use_loose_files(self, address: str):
+        """Use a file field that is not in a form. Those often upload as soon as you choose."""
+        if self.page.locator("form").count() or ("files", shape(address)) in self.tried:
+            return
+        if any(info["kind"] == "file" for info, _ in self.fields()):
+            self.tried.add(("files", shape(address)))
+            for picture in (False, True):
+                self.set_files(self.page.locator("body"), picture)
+                self.open(address)
+
+    def use_forms(self, address: str, opened_by: str = ""):
+        dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
+        roots = [dialogs.last] if dialogs.count() else []
+        forms = self.page.locator("form")
+        roots += [forms.nth(index) for index in range(min(forms.count(), 6))]
+        if opened_by and not roots:
+            roots = [self.page.locator("body")]
+        for root in roots:
+            fields = self.fields(root)
+            usable = [i for i, _ in fields if i["visible"] and not i["search"]]
+            files = [i for i, _ in fields if i["kind"] == "file"]
+            kinds = {i["kind"] for i in usable}
+            if "password" in kinds or not (files or kinds & {"text", "textarea", "editor"}):
+                continue
+            key = (tuple(sorted(i["name"] for i in usable + files)), opened_by)
+            if key in self.tried or not self.time_left():
+                continue
+            self.tried.add(key)
+            for picture in (False, True) if files else (False,):
+                if picture and not self.open(address):
+                    break
+                self.set_files(root, picture)
+                if (self.fill(root, self.canary) or files) and self.send(root):
+                    self.made += 1
+            # Editors often save by themselves after a moment.
+            if "editor" in kinds:
+                self.page.wait_for_timeout(1500)
+            if self.page.url != address and not opened_by:
+                self.open(address)
+
+    # --- Files --------------------------------------------------------------
+
+    def canary_file(self, picture: bool) -> dict:
+        kind = "png" if picture else "txt"
+        with urlopen(f"{self.base}/__unlatched__/canary.{kind}", timeout=10) as response:
+            content = response.read()
+        mime = "image/png" if picture else "text/plain"
+        return {"name": f"{self.canary}.{kind}", "mimeType": mime, "buffer": content}
+
+    def set_files(self, root, picture: bool):
+        for info, field in self.fields(root):
+            if info["kind"] == "file":
+                only_pictures = "image" in info["accept"] or "png" in info["accept"]
+                with suppress(Exception):
+                    field.set_input_files(self.canary_file(picture or only_pictures))
+                    self.uploads += 1
+                    self.settle()
+
+    def choose_files(self, chooser):
+        """Answer the window that a button such as "Upload" opens."""
+        with suppress(Exception):
+            accept = chooser.element.get_attribute("accept") or ""
+            chooser.set_files(self.canary_file("image" in accept or "png" in accept))
+            self.uploads += 1
+
+    # --- Getting out --------------------------------------------------------
+
+    def leave(self) -> dict:
+        self.deadline = time.monotonic() + 60
+        self.open(getattr(self, "start", "/"))
+        self.clear_the_way()
+        found = self.find(LOG_OUT)
+        if not found:
+            # It is usually in a menu behind a name or a picture.
+            names = "|".join(map(re.escape, [self.user, self.email, *self.names]))
+            own_name = re.compile(rf"(?<![\w-])({names})(?![\w-])", re.I)
+            for info, control in self.controls():
+                label = info["label"]
+                opens_menu = (
+                    info["menu"] or not label or MENU.search(label) or own_name.search(label)
+                )
+                if info["visible"] and opens_menu and not DANGER.search(label):
+                    if self.time_left() and self.click(control):
+                        found = self.find(LOG_OUT)
+                        if found:
+                            break
+                        self.page.keyboard.press("Escape")  # this menu can cover the next one
+        if found:
+            self.click(found[1])
+            confirm = self.find(LOG_OUT, self.page.locator("[role=dialog], dialog[open]"))
+            if confirm:
+                self.click(confirm[1])
+        else:
+            hidden = self.find(LOG_OUT, visible=False)
+            if not hidden or not hidden[0]["href"]:
+                return {"ok": False, "why": "found no logout button"}
+            self.open(hidden[0]["href"])
+        if self.logged_in():
+            return {
+                "ok": False,
+                "why": "the app still showed private pages after the logout button",
+            }
+        return {"ok": True}
+
+
+def main():
+    from playwright.sync_api import sync_playwright  # only exists inside the browser container
+
+    config = json.loads(sys.stdin.readline())
+    forward(config["port"], (config["proxy"], config["proxy_port"]))
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(args=["--disable-dev-shm-usage"])
+        visitor = Visitor(browser, config)
+        commands = {
+            "before": visitor.before,
+            "enter": visitor.enter,
+            "use": visitor.use,
+            "leave": visitor.leave,
+        }
+        print(json.dumps({"ok": True}), flush=True)
+        for line in sys.stdin:
+            command = json.loads(line)["do"]
+            try:
+                answer = commands[command]()
+            except Exception as error:
+                answer = {"ok": False, "why": f"the automatic browser failed: {error}"}
+            print(json.dumps(answer), flush=True)
+
+
+if __name__ == "__main__":
+    main()

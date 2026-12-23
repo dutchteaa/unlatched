@@ -1,0 +1,434 @@
+"""Sending requests again. A small web server on this machine plays the sandbox."""
+
+import base64
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from unlatched.classify import Verdict
+from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, Phase
+from unlatched.replay import (
+    Replayer,
+    check_listings,
+    check_logged_out,
+    is_logout,
+    with_login,
+    without_credentials,
+    without_login,
+)
+
+CANARY = "unlatched-0a1b2c3d"
+BEFORE = Phase(BEFORE_LOGIN, None, 0.0)
+ALICE = Phase(LOGGED_IN, "account 1", 10.0)
+COOKIE = ("Cookie", "session=s1; theme=dark")
+
+
+def get(path, *headers, status=200, started=11.0, **fields):
+    return Exchange(
+        started=started,
+        method="GET",
+        path=path,
+        status=status,
+        request_headers=list(headers),
+        **fields,
+    )
+
+
+class App:
+    """Answers with `pages[path]`: a text, or a function that gets the request."""
+
+    def __init__(self):
+        self.pages, self.seen, self.default = {}, [], (404, {}, "nothing here")
+        app = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                app.seen.append(
+                    (self.requestline.split()[1], {k.lower(): v for k, v in self.headers.items()})
+                )
+                page = app.pages.get(self.path, app.default)
+                page = page(self) if callable(page) else page
+                status, headers, body = page if isinstance(page, tuple) else (200, {}, page)
+                self.send_response_only(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def headers_for(self, path):
+        return [headers for seen, headers in self.seen if seen == path]
+
+
+@pytest.fixture
+def web():
+    app = App()
+    yield app
+    app.server.shutdown()
+    app.server.server_close()
+
+
+def private(text):
+    """A page that needs the session cookie."""
+
+    def page(request):
+        if "session=s1" in request.headers.get("Cookie", ""):
+            return text
+        return 401, {}, "log in first"
+
+    return page
+
+
+def check(web, logged_in, before=(), **options):
+    recorded = {BEFORE: list(before), ALICE: list(logged_in)}
+    replayer = Replayer(web.url, pause=0)
+    return check_logged_out(replayer, recorded, canary=CANARY, started=0.0, **options)
+
+
+def verdicts(report):
+    return {r.path: r.verdict for r in report.results}
+
+
+# --- Credentials ------------------------------------------------------------
+
+
+def test_only_harmless_headers_are_sent_without_a_login():
+    exchange = get(
+        "/",
+        COOKIE,
+        ("Authorization", "Bearer x"),
+        ("X-Strange-Login", "secret"),
+        ("Accept", "application/json"),
+        ("User-Agent", "browser"),
+        ("Referer", "http://x/?token=1"),
+    )
+    assert without_login(exchange, before=[]) == [
+        ("Accept", "application/json"),
+        ("User-Agent", "browser"),
+    ]
+
+
+def test_a_header_from_before_login_is_harmless_if_the_value_is_the_same():
+    before = [get("/", ("X-Api-Version", "2"), ("X-Token", "guest"), ("Cookie", "a=b"))]
+    exchange = get("/", ("X-Api-Version", "2"), ("X-Token", "alice"), ("Cookie", "a=b"))
+    assert without_login(exchange, before) == [("X-Api-Version", "2")]
+
+
+@pytest.mark.parametrize(
+    ("path", "clean"),
+    [
+        ("/a?token=x&page=2", "/a?page=2"),
+        ("/a?access_token=x", "/a"),
+        ("/a?API_KEY=x&b=%2F&b=", "/a?b=%2F&b="),
+        ("/a?mine=s1secret&b=1", "/a?b=1"),
+        ("/a?monkey=1", "/a?monkey=1"),
+        ("/a", "/a"),
+    ],
+)
+def test_credentials_are_removed_from_the_address(path, clean):
+    assert without_credentials(path, secrets={"s1secret"}) == clean
+
+
+def test_the_login_of_music_apps_is_removed_from_the_address():
+    # Many music apps share an API that has the login in every address.
+    path = "/rest/picture?u=me&t=0123456789abcdef&s=a1b2c3&id=7&f=json"
+    assert without_credentials(path, secrets=set()) == "/rest/picture?id=7&f=json"
+    plain = "/music/rest/hello?u=me&p=secret&v=1"
+    assert without_credentials(plain, secrets=set()) == "/music/rest/hello?v=1"
+    # Elsewhere, such short names can mean anything.
+    assert without_credentials("/watch?t=12&s=3&u=me", secrets=set()) == "/watch?t=12&s=3&u=me"
+
+
+def test_live_updates_do_not_slow_down_every_request(web):
+    def stream(request):
+        time.sleep(0.6)
+        return 200, {}, "x"
+
+    replayer = Replayer(web.url, timeout=5, live_timeout=0.2)
+    web.pages = {"/events?a=1": (200, {"Content-Type": "text/event-stream"}, "data: 1\n\n")}
+    assert "data: 1" in replayer.get("/events?a=1", []).text
+    web.pages = {"/events?a=2": stream, "/other": stream}
+    assert replayer.get("/events?a=2", []) is None
+    assert replayer.get("/other", []).status == 200
+
+
+def test_an_error_from_the_proxy_is_not_an_answer_from_the_app(web):
+    # The app can close a connection at the moment that the proxy wants to use it again.
+    failures = [1, 1]
+
+    def sometimes(request):
+        if failures:
+            failures.pop()
+            return 502, {"Server": "mitmproxy 1.0"}, "server closed connection"
+        return "page"
+
+    replayer = Replayer(web.url, timeout=5)
+    web.pages = {
+        "/a": sometimes,
+        "/gone": (502, {"Server": "mitmproxy 1.0"}, "server closed connection"),
+        "/own": (502, {}, "the app is broken"),
+    }
+    assert replayer.get("/a", []).text.strip() == "page"
+    assert replayer.get("/gone", []) is None
+    assert replayer.get("/own", []).status == 502
+
+
+def test_the_control_uses_the_newest_session():
+    first = get("/a", COOKIE, ("Authorization", "Bearer old"), started=11)
+    second = get(
+        "/b",
+        ("Cookie", "session=s2"),
+        ("Authorization", "Bearer new"),
+        started=12,
+        response_headers=[("Set-Cookie", "session=s3; Path=/"), ("Set-Cookie", "gone=; Max-Age=0")],
+    )
+    headers = with_login(first, [first, second])
+    assert ("Cookie", "session=s3; theme=dark") in headers
+    assert ("Authorization", "Bearer new") in headers
+
+
+def test_the_control_asks_for_the_whole_page_again():
+    exchange = get("/", ("If-None-Match", "x"), ("If-Modified-Since", "y"), ("Range", "bytes=0-1"))
+    assert with_login(exchange, [exchange]) == []
+
+
+# --- The replayer -----------------------------------------------------------
+
+
+def test_requests_never_leave_the_sandbox(web):
+    web.default = (302, {"Location": "http://192.0.2.1/"}, "")
+    answer = Replayer(web.url).get("//192.0.2.1/x", [])
+    assert answer.status == 302
+    assert [path for path, _ in web.seen] == ["//192.0.2.1/x"]
+    for bad in ("http://192.0.2.1/", "@192.0.2.1/", "*", ""):
+        with pytest.raises(ValueError):
+            Replayer(web.url).get(bad, [])
+    with pytest.raises(ValueError):
+        Replayer("http://192.0.2.1:80")
+
+
+@pytest.mark.parametrize("path", ["/a%2Fb?x=%20&y=a+b&z", "/a/../b", "/caf%C3%A9?q=[1]"])
+def test_the_address_is_sent_exactly_as_recorded(web, path):
+    Replayer(web.url).get(path, [])
+    assert web.seen[0][0] == path
+
+
+def test_cookies_from_one_answer_are_not_sent_with_the_next(web):
+    web.default = (200, {"Set-Cookie": "session=s1; Path=/"}, "x")
+    replayer = Replayer(web.url)
+    replayer.get("/a", [("Cookie", "session=s1")])
+    replayer.get("/b", [])
+    [headers] = web.headers_for("/b")
+    assert "cookie" not in headers
+    assert headers["x-unlatched-replay"] == "1"
+
+
+def test_a_big_answer_is_cut_off(web):
+    web.pages["/big"] = "x" * 3000
+    assert len(Replayer(web.url, max_size=1000).get("/big", []).body) <= 1000 + 65536
+
+
+def test_an_answer_that_never_ends_is_cut_off(web):
+    def forever(request):
+        request.send_response(200)
+        request.end_headers()
+        request.wfile.write(f"data: {CANARY}\n\n".encode())
+        request.wfile.flush()
+        threading.Event().wait(3)
+        return 200, {}, ""
+
+    web.pages["/events"] = forever
+    assert CANARY.encode() in Replayer(web.url, timeout=0.5).get("/events", []).body
+
+
+def test_no_answer_is_none(web):
+    web.pages["/slow"] = lambda request: threading.Event().wait(2) or "late"
+    assert Replayer(web.url, timeout=0.3).get("/slow", []) is None
+
+
+def test_too_many_requests_is_tried_once_more(web):
+    answers = [(429, {"Retry-After": "0"}, ""), "fine"]
+    web.pages["/"] = lambda request: answers.pop(0)
+    assert Replayer(web.url, pause=0).get("/", []).status == 200
+
+
+# --- Check 1 ----------------------------------------------------------------
+
+
+def test_each_page_gets_its_verdict(web):
+    web.pages = {
+        "/private": private("mine"),
+        "/leak": f"<li>{CANARY}</li>",
+        "/about": "about us",
+        "/settings": "all settings",
+    }
+    pages = [get(path, COOKIE) for path in ("/private", "/leak", "/about", "/settings", "/gone")]
+    report = check(web, [*pages, pages[0]], before=[get("/about", started=1)])
+    assert verdicts(report) == {
+        "/private": Verdict.PROTECTED,
+        "/leak": Verdict.CONFIRMED,
+        "/about": Verdict.PUBLIC,
+        "/settings": Verdict.REVIEW,
+        "/gone": Verdict.SKIPPED,
+    }
+    assert {r.account for r in report.results} == {"account 1"}
+    # Once with the login and once without, although it was recorded twice.
+    assert [bool(h.get("cookie")) for h in web.headers_for("/settings")] == [True, False]
+
+
+def test_a_page_that_was_refused_before_login_is_not_public(web):
+    web.pages["/me"] = "me"
+    report = check(web, [get("/me", COOKIE)], before=[get("/me", status=401, started=1)])
+    assert verdicts(report) == {"/me": Verdict.REVIEW}
+
+
+def test_an_app_that_says_200_for_everything_is_not_a_false_alarm(web):
+    count = iter(range(100, 200))
+
+    def shell(request):
+        if "session=s1" in request.headers.get("Cookie", ""):
+            return "my page"
+        return f'<input name="csrf" value="t{next(count)}"><p>log in to see {request.path}</p>'
+
+    web.default = shell
+    report = check(web, [get("/dashboard", COOKIE), get("/files/a.txt", COOKIE)])
+    assert set(verdicts(report).values()) == {Verdict.PROTECTED}
+
+
+def test_an_error_page_that_repeats_the_canary_is_not_a_leak(web):
+    def missing(request):
+        if "session=s1" in request.headers.get("Cookie", ""):
+            return CANARY
+        return 404, {}, f"Cannot GET {request.path}"
+
+    web.default = missing
+    report = check(web, [get(f"/files/{CANARY}.txt", COOKIE)])
+    assert verdicts(report) == {f"/files/{CANARY}.txt": Verdict.PROTECTED}
+
+
+@pytest.mark.parametrize(
+    "path", ["/logout", "/user/log-out?x=1", "/?action=sign_out", "/api/Logoff", "/signout.php"]
+)
+def test_logout_links_are_never_requested(web, path):
+    assert is_logout(path)
+    report = check(web, [get(path, COOKIE)])
+    assert web.seen == []
+    assert report.skipped == {"would end your session": 1}
+
+
+@pytest.mark.parametrize("path", ["/blog/outside", "/catalog?out=1", "/signature", "/layout"])
+def test_normal_links_are_not_logout_links(path):
+    assert not is_logout(path)
+
+
+def test_requests_that_can_not_be_repeated_are_counted(web):
+    post = Exchange(started=11, method="POST", path="/a", status=200)
+    report = check(web, [post, post, get("/ws", status=101)])
+    assert web.seen == []
+    assert sum(report.skipped.values()) == 3
+
+
+def test_a_token_in_the_address_is_neither_sent_nor_shown(web):
+    web.pages = {"/a?token=abc": "mine", "/a": "public after all"}
+    report = check(web, [get("/a?token=abc", COOKIE)])
+    assert "/a" in [path for path, _ in web.seen]
+    assert "abc" not in str(report)
+
+
+def test_a_session_that_ends_during_the_check_is_noticed(web):
+    left = [1]  # the session works for one request
+
+    def page(request):
+        if "session=s1" in request.headers.get("Cookie", "") and left:
+            left.pop()
+            return "mine"
+        return 401, {}, ""
+
+    web.pages["/private"] = page
+    assert check(web, [get("/private", COOKIE)]).session_ended
+    web.pages["/private"] = private("mine")
+    assert not check(web, [get("/private", COOKIE)]).session_ended
+
+
+# --- Check 2 ----------------------------------------------------------------
+
+
+def listing(*names):
+    links = "".join(f'<a href="{name}">{name}</a>' for name in names)
+    return f"<title>Index of /</title>{links}"
+
+
+def folders(web, *paths, canary_in=()):
+    logged_in = [get(p, COOKIE, canary_received=p in canary_in) for p in paths]
+    replayer = Replayer(web.url, pause=0)
+    results = check_listings(replayer, {BEFORE: [], ALICE: logged_in}, canary=CANARY)
+    return {r.path: r.verdict for r in results}
+
+
+def test_a_listing_with_the_canary_file_is_confirmed(web):
+    web.pages["/media/"] = listing("a", f"{CANARY}.txt")
+    assert folders(web, "/media/x/a.png") == {"/media/": Verdict.CONFIRMED}
+
+
+def test_a_listing_with_the_name_the_app_gave_our_file_is_confirmed(web):
+    web.pages["/media/"] = listing("9f8e7d.txt")
+    found = folders(web, "/media/9f8e7d.txt", canary_in=["/media/9f8e7d.txt"])
+    assert found == {"/media/": Verdict.CONFIRMED}
+
+
+def test_any_other_listing_needs_review(web):
+    web.pages["/static/"] = listing("a.css")
+    assert folders(web, "/static/a.css?v=1") == {"/static/": Verdict.REVIEW}
+
+
+def test_every_parent_folder_is_asked_once_and_the_root_never(web):
+    assert folders(web, "/a/b/c.txt", "/a/b/d.txt", "/a/page") == {}
+    asked = [p for p, _ in web.seen if re.fullmatch(r"/(\w/)*", p)]
+    assert sorted(asked) == ["/a/", "/a/b/"]
+    assert not any("cookie" in headers for _, headers in web.seen)
+
+
+def test_folder_pages_that_are_not_listings_are_ignored(web):
+    web.pages["/media/"] = "<title>Media</title>please log in"
+    assert folders(web, "/media/a.png") == {}
+
+
+# --- Login pages that repeat the address in code ----------------------------
+
+
+@pytest.fixture
+def coded(web):
+    """Every address shows the login page, with the address in it as base64."""
+
+    def page(request):
+        if "session=s1" in request.headers.get("Cookie", ""):
+            return f"private {request.path}"
+        code = base64.b64encode(request.path.encode()).decode()
+        extra = "<p>mail for bob</p>" if "leak" in request.path else ""
+        return 200, {}, f'<h1>Log in</h1><input name="next" value="{code}" />{extra}'
+
+    web.default = page
+    return web
+
+
+LOGIN_SEEN = [get("/i/", started=1.0, response_headers=[("Content-Type", "text/html")])]
+
+
+def test_a_login_page_with_the_address_in_code_is_protected(coded):
+    pages = ["/i/?get=a", "/i/?get=ab", "/i/?get=abc&state=2"]
+    report = check(coded, [get(path, COOKIE) for path in pages], LOGIN_SEEN)
+    assert verdicts(report) == dict.fromkeys(pages, Verdict.PROTECTED)
+
+
+def test_a_login_page_with_something_extra_is_still_noticed(coded):
+    report = check(coded, [get("/i/?get=leak", COOKIE)], LOGIN_SEEN)
+    assert verdicts(report) == {"/i/?get=leak": Verdict.REVIEW}
