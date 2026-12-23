@@ -37,7 +37,15 @@ SIGNUP = """<!doctype html><title>Notes</title><h1>Sign up</h1>
 <label>Password <input name="password" type="password" required></label>
 <label>Repeat password <input name="repeat" type="password" required></label>
 <label><input name="terms" type="checkbox" required> I agree</label>
-<button>Create account</button></form>"""
+<button>Create account</button></form>
+<script>
+// Many apps send their forms like this, without loading a new page.
+document.querySelector("form").onsubmit = async event => {
+  event.preventDefault();
+  await fetch("/signup", {method: "POST", body: new URLSearchParams(new FormData(event.target))});
+  location = "/";
+};
+</script>"""
 
 PAGE = """<!doctype html><title>Notes</title><link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script><img src="/static/logo.svg" alt="">
@@ -47,7 +55,10 @@ PAGE = """<!doctype html><title>Notes</title><link rel="stylesheet" href="/stati
 
 NOTES_PAGE = """<h1>Notes</h1><ul id="list"></ul>
 <form method="post" action="/notes"><input name="text" placeholder="New note"> <button>Add</button></form>
-<script>fetch("/api/notes").then(r => r.json()).then(notes => {
+<script>
+// "Do you want to leave this page?"
+window.onbeforeunload = event => event.preventDefault();
+fetch("/api/notes").then(r => r.json()).then(notes => {
   for (const note of notes) {
     const item = document.createElement("li"); item.textContent = note; list.append(item);
   }
@@ -144,6 +155,7 @@ class Handler(BaseHTTPRequestHandler):
             if form.get("password") != form.get("repeat") or "terms" not in form or name in USERS:
                 self.answer(SIGNUP + "<p>Please check the form.</p>")
                 return
+            time.sleep(0.5)  # hashing a password properly takes a moment
             USERS[name] = password
             self.log_in(name)
         elif self.path == "/login" and password and USERS.get(name) == password:

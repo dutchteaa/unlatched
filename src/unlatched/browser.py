@@ -38,7 +38,11 @@ SEND = re.compile(
     r"|set ?up|register|sign ?up|log ?in|sign ?in|start|confirm|go)\b",
     re.I,
 )
-GO_AWAY = re.compile(r"^\W*(skip|got it|not now|maybe later|later|no thanks|close|dismiss)\b", re.I)
+NEXT = re.compile(r"\b(next|continue|proceed|finish|complete)\b", re.I)
+SETUP = re.compile(r"\b(set ?up|install(ation|er)?|wizard|first run|onboarding)\b", re.I)
+GO_AWAY = re.compile(
+    r"^\W*(skip|ignore|got it|not now|maybe later|later|no thanks|close|dismiss)\b", re.I
+)
 NOT_SEND = re.compile(r"cancel|back|show|hide|forgot|help|language|theme", re.I)
 
 LOGIN_PATHS = ("/login", "/signin", "/auth/login", "/user/login", "/admin", "/account/login")
@@ -46,14 +50,15 @@ SIGNUP_PATHS = ("/signup", "/register", "/setup", "/install", "/auth/register", 
 
 CONTROLS = (
     "a, button, summary, input[type=submit], input[type=button], [role=button], "
-    "[role=menuitem], [role=link], [role=tab]"
+    "[role=menuitem], [role=link], [role=tab], [aria-haspopup], [data-bs-toggle], [data-toggle]"
 )
 FIELDS = "input, textarea, select, [contenteditable=true], [contenteditable='']"
 
 VISIBLE = """
 const visible = e => {
   const box = e.getBoundingClientRect();
-  return box.width > 0 && box.height > 0 && getComputedStyle(e).visibility !== 'hidden';
+  // Inside a closed <details>, an element still has a size. checkVisibility knows better.
+  return box.width > 0 && box.height > 0 && e.checkVisibility({visibilityProperty: true});
 };
 """
 READ_CONTROLS = (
@@ -63,6 +68,7 @@ READ_CONTROLS = (
   return els.map((e, index) => ({
     index, visible: visible(e) && !e.disabled, href: e.tagName === 'A' ? e.href : null,
     submit: e.type === 'submit',
+    menu: e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]'),
     label: [e.innerText || e.value, e.getAttribute('aria-label'), e.title]
       .filter(Boolean).join(' ').trim().slice(0, 200),
   }));
@@ -84,6 +90,13 @@ READ_FIELDS = (
   }));
 }"""
 )
+
+
+def shape(address: str) -> str:
+    """Return the same text for pages that only differ in a number or a search word."""
+    url = urlsplit(address)
+    names = sorted(part.partition("=")[0] for part in url.query.split("&"))
+    return re.sub(r"[0-9a-f-]{8,}|\d+", "N", f"{url.path}#{url.fragment}") + "?" + "&".join(names)
 
 
 def forward(port: int, target: tuple[str, int]) -> None:
@@ -125,6 +138,10 @@ class Visitor:
         self.given_logins = config["given_logins"]  # from --user, or from the compose file
         self.common_logins = config["common_logins"]
         self.only_given = config["only_given"]
+        self.patience = 45  # seconds in the whole run to wait for an app that restarts
+        self.waiting = set()  # requests without an answer yet
+        self.endless = set()  # addresses that never finish, such as live updates
+        self.last_change = 0.0
         self.context = self.new_context()
         self.page = self.context.new_page()
         self.uploads = 0
@@ -146,18 +163,56 @@ class Visitor:
         return context
 
     def on_page(self, page):
-        page.on("dialog", lambda dialog: dialog.dismiss())
+        page.on("request", self.on_request)
+        page.on("response", self.on_response)
+        page.on("requestfinished", self.on_answer)
+        page.on("requestfailed", self.on_answer)
+        page.on("dialog", self.on_dialog)
         page.on("filechooser", lambda chooser: self.choose_files(chooser))
+
+    def on_dialog(self, dialog):
+        # Say no to every question, except "Do you want to leave this page?".
+        if dialog.type == "beforeunload":
+            dialog.accept()
+        else:
+            dialog.dismiss()
+
+    def on_request(self, request):
+        if shape(request.url) not in self.endless:
+            self.waiting.add(request)
+            self.last_change = time.monotonic()
+
+    def on_response(self, response):
+        # Live updates stay open for as long as the page does, so don't wait for the end.
+        if "event-stream" in response.headers.get("content-type", ""):
+            self.on_answer(response.request)
+
+    def on_answer(self, request):
+        if request in self.waiting:
+            self.waiting.discard(request)
+            self.last_change = time.monotonic()
 
     # --- Small steps --------------------------------------------------------
 
     def settle(self, page=None):
-        """Wait until the page is quiet, but not for long: some pages never are."""
+        """Wait until the page is quiet, but not for long: some pages never are.
+
+        Playwright's own "networkidle" is no help after a click. It looks at the page load, so it is
+        already true while a form that uses JavaScript is still being sent.
+        """
         page = page or self.page
         with suppress(Exception):
             page.wait_for_load_state("domcontentloaded", timeout=5000)
+        limit = time.monotonic() + 6
+        self.last_change = time.monotonic()
         with suppress(Exception):
-            page.wait_for_load_state("networkidle", timeout=2500)
+            while time.monotonic() < limit:
+                page.wait_for_timeout(50)
+                if not self.waiting and time.monotonic() - self.last_change > 0.35:
+                    break
+        # Whatever is still open now is probably never answered, so don't wait for it again.
+        self.endless |= {shape(request.url) for request in self.waiting}
+        self.waiting.clear()
         for other in self.context.pages:
             if other != self.page:
                 with suppress(Exception):
@@ -166,7 +221,12 @@ class Visitor:
     def open(self, address: str, page=None) -> bool:
         page = page or self.page
         with suppress(Exception):
-            page.goto(urljoin(self.base, address), wait_until="domcontentloaded")
+            answer = page.goto(urljoin(self.base, address), wait_until="domcontentloaded")
+            # Some apps restart after their setup. The proxy answers 502 until they are back.
+            while answer and answer.status in (502, 503) and self.patience > 0:
+                self.patience -= 1
+                page.wait_for_timeout(1000)
+                answer = page.goto(urljoin(self.base, address), wait_until="domcontentloaded")
             self.settle(page)
             return True
         return False
@@ -186,7 +246,10 @@ class Visitor:
 
     def find(self, pattern, root=None, visible=True, avoid=None):
         for info, control in self.controls(root):
-            text = info["label"] + " " + unquote(urlsplit(info["href"] or "").path)
+            href = info["href"] or self.base
+            if not href.startswith((self.base, "javascript:")):
+                continue  # another website, and the sandbox can't reach that
+            text = info["label"] + " " + unquote(urlsplit(href).path)
             if (info["visible"] or not visible) and pattern.search(text):
                 if not (avoid and avoid.search(text)):
                     return info, control
@@ -232,7 +295,7 @@ class Visitor:
                 elif info["empty"]:
                     value = self.value_for(kind, name, text, user, password)
                     if value is not None:
-                        field.fill(value)
+                        field.fill(value, timeout=1000)
                         filled += 1
         return filled
 
@@ -244,7 +307,7 @@ class Visitor:
         if kind == "email" or "mail" in name:
             return self.email
         if kind == "url" or re.search(r"\burl\b|website|link", name):
-            return f"{self.base}/?{text}"
+            return f"https://example.com/{text}"
         special = {"tel": "5550100", "number": "1", "date": "2026-01-02", "time": "12:00"}
         special |= {"datetime-local": "2026-01-02T12:00", "month": "2026-01", "week": "2026-W02"}
         if kind in special:
@@ -262,12 +325,14 @@ class Visitor:
             label = info["label"]
             if not info["visible"] or DANGER.search(label) or OTHER_LOGIN.search(label):
                 continue
-            if NOT_SEND.search(label) or info["href"]:
+            if NOT_SEND.search(label) or (info["href"] and not NEXT.search(label)):
                 continue
-            if info["submit"] or SEND.search(label):
-                options.append((not info["submit"], not SEND.search(label), info["index"], control))
+            if info["submit"] or SEND.search(label) or NEXT.search(label):
+                # A link such as "Next step" is only used if there is no real button.
+                rank = (bool(info["href"]), not info["submit"], not SEND.search(label))
+                options.append((*rank, info["index"], control))
         if options:
-            return self.click(min(options, key=lambda option: option[:3])[3])
+            return self.click(min(options, key=lambda option: option[:4])[4])
         with suppress(Exception):
             self.page.keyboard.press("Enter")
             self.settle()
@@ -331,7 +396,8 @@ class Visitor:
                 return {"ok": True, "how": f"logged in as {user}"}
         if self.only_given:
             return {"ok": False, "why": "the app did not accept this --user and --password"}
-        if self.sign_up():
+        # The first time can be a setup page, which leads to the sign-up page.
+        if self.sign_up() or (self.tried_sign_up and self.sign_up()):
             return {"ok": True, "how": "created an account"}
         for user in (self.user, self.email):
             # Some apps ask to log in after signing up. Without a sign-up this can't work.
@@ -374,15 +440,18 @@ class Visitor:
         if not self.go_to_sign_up():
             return False
         self.tried_sign_up = True
-        for _ in range(6):  # some apps have a setup with several pages
+        for _ in range(8):  # some apps have a setup with several pages
             before = self.look(self.page), self.page.url
             root = self.form_with_password() if self.passwords() else self.page.locator("body")
             self.fill(root, "unlatched test")
-            self.send(root)
+            if not self.send(root):
+                self.clear_the_way()  # a message can cover the button
+                self.send(root)
             now = self.look(self.page), self.page.url
             if now == before or not self.time_left():
                 break
-            if not self.passwords() and not self.find(SEND, avoid=NOT_SEND):
+            more = self.find(SEND, avoid=NOT_SEND) or self.find(NEXT, avoid=NOT_SEND)
+            if not self.passwords() and not more:
                 break
             if self.find(LOG_OUT, visible=False):
                 break
@@ -404,6 +473,9 @@ class Visitor:
     def is_sign_up(self) -> bool:
         if self.passwords() > 1:
             return True
+        # The first page of a setup often only asks for a language.
+        if SETUP.search(f"{self.page.title()} {urlsplit(self.page.url).path}"):
+            return any(info["submit"] and info["visible"] for info, _ in self.controls())
         words = self.look(self.page)[1]
         button = self.find(SIGN_UP)
         return self.passwords() == 1 and bool(
@@ -437,11 +509,11 @@ class Visitor:
             queue.sort(key=lambda link: self.canary not in unquote(link))
             address = queue.pop(0)
             # A calendar or a long list has endless pages that are all alike.
-            shape = re.sub(r"[0-9a-f-]{8,}|\d+", "N", address)
-            if address in seen or (shapes.get(shape, 0) >= 5 and self.canary not in address):
+            kind = shape(address)
+            if address in seen or shapes.get(kind, 0) >= 4:
                 continue
             seen.append(address)
-            shapes[shape] = shapes.get(shape, 0) + 1
+            shapes[kind] = shapes.get(kind, 0) + 1
             if self.is_file(address):
                 self.fetch(address)
                 continue
@@ -562,7 +634,7 @@ class Visitor:
         if not found:
             # It is usually in a menu behind a name or a picture.
             for info, control in self.controls():
-                opens_menu = MENU.search(info["label"]) or not info["label"]
+                opens_menu = info["menu"] or MENU.search(info["label"]) or not info["label"]
                 if info["visible"] and opens_menu and not DANGER.search(info["label"]):
                     if self.time_left() and self.click(control):
                         found = self.find(LOG_OUT)

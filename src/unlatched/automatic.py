@@ -109,7 +109,7 @@ def logins_from_compose(project: dict) -> list[tuple[str, str]]:
             value = str(value).replace("$$", "$")
             if re.search(r"PASS(WORD)?$", key.upper()):
                 passwords.append(value)
-            elif re.search(r"(USER(NAME)?|EMAIL|LOGIN)$", key.upper()):
+            elif re.search(r"(USER(_?NAME)?|ADMIN_NAME|EMAIL|LOGIN)$", key.upper()):
                 users.append(value)
         logins += [(user, password) for password in passwords for user in users or ["admin"]]
     return logins[:4]

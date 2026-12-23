@@ -47,6 +47,25 @@ def test_other_links_are_not_logout(label):
     assert not browser.LOG_OUT.search(label)
 
 
+def test_pages_that_are_all_alike_have_the_same_shape():
+    shape = browser.shape
+    assert shape("http://a/notes/12") == shape("http://a/notes/345")
+    assert shape("http://a/notes?q=one&page=1") == shape("http://a/notes?page=2&q=two")
+    assert shape("http://a/notes") != shape("http://a/files")
+    assert shape("http://a/notes") != shape("http://a/notes?q=one")
+    assert shape("http://a/#/notes/1") == shape("http://a/#/notes/2")
+    assert shape("http://a/#/notes") != shape("http://a/#/files")
+
+
+def test_signing_up_is_tried_again_after_a_setup_page():
+    # Some apps first ask for their settings, and only then show a sign-up page.
+    visitor = object.__new__(browser.Visitor)
+    visitor.given_logins, visitor.only_given, visitor.tried_sign_up = [], False, True
+    results = [False, True]
+    visitor.sign_up = lambda: results.pop(0)
+    assert visitor.enter() == {"ok": True, "how": "created an account"}
+
+
 # --- Logins from the compose file -------------------------------------------
 
 
@@ -57,6 +76,11 @@ def project(**services):
 def test_a_login_in_the_compose_file_is_found():
     found = logins_from_compose(project(web={"ADMIN_USER": "boss", "ADMIN_PASSWORD": "a$$b"}))
     assert found == [("boss", "a$b")]
+
+
+@pytest.mark.parametrize("name", ["USERNAME", "APP_USER_NAME", "SUPERUSER_NAME", "ADMIN_EMAIL"])
+def test_different_names_for_the_user_are_understood(name):
+    assert logins_from_compose(project(web={name: "me", "PASSWORD": "x"})) == [("me", "x")]
 
 
 def test_admin_is_tried_when_there_is_only_a_password():
