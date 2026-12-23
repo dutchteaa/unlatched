@@ -16,6 +16,8 @@ from urllib.parse import parse_qs, quote, unquote
 
 LEAKY = os.environ.get("LEAKY") == "1"
 USERS, SESSIONS, NOTES, FILES = {}, {}, [], {}
+if LEAKY:  # bug: a login that everyone knows, and nobody has to change it
+    USERS["admin"] = "admin"
 READY = set()  # who finished the setup
 
 STATIC = {
@@ -163,6 +165,9 @@ class Handler(BaseHTTPRequestHandler):
                 NOTES.append(form["text"])
             self.redirect("/notes")
         elif self.path == "/signup":
+            if USERS and not LEAKY:  # bug: not only the owner can make an account
+                self.answer(SIGNUP + "<p>This app already has an owner.</p>")
+                return
             if form.get("password") != form.get("repeat") or "terms" not in form or name in USERS:
                 self.answer(SIGNUP + "<p>Please check the form.</p>")
                 return

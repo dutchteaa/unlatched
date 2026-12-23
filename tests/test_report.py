@@ -6,6 +6,7 @@ from collections import Counter
 
 import pytest
 
+from unlatched.automatic import StrangerCheck
 from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
 from unlatched.replay import LoggedOutCheck, LogoutCheck
@@ -31,6 +32,7 @@ def report(results=(), listings=(), logout=None, **options):
             "changes": [],
             "opened_by": "the automatic browser",
             "canary_seen": True,
+            "stranger": StrangerCheck(tried=4, no_sign_up="found no sign-up page"),
             **options,
         },
     )
@@ -170,6 +172,55 @@ def test_confirmed_findings_are_reported_privately():
     assert "privately" not in to_text(report([CHECK]))
 
 
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_well_known_login_is_confirmed_and_says_how_to_try_it(write):
+    stranger = StrangerCheck(login="admin / admin", login_page="/login", tried=1)
+    built = report([FINE], stranger=stranger)
+    [finding] = built.findings
+    assert finding.verdict == Verdict.CONFIRMED
+    text = write(built)
+    assert "admin / admin" in text
+    # A form can't be sent with one curl command, so this one is for the browser.
+    assert f"open {URL}/login in a private window" in " ".join(text.split())
+    assert "curl" not in text
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
+def test_the_sign_up_address_has_no_credentials(write):
+    stranger = StrangerCheck(sign_up="yes", sign_up_page="/signup?token=abc123&lang=en")
+    text = write(report([FINE], stranger=stranger))
+    assert "/signup?lang=en" in text
+    assert "abc123" not in text
+
+
+def test_a_finding_is_never_hidden_because_no_page_could_be_tested():
+    text = to_text(report(stranger=StrangerCheck(login="admin / admin")))
+    assert "1 confirmed" in text
+    assert "Nothing was tested" not in text
+
+
+def test_open_sign_up_is_for_the_user_to_decide():
+    # Many apps are meant to have it, so this is never confirmed and never a report to the makers.
+    stranger = StrangerCheck(sign_up="a second visitor could create an account")
+    built = report([FINE], stranger=stranger)
+    [finding] = built.findings
+    assert finding.verdict == Verdict.REVIEW
+    assert "a second visitor could create an account" in to_text(built)
+    assert "privately" not in to_text(built)
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_what_a_stranger_could_not_do_is_shown_too(write):
+    refused = StrangerCheck(tried=4, no_sign_up="could not create a second account")
+    text = " ".join(write(report([FINE], stranger=refused)).split())
+    assert "none of the 4 we tried works" in text
+    assert "could not create a second account" in text
+    nothing = StrangerCheck(no_login="not tested: x", no_sign_up="not tested: y")
+    text = " ".join(write(report([FINE], stranger=nothing)).split())
+    assert "Well-known logins: not tested: x" in text
+    assert "Sign-up as a stranger: not tested: y" in text
+
+
 def test_listings_are_findings_too():
     listing = result("/files/", Verdict.CONFIRMED, "the list of files contains unlatched-1.txt")
     built = report([FINE], [listing])
@@ -209,8 +260,14 @@ def test_json_has_everything():
     assert data["findings"][0]["paths"] == [LEAK.path]
     assert data["tested"] == 3
     assert data["verdicts"]["protected"] == 1
+    assert data["well_known_logins"]
+    assert data["sign_up"]
 
 
 def test_markdown_can_not_be_broken_by_an_address():
     text = to_markdown(report([result("/a`<script>|b", Verdict.CONFIRMED, "x")]))
     assert "<script>" not in text.replace("`` /a`<script>|b ``", "").split("```")[0]
+    stranger = StrangerCheck(sign_up="yes", sign_up_page="/a`<script>")
+    [step] = [x for x in to_markdown(report(stranger=stranger)).splitlines() if "Try it" in x]
+    assert step.startswith("Try it: `` open")
+    assert step.endswith(" ``")

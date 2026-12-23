@@ -117,8 +117,9 @@ class Handler(BaseHTTPRequestHandler):
             cookie = "session=; Path=/; Max-Age=0"
         elif self.path in ("/api/login", "/api/register"):
             form = json.loads(body)
-            if self.path == "/api/register" and form["name"] and form["password"]:
-                USERS.setdefault(form["name"], form["password"])
+            # Only the first visitor can make an account.
+            if self.path == "/api/register" and form["name"] and form["password"] and not USERS:
+                USERS[form["name"]] = form["password"]
             if form["password"] and USERS.get(form["name"]) == form["password"]:
                 session = secrets.token_hex(16)
                 SESSIONS[session] = form["name"]
