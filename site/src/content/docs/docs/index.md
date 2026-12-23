@@ -8,7 +8,7 @@ You need the `docker-compose.yml` of an app. unlatched starts a copy of that app
 ## What you need
 
 - **Linux**, with Python 3.12 or newer.
-- **A recent [Docker Engine](https://docs.docker.com/engine/install/)** with Docker Compose. The version from your Linux distribution can be too old. unlatched checks this and tells you.
+- **A recent [Docker Engine](https://docs.docker.com/engine/install/)** with Docker Compose. The version from your Linux distribution can be too old. unlatched checks this and tells you. Docker Desktop and rootless Docker don't work, because unlatched can't check there if the app is isolated.
 - **About 3 GB of disk space**, plus the app itself. Most of that is the automatic browser, which is downloaded once.
 
 :::caution[Don't trust the app?]

@@ -33,7 +33,7 @@ Yes, just run unlatched there. With `--manual`, it prints the command that makes
 
 ## Does it work on Windows or macOS?
 
-Not directly. It needs Linux and Docker Engine. A virtual machine with Linux works.
+Not directly. It needs Linux and Docker Engine. A virtual machine with Linux works. Docker Desktop doesn't, also not on Linux.
 
 ## Does it send anything to the internet?
 
