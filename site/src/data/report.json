@@ -1,12 +1,13 @@
 {
+  "format": 2,
   "app": "docker-compose.yml",
-  "created": "2026-12-23 12:18 UTC",
+  "created": "2026-12-23 18:08 UTC",
   "opened_by": "the automatic browser",
-  "conclusion": "4 confirmed and 3 to review, in the 17 requests we tested.",
-  "tested": 17,
+  "conclusion": "6 confirmed and 4 to review, in the 19 requests we tested.",
+  "tested": 19,
   "verdicts": {
     "public before login": 1,
-    "protected": 5,
+    "protected": 7,
     "came with the app": 3,
     "confirmed": 5,
     "review": 1
@@ -17,53 +18,274 @@
   "after_logout": "the old session still works",
   "well_known_logins": "admin / admin works",
   "sign_up": "a second visitor could create an account",
+  "other_accounts": "could open 2 of the 3 private pages with our test text",
+  "well_known_addresses": "2 of the 13 are open",
   "session_ended": false,
   "canary_seen": true,
+  "contacted": {
+    "services": {},
+    "pages": []
+  },
+  "images": [
+    {
+      "service": "notes",
+      "image": "python:3-alpine",
+      "digest": "sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b"
+    }
+  ],
+  "pages": [
+    {
+      "check": "without a login",
+      "path": "/",
+      "result": "public before login"
+    },
+    {
+      "check": "without a login",
+      "path": "/setup",
+      "result": "protected"
+    },
+    {
+      "check": "without a login",
+      "path": "/static/app.css",
+      "result": "came with the app"
+    },
+    {
+      "check": "without a login",
+      "path": "/static/logo.svg",
+      "result": "came with the app"
+    },
+    {
+      "check": "without a login",
+      "path": "/static/app.js",
+      "result": "came with the app"
+    },
+    {
+      "check": "without a login",
+      "path": "/notes",
+      "result": "protected"
+    },
+    {
+      "check": "without a login",
+      "path": "/api/notes",
+      "result": "confirmed"
+    },
+    {
+      "check": "without a login",
+      "path": "/files",
+      "result": "protected"
+    },
+    {
+      "check": "without a login",
+      "path": "/settings",
+      "result": "protected"
+    },
+    {
+      "check": "without a login",
+      "path": "/api/settings",
+      "result": "review"
+    },
+    {
+      "check": "without a login",
+      "path": "/about",
+      "result": "protected"
+    },
+    {
+      "check": "without a login",
+      "path": "/notes/1",
+      "result": "protected"
+    },
+    {
+      "check": "without a login",
+      "path": "/notes/2",
+      "result": "protected"
+    },
+    {
+      "check": "without a login",
+      "path": "/files/e4a99792cab6.txt",
+      "result": "confirmed"
+    },
+    {
+      "check": "without a login",
+      "path": "/files/6cd5c453beec.png",
+      "result": "confirmed"
+    },
+    {
+      "check": "without a login",
+      "path": "/files/e6322d30f22a.txt",
+      "result": "confirmed"
+    },
+    {
+      "check": "without a login",
+      "path": "/files/54444e866a54.png",
+      "result": "confirmed"
+    },
+    {
+      "check": "folder listing",
+      "path": "/files/",
+      "result": "confirmed"
+    },
+    {
+      "check": "folder listing",
+      "path": "/static/",
+      "result": "review"
+    },
+    {
+      "check": "other account",
+      "path": "/notes/1",
+      "result": "confirmed"
+    },
+    {
+      "check": "other account",
+      "path": "/notes/2",
+      "result": "confirmed"
+    },
+    {
+      "check": "other account",
+      "path": "/files",
+      "result": "protected"
+    },
+    {
+      "check": "well-known address",
+      "path": "/.git/config",
+      "result": "confirmed"
+    },
+    {
+      "check": "well-known address",
+      "path": "/metrics",
+      "result": "review"
+    },
+    {
+      "check": "well-known address",
+      "path": "/.git/HEAD",
+      "result": "protected"
+    },
+    {
+      "check": "well-known address",
+      "path": "/.env",
+      "result": "protected"
+    },
+    {
+      "check": "well-known address",
+      "path": "/debug/vars",
+      "result": "protected"
+    },
+    {
+      "check": "well-known address",
+      "path": "/server-status",
+      "result": "protected"
+    },
+    {
+      "check": "well-known address",
+      "path": "/actuator",
+      "result": "protected"
+    },
+    {
+      "check": "well-known address",
+      "path": "/actuator/env",
+      "result": "protected"
+    },
+    {
+      "check": "well-known address",
+      "path": "/debug/pprof/",
+      "result": "protected"
+    },
+    {
+      "check": "well-known address",
+      "path": "/phpinfo.php",
+      "result": "protected"
+    },
+    {
+      "check": "well-known address",
+      "path": "/openapi.json",
+      "result": "protected"
+    },
+    {
+      "check": "well-known address",
+      "path": "/swagger.json",
+      "result": "protected"
+    },
+    {
+      "check": "well-known address",
+      "path": "/api-docs",
+      "result": "protected"
+    }
+  ],
   "untested_ports": [],
   "host_power": [],
   "findings": [
     {
       "verdict": "confirmed",
+      "check": "without a login",
       "title": "Anyone can read this without logging in",
       "why": "The answer contains the text we saved in the app while logged in, so other private data is probably readable too. Some apps make new things public unless you choose otherwise. Is that what you want? Then you can ignore this.",
-      "reason": "the answer contains unlatched-872b3628",
+      "reason": "the answer contains unlatched-e583e688",
       "paths": [
         "/api/notes",
-        "/files/540360d933b9.txt",
-        "/files/9e667916f00a.png",
-        "/files/6f10476443c5.txt",
-        "/files/7fd102c677d7.png"
+        "/files/e4a99792cab6.txt",
+        "/files/6cd5c453beec.png",
+        "/files/e6322d30f22a.txt",
+        "/files/54444e866a54.png"
       ],
-      "curl": "curl http://127.0.0.1:32987/api/notes",
+      "curl": "curl http://127.0.0.1:42775/api/notes",
       "steps": ""
     },
     {
       "verdict": "confirmed",
+      "check": "folder listing",
       "title": "Anyone can list the uploaded files",
       "why": "The app shows a list of files in this folder, including the one we uploaded. That makes private files easy to find.",
-      "reason": "the list of files contains 540360d933b9.txt",
+      "reason": "the list of files contains e4a99792cab6.txt",
       "paths": [
         "/files/"
       ],
-      "curl": "curl http://127.0.0.1:32987/files/",
+      "curl": "curl http://127.0.0.1:42775/files/",
       "steps": ""
     },
     {
       "verdict": "confirmed",
+      "check": "other account",
+      "title": "Other accounts can open your private pages",
+      "why": "The app checks if someone is logged in, but not who that is. Everyone with an account can read this by trying addresses, also when the app doesn't show them a link.",
+      "reason": "the second account can read unlatched-e583e688",
+      "paths": [
+        "/notes/1",
+        "/notes/2"
+      ],
+      "curl": "curl http://127.0.0.1:42775/notes/1 -H 'Cookie: <session-cookie-of-another-account>'",
+      "steps": ""
+    },
+    {
+      "verdict": "confirmed",
+      "check": "well-known address",
+      "title": "Anyone can read the source code or settings",
+      "why": "This should never be open. Automatic scanners ask every new server on the internet for this address, because the answer often leads to passwords and keys.",
+      "reason": "this is a git folder, which gives away the source code and its history",
+      "paths": [
+        "/.git/config"
+      ],
+      "curl": "curl http://127.0.0.1:42775/.git/config",
+      "steps": ""
+    },
+    {
+      "verdict": "confirmed",
+      "check": "logout",
       "title": "You stay logged in after logging out",
       "why": "The app still accepts the old session after a logout. If someone copied it, for example on a shared computer, logging out does not stop them.",
-      "reason": "4 of 4 private pages still open",
+      "reason": "6 of 6 private pages still open",
       "paths": [
         "/setup",
         "/notes",
         "/files",
-        "/settings"
+        "/settings",
+        "/notes/1",
+        "/notes/2"
       ],
-      "curl": "curl http://127.0.0.1:32987/setup -H 'Cookie: <your-session-cookie>'",
+      "curl": "curl http://127.0.0.1:42775/setup -H 'Cookie: <your-session-cookie>'",
       "steps": ""
     },
     {
       "verdict": "confirmed",
+      "check": "well-known login",
       "title": "Anyone can log in with a well-known name and password",
       "why": "This is one of the first logins that people try on an app they find. Change the password before you open the app to others. If it is in your compose file, change it there too.",
       "reason": "admin / admin works",
@@ -71,32 +293,47 @@
         "/"
       ],
       "curl": "",
-      "steps": "open http://127.0.0.1:32987/ in a private window and log in with admin / admin"
+      "steps": "open http://127.0.0.1:42775/ in a private window and log in with admin / admin"
     },
     {
       "verdict": "review",
+      "check": "without a login",
       "title": "Answers without a login",
       "why": "This may be meant for everyone, such as a logo. Open it in a private window and decide whether everyone may see it.",
       "reason": "gives the same answer as with your login",
       "paths": [
         "/api/settings"
       ],
-      "curl": "curl http://127.0.0.1:32987/api/settings",
+      "curl": "curl http://127.0.0.1:42775/api/settings",
       "steps": ""
     },
     {
       "verdict": "review",
+      "check": "folder listing",
       "title": "Shows a list of files",
       "why": "Anyone can see which files are in this folder. Check that nothing private is in it.",
       "reason": "shows a list of files",
       "paths": [
         "/static/"
       ],
-      "curl": "curl http://127.0.0.1:32987/static/",
+      "curl": "curl http://127.0.0.1:42775/static/",
       "steps": ""
     },
     {
       "verdict": "review",
+      "check": "well-known address",
+      "title": "Anyone can see numbers about the server",
+      "why": "This is made for monitoring tools. It can show how much the app is used and which software it runs. That can be fine at home, but close it before you open the app to the internet.",
+      "reason": "numbers for a monitoring tool",
+      "paths": [
+        "/metrics"
+      ],
+      "curl": "curl http://127.0.0.1:42775/metrics",
+      "steps": ""
+    },
+    {
+      "verdict": "review",
+      "check": "sign-up",
       "title": "Strangers can create an account",
       "why": "Not only the first visitor can make an account, but everyone who finds the app. That is fine if it is meant for others. If it is only for you, look for a setting that turns this off.",
       "reason": "a second visitor could create an account",
@@ -104,7 +341,7 @@
         "/signup"
       ],
       "curl": "",
-      "steps": "open http://127.0.0.1:32987/signup in a private window and make up a name and password"
+      "steps": "open http://127.0.0.1:42775/signup in a private window and make up a name and password"
     }
   ]
 }

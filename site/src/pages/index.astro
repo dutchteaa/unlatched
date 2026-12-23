@@ -21,7 +21,10 @@ const pictures = ['base', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6'].map((name) => pict
 
 // The doors are addresses from a real report. The private pages are the ones that the logout check
 // used, because a stranger could not open them.
-const [readable, listing, session] = report.findings;
+const found = (check: string) => report.findings.find((finding) => finding.check === check)!;
+const readable = found('without a login');
+const listing = found('folder listing');
+const session = found('logout');
 const upload = readable.paths.find((path) => path.endsWith('.txt'))!;
 const [setup, notes, uploads, settings] = session.paths;
 const closed = (path: string, phone = false) => ({
@@ -41,6 +44,9 @@ const doors = [
   closed(uploads),
 ];
 const canary = readable.reason.split(' ').at(-1);
+// What the app answers on that address: the number and the text of each note, on a line of its own.
+const numbers = session.paths.filter((path) => path.startsWith(`${notes}/`)).map((path) => path.split('/').at(-1));
+const answer = `[${numbers.map((number) => JSON.stringify([number, canary]).replace(',', ', ')).join(',\n ')}]`;
 
 const steps = [
   {
@@ -60,8 +66,8 @@ const steps = [
   },
   {
     name: 'Come back as a stranger',
-    text: 'It asks for every page again without the login, and tries to get an account of its own.',
-    lines: /^(Asking|Trying to get in as)/,
+    text: 'It asks for every page again without the login, and tries if a second account can open your private pages.',
+    lines: /^(Asking|Trying to make|Trying to get in as)/,
   },
   {
     name: 'Log out, report, clean up',
@@ -77,9 +83,9 @@ const lines = output
 const untested = [
   'Requests that change something',
   'Live connections',
-  "Other users' data",
   "Pages it didn't open",
   'Known vulnerabilities',
+  'Your own settings',
 ];
 ---
 
@@ -186,7 +192,7 @@ const untested = [
           </div>
           <div class="window leak">
             <div class="address">{readable.paths[0]}</div>
-            <pre class="page">["{canary}"]</pre>
+            <pre class="page">{answer}</pre>
             <p>A stranger reads your notes.</p>
           </div>
         </div>
