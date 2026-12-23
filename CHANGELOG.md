@@ -1,5 +1,9 @@
 # Changelog
 
+**Not released yet**
+
+- Stops before it starts an app if a filter in Linux (`rp_filter`) is off, and shows the command that turns it on. Without that filter, an app in the sandbox could send packets to services on your computer. It never got an answer.
+
 ## 0.2.1 - 2026-12-23
 
 - A test that got no further than the start page doesn't end with "Nothing found" anymore. It says that too little was tested, with exit code `2`.

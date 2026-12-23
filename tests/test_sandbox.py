@@ -65,6 +65,27 @@ def test_the_check_fails_when_the_bridge_is_not_on_this_machine(run_id, monkeypa
 
 
 @pytest.mark.docker
+def test_the_check_fails_when_the_app_could_send_packets_to_this_machine(run_id, monkeypatch):
+    # The setting of this machine is not ours to change, so pretend that it is off.
+    monkeypatch.setattr(sandbox, "_filters_packets", lambda bridge: False)
+    with pytest.raises(SandboxError, match="sudo sysctl -w net.ipv4.conf.default.rp_filter=2"):
+        sandbox.check_isolation(run_id)
+    assert docker_objects(run_id) == []
+
+
+@pytest.mark.parametrize(
+    ("everywhere", "here", "filters"),
+    [("0", "0", False), ("0", "2", True), ("0", "1", True), ("2", "0", True)],
+)
+def test_the_highest_of_the_two_settings_counts(tmp_path, monkeypatch, everywhere, here, filters):
+    monkeypatch.setattr(sandbox, "NETWORK_SETTINGS", tmp_path)
+    for name, value in (("all", everywhere), ("br-1", here)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "rp_filter").write_text(f"{value}\n")
+    assert sandbox._filters_packets("br-1") == filters
+
+
+@pytest.mark.docker
 def test_cleanup_removes_only_this_run(run_id, state_dir):
     other = sandbox.new_run_id()
     try:

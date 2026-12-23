@@ -37,6 +37,7 @@ from unlatched.compose import (
 
 ADDON = Path(__file__).with_name("addon.py")
 LOOKUPS = Path(__file__).with_name("lookups.py")
+NETWORK_SETTINGS = Path("/proc/sys/net/ipv4/conf")
 
 
 class SandboxError(Exception):
@@ -250,7 +251,9 @@ def check_isolation(run_id: str) -> None:
             *(f"--cap-drop={capability}" for capability in DROPPED_CAPABILITIES),
             *("--entrypoint", "sleep", PROXY_IMAGE, "60"),
         )
-        found = reachable_addresses(_host_addresses(bridge_name(network)))
+        bridge = bridge_name(network)
+        found = reachable_addresses(_host_addresses(bridge))
+        filtered = _filters_packets(bridge)
     finally:
         _remove_docker_objects(run_id)
     if found:
@@ -259,6 +262,24 @@ def check_isolation(run_id: str) -> None:
             f"{', '.join(found)}. Please update Docker to a recent version from docker.com. "
             "Packages from your Linux distribution can be too old."
         )
+    if not filtered:
+        raise SandboxError(
+            "The app could send packets to services on this machine, because a filter in Linux "
+            "is off. Turn it on, and try again:\n\n"
+            "  sudo sysctl -w net.ipv4.conf.default.rp_filter=2\n\n"
+            "This only changes networks that are made from now on, until you restart this machine."
+        )
+
+
+def _filters_packets(bridge: str) -> bool:
+    """Tell if this machine drops what a container sends to it, although it has no address there.
+
+    A program that chooses the network card itself doesn't need a route. Without this filter, its
+    packets then arrive on every address of this machine. It never gets an answer, but a DNS server
+    here could pass on what it asks. Linux uses the highest of the two settings.
+    """
+    files = [NETWORK_SETTINGS / name / "rp_filter" for name in ("all", bridge)]
+    return any(int(file.read_text()) > 0 for file in files)
 
 
 def _host_addresses(bridge: str) -> list[dict]:

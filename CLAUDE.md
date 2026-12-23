@@ -101,6 +101,8 @@ This network setup was tested on Docker 29.10 and works:
 
 At startup, create a throwaway network with these options, attach a container, and check the host's addresses on its bridge (`br-` plus the first 12 characters of the network ID). Any IPv4 address or any IPv6 address outside `fe80::/10` is a failure, and so is a bridge we can't find. An idle bridge shows no address at all, so the check means nothing without a container. Don't rely on `docker network create` failing: Docker 26.1 accepts `isolated` without an error and ignores it. If the check fails, stop and explain that Docker needs updating. Don't fall back to a weaker setup. Distro packages can be too old for it.
 
+Check `rp_filter` on that bridge too, in `/proc/sys/net/ipv4/conf`. Linux uses the highest of the values for `all` and for the bridge, and `0` is a failure. A program can choose the network card itself, and then it needs no route. The host answers for all its own addresses there, so without this filter packets from the app arrive at its services, and so do broadcasts. The answers never get back, but one question to a DNS server on the host is enough to get a name to the internet. Stop and show the command that turns the filter on. Don't change the setting ourselves.
+
 **Reading the compose file.** Use Docker's own parser with a clean environment:
 
 ```bash

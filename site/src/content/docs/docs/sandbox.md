@@ -25,6 +25,12 @@ Nothing outside the sandbox. The app can't reach the internet, your network or s
 
 unlatched tests this before it starts an app. If your version of Docker can't isolate it, unlatched stops and tells you to update.
 
+It also checks a filter in Linux, called `rp_filter`. If that is off, an app could still send packets to services on your computer, although it never gets an answer. unlatched then stops and shows the command that turns the filter on. That lasts until you restart your computer. To keep it on:
+
+```bash
+echo 'net.ipv4.conf.default.rp_filter = 2' | sudo tee /etc/sysctl.d/60-unlatched.conf
+```
+
 ## What is removed afterwards
 
 Everything unlatched made: containers, volumes, networks and recordings. This also happens after Ctrl+C. Things that unlatched didn't make are never removed.
