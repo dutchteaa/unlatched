@@ -14,6 +14,7 @@ uv run python site/check.py              # links, keyboard, phone and no outside
 | `astro.config.mjs` | The address of the site, and the menu of the docs |
 | `src/content/docs/docs/` | The docs, in Markdown |
 | `src/pages/index.astro` | The main page |
+| `src/pages/demo.astro` | The demo. The app in it is `src/scripts/demo.ts` |
 | `src/data/` | The report and output of a real run on [leaky](../tests/apps/leaky). Replace both together |
 | `hallway/` | Makes the pictures of the doors |
 
