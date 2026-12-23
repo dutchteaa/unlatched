@@ -38,6 +38,7 @@ The last command tests an app with mistakes on purpose. It should find ten.
 | [tests/apps/leaky](tests/apps/leaky) | A small app with a mistake for every check. unlatched must find them all |
 | [tests/apps/tight](tests/apps/tight) | The same app without the mistakes. unlatched must stay silent |
 | [tests/apps/awkward](tests/apps/awkward) | An app without mistakes that is hard for a browser to use |
+| [tests/apps/setup](tests/apps/setup) | An app without mistakes that needs a setup first, and then starts again |
 | [docs/plans](docs/plans) | Plans for what may come next |
 | [site](site) | The website and the docs |
 | [CLAUDE.md](CLAUDE.md) | The design, and the rules that keep users safe |
