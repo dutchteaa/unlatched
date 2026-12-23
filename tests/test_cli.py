@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+from importlib.metadata import version
 from types import SimpleNamespace
 
 import httpx
@@ -136,6 +137,13 @@ def test_seeing_only_the_start_page_is_a_failure(monkeypatch, tmp_path):
         args = ["a.yml", "--yes", "--output", str(tmp_path)]
         assert CliRunner().invoke(app, args).exit_code == code
         assert (tmp_path / "unlatched-report.json").exists()
+
+
+def test_people_can_see_their_version():
+    # Bug reports ask for it. This must not be taken for the name of a compose file.
+    result = CliRunner().invoke(app, ["--version"])
+    assert result.exit_code == 0
+    assert result.output == f"unlatched {version('unlatched')}\n"
 
 
 def test_options_work_before_the_file_name():

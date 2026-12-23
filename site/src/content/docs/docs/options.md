@@ -89,6 +89,14 @@ The folder for the report. Without this, it is the folder you are in.
 unlatched docker-compose.yml --output reports
 ```
 
+### `--version`
+
+Show which version of unlatched you have. Please add it to a bug report.
+
+```bash
+unlatched --version
+```
+
 ### `--help`
 
 Show all options.
