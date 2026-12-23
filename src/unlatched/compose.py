@@ -23,6 +23,9 @@ PROXY_IMAGE = (
     "mitmproxy/mitmproxy@sha256:1287b9c8624fb66542863408db36775f990404ad3963df85557ad430057e7687"
 )
 MAX_FILE_SIZE = 1024 * 1024
+# Mail, SSH, DNS, HTTPS (we talk plain HTTP to the app), message queues and databases.
+NOT_A_WEBSITE = {21, 22, 25, 53, 143, 443, 465, 587, 993, 1433, 1883, 2222, 3306, 5432, 5672}
+NOT_A_WEBSITE |= {6379, 8443, 8883, 9092, 11211, 27017}
 
 # `internal` alone still lets the app reach services on the host through the bridge address.
 ISOLATED_NETWORK = {
@@ -389,7 +392,10 @@ def entry_candidates(
         candidates = [(n, p) for n, s in services.items() for p in _exposed_ports(s)]
     if port is not None:
         candidates = [c for c in candidates if c[1] == port] or [(n, port) for n in services]
-    return list(dict.fromkeys(candidates))
+    candidates = list(dict.fromkeys(candidates))
+    # Leave out what a browser can't open, but only if something else is left.
+    pages = [c for c in candidates if c[1] not in NOT_A_WEBSITE]
+    return pages or candidates
 
 
 def _published_ports(service: dict) -> list[int]:

@@ -501,8 +501,20 @@ def test_one_published_port_is_the_entry():
 
 
 def test_several_ports_are_all_offered():
-    project = project_with(web={"ports": [port(80), port(443), port(53, "udp")]})
-    assert entry_candidates(project) == [("web", 80), ("web", 443)]
+    project = project_with(web={"ports": [port(80), port(8080), port(53, "udp")]})
+    assert entry_candidates(project) == [("web", 80), ("web", 8080)]
+
+
+def test_ports_that_are_not_a_website_are_left_out():
+    project = project_with(
+        web={"ports": [port(443), port(3000), port(22)]}, db={"ports": [port(5432)]}
+    )
+    assert entry_candidates(project) == [("web", 3000)]
+
+
+def test_a_strange_port_is_still_offered_if_it_is_the_only_one():
+    assert entry_candidates(project_with(web={"ports": [port(443)]})) == [("web", 443)]
+    assert entry_candidates(project_with(web={}), port=443) == [("web", 443)]
 
 
 def test_the_same_port_published_twice_is_one_candidate():
