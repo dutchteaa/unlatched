@@ -204,6 +204,31 @@ def check_home(browser, root: str, width: int, motion: str, pictures: bool) -> N
             page.screenshot(path=PICTURES / f"home-{width}.png", full_page=True)
 
 
+def check_bar(browser, root: str, width: int) -> None:
+    """The bar stays in view, and never covers the part of the page you jump to."""
+    name = f"/ at {width}"
+    with visit(browser, root, "", width, reduced_motion="reduce") as page:
+        for place in ("0", "1500", "document.body.scrollHeight"):
+            page.evaluate(f"scrollTo(0, {place})")
+            top = page.evaluate("document.querySelector('header').getBoundingClientRect().top")
+            expect(top == 0, f"{name}: the bar is at {top} after scrolling to {place}")
+        hidden = page.evaluate(
+            """[...document.querySelectorAll('header a')].filter(e => {
+                 const { x, y, width, height } = e.getBoundingClientRect();
+                 const seen = document.elementFromPoint(x + width / 2, y + height / 2);
+                 return width && !e.contains(seen);
+               }).length"""
+        )
+        expect(hidden == 0, f"{name}: {hidden} links in the bar can't be clicked at the bottom")
+        page.evaluate("location.hash = 'how'")
+        page.wait_for_timeout(200)
+        covered = page.evaluate(
+            """document.querySelector('header').getBoundingClientRect().bottom
+               - document.querySelector('#how h2').getBoundingClientRect().top"""
+        )
+        expect(covered < 0, f"{name}: the bar covers the heading of 'How it works'")
+
+
 def check_without_javascript(browser, root: str, pictures: bool) -> None:
     with visit(browser, root, "", 1440, java_script_enabled=False) as page:
         expect(page.locator(".still").is_visible(), "without JavaScript there is no hallway")
@@ -277,6 +302,8 @@ def in_container(pictures: bool) -> None:
         check_home(browser, root, 768, "no-preference", pictures)
         check_home(browser, root, 390, "reduce", pictures)
         check_home(browser, root, 320, "reduce", pictures)
+        check_bar(browser, root, 1440)
+        check_bar(browser, root, 390)
         check_without_javascript(browser, root, pictures)
         check_copy(browser, root)
         check_docs(browser, root, 1440, "dark", pictures)

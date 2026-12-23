@@ -8,6 +8,8 @@
 }
 html {
   scroll-behavior: smooth;
+  /* Whatever you jump to has to end up below the bar. */
+  scroll-padding-top: 84px;
 }
 body {
   margin: 0;
@@ -112,17 +114,24 @@ section {
   height: 36px;
 }
 
+/* The bar at the top stays in view. */
+header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 18px var(--side);
+  background: var(--deep);
+  color: #fff;
+}
+
 /* The hallway */
 .hero {
   background: linear-gradient(var(--deep), #1f2533 46%);
   color: #fff;
   overflow: clip;
-}
-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 26px var(--side);
 }
 nav {
   display: flex;
