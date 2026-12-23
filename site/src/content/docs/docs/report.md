@@ -93,6 +93,8 @@ Second account: not tested: could not create a second account
 Well-known addresses: none of the 13 answered
 ```
 
+Does it say **Too little was tested**? Then the browser got no further than the start page, for example because the app keeps everything in your browser. Use the app yourself with [`--manual`](../options/#--manual).
+
 If more was skipped than tested, the report warns you. It also names the ports in your compose file that were not tested, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
 ## Compare with an earlier report

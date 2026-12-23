@@ -32,7 +32,7 @@ The user answers one question and gets a report. By default, a browser in the sa
 
 If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. Step 7 and the second account are then "not tested". In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies.
 
-Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result.
+Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result. The same goes for a run that tested nothing behind the start page, also with a terminal.
 
 Not included: a web UI, replaying POST requests, linting compose files (other tools do that), CVE lookups.
 
@@ -237,7 +237,7 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - `--keep` leaves the sandbox running so the `curl` commands work. `unlatched clean` removes leftovers.
 - Show which other servers the app looked up, and which ones its pages load something from. This is information and never a finding: it doesn't change the exit code, and the text doesn't say that it is bad. Say what we can't see: servers with a fixed address, and what the app only does after a while. No lookups means "looked up no names during this test", never "contacts nobody".
 - If something is confirmed, tell the user to report it privately to the project and link to its security policy if known. Don't suggest a public issue.
-- Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed. With `--compare`, `1` means that something new was found.
+- Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed or tested nothing behind the start page. With `--compare`, `1` means that something new was found.
 - Recordings contain working sessions. Store them in a `0700` folder and delete them on cleanup.
 
 ### Compare with an earlier report

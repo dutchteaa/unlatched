@@ -111,6 +111,29 @@ def test_testing_nothing_is_not_a_result(write):
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_seeing_only_the_start_page_is_not_a_result(write):
+    start = result("/", Verdict.PROTECTED)
+    files = [result(f"/{i}.js", Verdict.SHIPPED) for i in range(20)]
+    login = result("/login", Verdict.PUBLIC)
+    built = report([start, *files, login])
+    assert built.too_little
+    text = write(built)
+    assert "Too little was tested" in text
+    assert "--manual" in text
+    assert "Nothing found" not in text
+    # One private page is enough. Some apps have all of their pages on one address.
+    for path in ("/me", "/?page=notes", "http://localhost:8000/notes"):
+        assert not report([start, *files, result(path, Verdict.PROTECTED)]).too_little
+
+
+def test_a_finding_is_not_hidden_if_little_was_tested():
+    well_known = WellKnownCheck(asked=13, results=[result("/metrics", Verdict.REVIEW)])
+    text = to_text(report([result("/", Verdict.PROTECTED)], well_known=well_known))
+    assert "0 confirmed and 1 to review" in text
+    assert "nothing behind the start page" in text
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_what_was_skipped_is_always_shown(write):
     text = write(
         report(

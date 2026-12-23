@@ -144,6 +144,8 @@ def run(
             typer.echo(f"\nCould not save the report: {error}", err=True)
         if report.found:
             raise typer.Exit(1)
+        if report.too_little:
+            raise typer.Exit(2)  # or a script would take it for a clean result
 
 
 @app.command()

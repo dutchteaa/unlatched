@@ -1,5 +1,9 @@
 # Changelog
 
+**Not released yet**
+
+- A test that got no further than the start page doesn't end with "Nothing found" anymore. It says that too little was tested, with exit code `2`.
+
 ## 0.2.0 - 2026-12-23
 
 - Makes a second account, and finds private pages that other accounts can open.

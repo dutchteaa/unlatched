@@ -12,10 +12,11 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from conftest import TINY, FakePerson, address, docker_objects, eventually
-from test_report import FINE, LEAK, report
+from test_report import FINE, LEAK, report, result
 from typer.testing import CliRunner
 
 from unlatched import cli, run, sandbox
+from unlatched.classify import Verdict
 from unlatched.cli import app
 from unlatched.compose import ComposeError
 from unlatched.report import to_json
@@ -125,6 +126,16 @@ def test_the_old_report_is_read_before_the_new_one_replaces_it(monkeypatch, tmp_
     assert result.exit_code == 0
     assert [f.paths for f in seen[0].findings] == [[LEAK.path]]
     assert json.loads(old.read_text())["findings"] == []
+
+
+def test_seeing_only_the_start_page_is_a_failure(monkeypatch, tmp_path):
+    # Without this, a script would take it for a clean result.
+    start = result("/", Verdict.PROTECTED)
+    for results, code in (([start], 2), ([], 2), ([start, FINE], 0), ([start, LEAK], 1)):
+        monkeypatch.setattr(cli, "run_app", lambda *args, r=results: report(r))
+        args = ["a.yml", "--yes", "--output", str(tmp_path)]
+        assert CliRunner().invoke(app, args).exit_code == code
+        assert (tmp_path / "unlatched-report.json").exists()
 
 
 def test_options_work_before_the_file_name():

@@ -168,7 +168,7 @@ It is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
 | `--output` | Folder for the report |
 | `--yes` | Don't ask any questions, for example in a script |
 
-Exit codes: `0` nothing found, `1` something found, `2` the test failed. With `--compare`, `1` means that something new was found.
+Exit codes: `0` nothing found, `1` something found, `2` the test failed or got no further than the start page. With `--compare`, `1` means that something new was found.
 
 ## What it does not test
 

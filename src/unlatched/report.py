@@ -166,6 +166,15 @@ class Report:
         return bool(self.comparison.new if self.comparison else self.findings)
 
     @property
+    def too_little(self) -> bool:
+        """Tell if nothing behind the start page was tested. Files of the app don't count."""
+        private = {v.value for v in (Verdict.PROTECTED, Verdict.REVIEW, Verdict.CONFIRMED)}
+        return not any(
+            page.check == Check.LOGGED_OUT and page.path != "/" and page.result in private
+            for page in self.pages
+        )
+
+    @property
     def confirmed(self) -> bool:
         return any(f.verdict == Verdict.CONFIRMED for f in self.findings)
 
@@ -364,6 +373,8 @@ def _expiry(expires: float) -> str:
 def _conclusion(report: Report) -> str:
     if report.tested == 0 and not report.findings:
         return "Nothing was tested, so this says nothing about the app."
+    if report.too_little and not report.findings:
+        return "Too little was tested, so this says nothing about the app."
     if report.findings:
         confirmed = sum(f.verdict == Verdict.CONFIRMED for f in report.findings)
         return (
@@ -400,6 +411,11 @@ def _details(report: Report) -> list[str]:
         lines.append(
             "Careful: this app mostly uses live connections or requests that can change something, "
             "and we don't repeat those. So this run only tested a small part of the app"
+        )
+    if report.too_little:
+        lines.append(
+            "Careful: nothing behind the start page of the app was tested. With --manual, you can "
+            "open more pages yourself"
         )
     if not report.canary_seen:
         lines.append(
