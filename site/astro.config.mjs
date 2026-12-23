@@ -1,9 +1,9 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-// The only place with the address of the site. With an own domain, change it to that:
-// links then no longer get /unlatched in front of them.
-const ADDRESS = new URL('https://dutchteaa.github.io/unlatched');
+// The only place with the address of the site. If it ever moves into a folder, such as
+// example.github.io/unlatched, add that folder here: every link then gets it in front.
+const ADDRESS = new URL('https://unlatched.dev');
 
 export default defineConfig({
   site: ADDRESS.origin,

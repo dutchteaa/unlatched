@@ -21,7 +21,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/dutchteaa/unlatched"
+Homepage = "https://unlatched.dev"
+Documentation = "https://unlatched.dev/docs/"
+Source = "https://github.com/dutchteaa/unlatched"
 Issues = "https://github.com/dutchteaa/unlatched/issues"
 
 [project.scripts]

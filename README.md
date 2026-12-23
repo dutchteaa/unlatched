@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="https://dutchteaa.github.io/unlatched/">Website</a> |
-  <a href="https://dutchteaa.github.io/unlatched/docs/">Docs</a> |
+  <a href="https://unlatched.dev/">Website</a> |
+  <a href="https://unlatched.dev/docs/">Docs</a> |
   <a href="#quickstart">Quickstart</a> |
   <a href="#how-it-works">How it works</a> |
   <a href="#what-it-finds">What it finds</a> |
