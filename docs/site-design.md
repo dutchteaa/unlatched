@@ -6,7 +6,7 @@ Status: waiting for approval. Nothing is built yet.
 
 People should try unlatched. The site shows in a few seconds what it does, and the documentation helps them through their first test.
 
-**It works if** a visitor understands the tool from the first screen, can find the install command without scrolling, and can find any answer from the README in the docs.
+**It works if** a visitor understands the tool from the first screen, can get to the install steps with one click from the first screen, and can find any answer from the README in the docs.
 
 **It fails if** it looks good but claims more than the tool does. The hard rules in [CLAUDE.md](../CLAUDE.md) also hold here:
 
@@ -39,23 +39,25 @@ The README stays complete enough to use the tool, and links to the docs for the 
 
 ## The main page
 
-The idea: **the latch from the logo is a switch. Lift it to take the login away, and see what still opens.**
+The idea: **every page of an app is a door. Take the login away, and the doors slam shut. Some stay open.**
 
-1. **First screen.** The headline "See what your apps leave open", one sentence, the install command with a copy button, and a button to `/docs/`. Beside it is the switch, with three addresses from `leaky`: `/notes` closes, `/api/notes` and `/files/` stay open. It starts logged in, so the visitor makes the change.
-2. **A report you can check yourself.** The five findings of a real run. Choose one to read it.
-3. **It uses the app like you would.** A slider with five steps: start, use, ask again, log out, report. Each step shows the real output.
-4. **Your own data stays out of it.** Lines from a compose file, and what happens to each.
-5. **What it doesn't test.**
-6. **Good to know.** Four questions, then the button to the docs again.
+1. **A wall of doors.** The headline "See which doors your apps leave open", one sentence, a button to `/docs/`, and one coloured door for each of the 17 requests in a real run on `leaky`. All doors start open, because the visitor is logged in. After two seconds the latch from the logo lifts, and the doors close one after another. The private ones that stay open turn red, and a large number counts them. The visitor can work the latch, and choose a door to read what a stranger finds behind it.
+2. **A stranger gets the same answer.** Two windows side by side, "You, logged in" and "A stranger", with the same private note in both. Three addresses to choose from.
+3. **It moves in and looks around.** Five coloured scenes: moves in, signs up, hides a note, comes back as a stranger, logs out and leaves.
+4. **Don't trust us, try it.** A finding from the report, with its `curl` command and the answer.
+5. **A locked room for the test.** A drawing of the sandbox, cut off from the internet, your files, your `.env` and `docker.sock`.
+6. **Doors it doesn't try.** Five closed doors with what isn't tested, and why "nothing found" doesn't mean "safe".
+7. **Good to know.** Four questions with their answers, all visible.
+8. **Try your first door.** The two commands with a copy button, the links, and the logo across the full width.
 
-Look: brass `#ffb638`, ink `#1b2430`, white and one light grey. Red `#c8321f` only for "Still open". Large type, square corners, no gradients, shadows or icons. The font is free, rounded like the logo, and served from our own site. The mockup uses a stand-in.
+Look: every section has its own strong colour. Brass `#ffb638`, ink `#1b2430`, teal `#0a6b66`, blue `#2450a4`, green `#2b7a4b`, pink `#ee9ab8` and red `#d92d1c`. Red is for what stayed open, and for the story about it. The large headlines use letters drawn like the logo, and are real text for screen readers and search engines. Other text uses one free font, served from our own site; the mockup uses a stand-in. Flat colours and square corners, no gradients or shadows.
 
 ## Rules for the build
 
 - Everything is in `site/`. The Python package doesn't change and doesn't include the site.
 - No cookies, tracking, or files from other websites.
-- The main page is readable without JavaScript: it then shows the first finding, all five steps and all answers.
-- Every control works with the keyboard, on a phone, and with reduced motion.
+- The main page is readable without JavaScript: the doors then show the result without a login, and the two windows show the first address.
+- Every control works with the keyboard, on a phone, and with reduced motion: the doors then change at once, without moving.
 - The example comes from the JSON report of a real run on `leaky`, saved in `site/`. It is not typed by hand.
 - Node.js runs in GitHub Actions, and locally in a container. It doesn't have to be installed. Versions are locked.
 
@@ -71,7 +73,7 @@ Done by the maintainer: turning on GitHub Pages, and buying and connecting the d
 
 - The build fails on a broken link.
 - A test compares the options in the docs with `unlatched run --help`, so the docs can't fall behind.
-- The main page is opened at 1440, 768 and 390 pixels: nothing is wider than the screen, headlines take two lines at most, and the switch, findings, slider and questions work with only a keyboard.
+- The main page is opened at 1440, 768 and 390 pixels: nothing is wider than the screen, headlines take two lines at most (four on a phone for the first one), and the latch, doors and addresses work with only a keyboard.
 - The site has no requests to other websites.
 
 ## Not now
@@ -80,4 +82,4 @@ Blog, translations, accounts, a live demo, visitor numbers, and documentation fo
 
 ## Left to the builder
 
-The exact font, the texts of the docs (based on the README), small animations, and the picture that shows when someone shares the link.
+The exact font, the texts of the docs (based on the README), other small animations, and the picture that shows when someone shares the link.
