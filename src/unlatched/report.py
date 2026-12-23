@@ -87,6 +87,7 @@ class Report:
     sign_up: str
     session_ended: bool
     canary_seen: bool
+    untested_ports: list[str] = field(default_factory=list)
     host_power: list[str] = field(default_factory=list)
 
     @property
@@ -109,6 +110,7 @@ def build_report(
     opened_by: str,
     canary_seen: bool,
     stranger: StrangerCheck,
+    untested_ports: list[str],
 ) -> Report:
     findings = [
         *_group(logged_out.results, url, LEAK, OPEN_PAGE),
@@ -147,6 +149,7 @@ def build_report(
         sign_up=stranger.sign_up or stranger.no_sign_up,
         session_ended=logged_out.session_ended,
         canary_seen=canary_seen,
+        untested_ports=untested_ports,
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
     )
 
@@ -234,6 +237,11 @@ def _details(report: Report) -> list[str]:
         f"Well-known logins: {report.logins}",
         f"Sign-up as a stranger: {report.sign_up}",
     ]
+    if report.untested_ports:
+        lines.append(
+            f"Careful: the compose file also opens {', '.join(report.untested_ports)}, and we did "
+            "not test that. Use --service and --port to test another web page"
+        )
     if report.session_ended:
         lines.append(
             "Careful: the session ended during the test, so some pages may not be tested well"
@@ -345,6 +353,7 @@ def to_json(report: Report) -> str:
             "sign_up": report.sign_up,
             "session_ended": report.session_ended,
             "canary_seen": report.canary_seen,
+            "untested_ports": report.untested_ports,
             "host_power": report.host_power,
             "findings": [
                 {

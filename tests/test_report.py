@@ -32,6 +32,7 @@ def report(results=(), listings=(), logout=None, **options):
             "changes": [],
             "opened_by": "the automatic browser",
             "canary_seen": True,
+            "untested_ports": [],
             "stranger": StrangerCheck(tried=4, no_sign_up="found no sign-up page"),
             **options,
         },
@@ -234,6 +235,18 @@ def test_what_the_app_asks_for_is_in_the_report():
     text = to_markdown(report([FINE], changes=changes))
     assert "privileged" in text
     assert "web" in text
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_ports_that_were_not_tested_are_shown(write):
+    built = report([FINE], untested_ports=["admin on port 8081", "db on port 5432"])
+    text = " ".join(write(built).split())
+    assert "admin on port 8081, db on port 5432" in text
+    assert "--service" in text
+    # Not testing something is not a finding.
+    assert not built.found
+    assert "also opens" not in write(report([FINE]))
+    assert json.loads(to_json(built))["untested_ports"] == ["admin on port 8081", "db on port 5432"]
 
 
 def test_a_canary_that_was_never_saved_is_mentioned():

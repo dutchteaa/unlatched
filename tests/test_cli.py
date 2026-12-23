@@ -148,6 +148,8 @@ def test_the_whole_flow(state_dir, monkeypatch):
     # This app uses the same session for everyone, so logging out can't end it.
     [finding] = report.findings
     assert finding.title == "You stay logged in after logging out"
+    assert report.untested_ports == ["web on port 5353/udp"]
+    assert report.sign_up.startswith("not tested")
     assert "/notes" in finding.paths
     assert docker_objects(seen["run"]) == []
     assert list(state_dir.iterdir()) == []

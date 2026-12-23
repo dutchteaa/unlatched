@@ -19,6 +19,7 @@ from unlatched.compose import (
     build_sandbox,
     entry_candidates,
     find_real_addresses,
+    untested_ports,
 )
 from unlatched.record import (
     AFTER_LOGOUT,
@@ -120,7 +121,8 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
         ]
         test = _Test(person, run_id, port, canary, options, logins)
-        report = test.run(compose_file, preview, started)
+        skipped_ports = untested_ports(parsed.project, entry)
+        report = test.run(compose_file, preview, started, skipped_ports)
         finished = True
     finally:
         if options.keep and finished:
@@ -170,7 +172,9 @@ class _Test:
         self.compose_logins = compose_logins
         self.recording = Recording(run_id)
 
-    def run(self, compose_file: Path, preview: Sandbox, started: float) -> Report:
+    def run(
+        self, compose_file: Path, preview: Sandbox, started: float, skipped_ports: list[str]
+    ) -> Report:
         with contextlib.ExitStack() as stack:
             visitor = self.get_in(stack)
             replayer = Replayer(f"http://127.0.0.1:{self.port}")
@@ -199,6 +203,7 @@ class _Test:
             opened_by=visitor.name,
             canary_seen=any(e.canary_sent or e.canary_received for e in used),
             stranger=stranger,
+            untested_ports=skipped_ports,
         )
         self.person.show("\n" + to_text(report))
         return report
