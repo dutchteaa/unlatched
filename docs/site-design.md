@@ -39,24 +39,26 @@ The README stays complete enough to use the tool, and links to the docs for the 
 
 ## The main page
 
-The idea: **every page of an app is a door. Take the login away, and the doors slam shut. Some stay open.**
+The idea: **every page of an app is a door in a dark hallway. Take the login away, and the doors close. Light still falls through the ones that stay open.**
 
-1. **A wall of doors.** The headline "See which doors your apps leave open", one sentence, a button to `/docs/`, and one coloured door for each of the 17 requests in a real run on `leaky`. All doors start open, because the visitor is logged in. After two seconds the latch from the logo lifts, and the doors close one after another. The private ones that stay open turn red, and a large number counts them. The visitor can work the latch, and choose a door to read what a stranger finds behind it.
-2. **A stranger gets the same answer.** Two windows side by side, "You, logged in" and "A stranger", with the same private note in both. Three addresses to choose from.
-3. **It moves in and looks around.** Five coloured scenes: moves in, signs up, hides a note, comes back as a stranger, logs out and leaves.
-4. **Don't trust us, try it.** A finding from the report, with its `curl` command and the answer.
-5. **A locked room for the test.** A drawing of the sandbox, cut off from the internet, your files, your `.env` and `docker.sock`.
-6. **Doors it doesn't try.** Five closed doors with what isn't tested, and why "nothing found" doesn't mean "safe".
-7. **Good to know.** Four questions with their answers, all visible.
-8. **Try your first door.** The two commands with a copy button, the links, and the logo across the full width.
+1. **The hallway.** The headline "See which doors your apps leave open", one sentence, a button to `/docs/`, and the latch from the logo as a switch. Below it are seven doors with addresses from a real run on `leaky`, three of them open. All doors start open, because the visitor is logged in. After a moment the latch lifts and four doors close. Choose a door to read what a stranger finds there. A phone shows four doors.
+2. **The page is locked. The data isn't.** Two windows: `/notes` asks a stranger to log in, `/api/notes` just answers.
+3. **One command, a few minutes.** Five steps next to the real output. Choosing a step lights up its lines.
+4. **Every finding comes with proof.** The five findings of the run as a list that opens, with the reason, the addresses and the `curl` command.
+5. **Your own data stays out of it.** A compose file next to what unlatched starts instead.
+6. **The doors it doesn't try.** The same hallway with closed doors, one for each thing that isn't tested, and why "nothing found" doesn't mean "safe".
+7. **Good to know.** Four questions with their answers.
+8. **Try it on one of your apps.** The two commands with a copy button, next to one large open door.
 
-Look: every section has its own strong colour. Brass `#ffb638`, ink `#1b2430`, teal `#0a6b66`, blue `#2450a4`, green `#2b7a4b`, pink `#ee9ab8` and red `#d92d1c`. Red is for what stayed open, and for the story about it. The large headlines use letters drawn like the logo, and are real text for screen readers and search engines. Other text uses one free font, served from our own site; the mockup uses a stand-in. Flat colours and square corners, no gradients or shadows.
+Look: night blue, white, a light grey, and one accent colour, the brass `#ffb638` of the light. The accent is only for light, the main button and what leaks. One free font, served from our own site; the mockup uses a stand-in. No other decoration: the hallway is the picture.
+
+The hallway is made of our own images: one closed door, and the light of an open door at several angles. The page adds the light on top. The images come from a small script that calculates the light, saved in `site/` so anyone can make them again.
 
 ## Rules for the build
 
 - Everything is in `site/`. The Python package doesn't change and doesn't include the site.
 - No cookies, tracking, or files from other websites.
-- The main page is readable without JavaScript: the doors then show the result without a login, and the two windows show the first address.
+- The main page is readable without JavaScript: it then shows a picture of the hallway without a login, and all steps and findings.
 - Every control works with the keyboard, on a phone, and with reduced motion: the doors then change at once, without moving.
 - The example comes from the JSON report of a real run on `leaky`, saved in `site/`. It is not typed by hand.
 - Node.js runs in GitHub Actions, and locally in a container. It doesn't have to be installed. Versions are locked.
@@ -73,7 +75,7 @@ Done by the maintainer: turning on GitHub Pages, and buying and connecting the d
 
 - The build fails on a broken link.
 - A test compares the options in the docs with `unlatched run --help`, so the docs can't fall behind.
-- The main page is opened at 1440, 768 and 390 pixels: nothing is wider than the screen, headlines take two lines at most (four on a phone for the first one), and the latch, doors and addresses work with only a keyboard.
+- The main page is opened at 1440, 768 and 390 pixels: nothing is wider than the screen, headlines take two lines at most (three on a phone for the first one), and the latch, doors, steps and findings work with only a keyboard.
 - The site has no requests to other websites.
 
 ## Not now
