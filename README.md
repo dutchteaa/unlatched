@@ -69,7 +69,7 @@ flowchart LR
 1. **Start.** unlatched makes a safer version of your compose file and starts it with empty data.
 2. **Use.** The browser looks around as a visitor, then signs up or logs in and uses the app. The proxy records every request.
 3. **Ask again.** unlatched repeats the recorded page requests without a login and compares the answers.
-4. **Log out.** The browser logs out, and unlatched checks if the old session still works.
+4. **Log out.** The browser logs out, and unlatched checks if the old session still works. Then it comes back as a stranger, and tries to sign up or to get in with a well-known login.
 5. **Report and clean up.** You get the report, and the sandbox is removed.
 
 ## What it finds
@@ -79,6 +79,8 @@ flowchart LR
 | **Pages and files that answer without a login** | Your notes are behind a login page, but `/api/notes` gives them to anyone |
 | **Open folder listings** | `/files/` shows the name of every upload |
 | **Sessions that survive a logout** | Someone with a copied cookie is still logged in after you log out |
+| **Well-known logins** | `admin / admin` works, and the app never asked you to change it |
+| **Sign-up that stays open** | You made your account, and the next stranger can make one too |
 
 Every finding has a label:
 
@@ -90,7 +92,7 @@ Every finding has a label:
 - Signs up, logs in, finishes setup pages and logs out by itself.
 - Finds the login in your compose file, or the password that some apps print in their log.
 - Lets you take over in your own browser if the automatic one can't get in.
-- Gives a `curl` command for every finding, so you don't have to take its word for it.
+- Says how to check every finding yourself, mostly with one `curl` command.
 - Writes the report to your screen, to Markdown and to JSON.
 - Always says how much was tested and what was skipped.
 - Has exit codes for use in scripts.
@@ -158,6 +160,7 @@ Exit codes: `0` nothing found, `1` something found, `2` the test failed.
 - Live connections, such as WebSockets.
 - Whether one user can see the data of another user.
 - Pages that the browser didn't open.
+- Other ports in the compose file. The report names them, and you can test them one at a time.
 - Known vulnerabilities in the software. Use a scanner such as [Trivy](https://github.com/aquasecurity/trivy) for that.
 
 ## How the sandbox protects you

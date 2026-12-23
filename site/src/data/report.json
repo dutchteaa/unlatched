@@ -1,8 +1,8 @@
 {
   "app": "docker-compose.yml",
-  "created": "2026-12-23 02:27 UTC",
+  "created": "2026-12-23 12:18 UTC",
   "opened_by": "the automatic browser",
-  "conclusion": "3 confirmed and 2 to review, in the 17 requests we tested.",
+  "conclusion": "4 confirmed and 3 to review, in the 17 requests we tested.",
   "tested": 17,
   "verdicts": {
     "public before login": 1,
@@ -15,33 +15,38 @@
     "can change something": 8
   },
   "after_logout": "the old session still works",
+  "well_known_logins": "admin / admin works",
+  "sign_up": "a second visitor could create an account",
   "session_ended": false,
   "canary_seen": true,
+  "untested_ports": [],
   "host_power": [],
   "findings": [
     {
       "verdict": "confirmed",
       "title": "Anyone can read this without logging in",
       "why": "The answer contains the text we saved in the app while logged in, so other private data is probably readable too. Some apps make new things public unless you choose otherwise. Is that what you want? Then you can ignore this.",
-      "reason": "the answer contains unlatched-0f8702a8",
+      "reason": "the answer contains unlatched-872b3628",
       "paths": [
         "/api/notes",
-        "/files/14ed8b4ac271.txt",
-        "/files/3b26d6b0b453.png",
-        "/files/3c60f105a1a2.txt",
-        "/files/b52163a55106.png"
+        "/files/540360d933b9.txt",
+        "/files/9e667916f00a.png",
+        "/files/6f10476443c5.txt",
+        "/files/7fd102c677d7.png"
       ],
-      "curl": "curl http://127.0.0.1:43937/api/notes"
+      "curl": "curl http://127.0.0.1:32987/api/notes",
+      "steps": ""
     },
     {
       "verdict": "confirmed",
       "title": "Anyone can list the uploaded files",
       "why": "The app shows a list of files in this folder, including the one we uploaded. That makes private files easy to find.",
-      "reason": "the list of files contains 14ed8b4ac271.txt",
+      "reason": "the list of files contains 540360d933b9.txt",
       "paths": [
         "/files/"
       ],
-      "curl": "curl http://127.0.0.1:43937/files/"
+      "curl": "curl http://127.0.0.1:32987/files/",
+      "steps": ""
     },
     {
       "verdict": "confirmed",
@@ -54,7 +59,19 @@
         "/files",
         "/settings"
       ],
-      "curl": "curl http://127.0.0.1:43937/setup -H 'Cookie: <your-session-cookie>'"
+      "curl": "curl http://127.0.0.1:32987/setup -H 'Cookie: <your-session-cookie>'",
+      "steps": ""
+    },
+    {
+      "verdict": "confirmed",
+      "title": "Anyone can log in with a well-known name and password",
+      "why": "This is one of the first logins that people try on an app they find. Change the password before you open the app to others. If it is in your compose file, change it there too.",
+      "reason": "admin / admin works",
+      "paths": [
+        "/"
+      ],
+      "curl": "",
+      "steps": "open http://127.0.0.1:32987/ in a private window and log in with admin / admin"
     },
     {
       "verdict": "review",
@@ -64,7 +81,8 @@
       "paths": [
         "/api/settings"
       ],
-      "curl": "curl http://127.0.0.1:43937/api/settings"
+      "curl": "curl http://127.0.0.1:32987/api/settings",
+      "steps": ""
     },
     {
       "verdict": "review",
@@ -74,7 +92,19 @@
       "paths": [
         "/static/"
       ],
-      "curl": "curl http://127.0.0.1:43937/static/"
+      "curl": "curl http://127.0.0.1:32987/static/",
+      "steps": ""
+    },
+    {
+      "verdict": "review",
+      "title": "Strangers can create an account",
+      "why": "Not only the first visitor can make an account, but everyone who finds the app. That is fine if it is meant for others. If it is only for you, look for a setting that turns this off.",
+      "reason": "a second visitor could create an account",
+      "paths": [
+        "/signup"
+      ],
+      "curl": "",
+      "steps": "open http://127.0.0.1:32987/signup in a private window and make up a name and password"
     }
   ]
 }

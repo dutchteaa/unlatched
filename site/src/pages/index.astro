@@ -51,7 +51,7 @@ const steps = [
   {
     name: 'Sign up',
     text: 'A real browser makes an account, the way you would.',
-    lines: /^(Opening|Trying|  created)/,
+    lines: /^(Opening|Trying to get in\.\.\.|  created)/,
   },
   {
     name: 'Leave something private',
@@ -60,8 +60,8 @@ const steps = [
   },
   {
     name: 'Come back as a stranger',
-    text: 'It asks for every page again, without the login.',
-    lines: /^Asking/,
+    text: 'It asks for every page again without the login, and tries to get an account of its own.',
+    lines: /^(Asking|Trying to get in as)/,
   },
   {
     name: 'Log out, report, clean up',
@@ -215,7 +215,7 @@ const untested = [
     <section>
       <h2>Every finding comes with proof</h2>
       <p class="lead">
-        You get the address, the reason, and a command to check it yourself. This is a real report about our own test app, which has mistakes on purpose.
+        You get the address, the reason, and a way to check it yourself. This is a real report about our own test app, which has mistakes on purpose.
       </p>
       <div class="findings">
         {
@@ -229,7 +229,7 @@ const untested = [
               <div class="inside">
                 <p>{finding.why}</p>
                 <pre>{finding.paths.join('\n')}</pre>
-                <pre class="command">{finding.curl}</pre>
+                {finding.curl ? <pre class="command">{finding.curl}</pre> : <p class="by-hand">Try it: {finding.steps}.</p>}
               </div>
             </details>
           ))
