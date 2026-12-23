@@ -1,0 +1,51 @@
+/* Starlight in our own colours. */
+:root {
+  --sl-font: 'Figtree Variable';
+  --sl-text-body: 1.0625rem;
+  --sl-color-accent-low: #3a2c10;
+  --sl-color-accent: #ffb638;
+  --sl-color-accent-high: #ffcf7d;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e9edf2;
+  --sl-color-gray-2: #c5cdd8;
+  --sl-color-gray-3: #97a2b2;
+  --sl-color-gray-4: #5a6678;
+  --sl-color-gray-5: #2c3545;
+  --sl-color-gray-6: #1a212e;
+  --sl-color-black: #0e121a;
+  --sl-color-bg-nav: #0e121a;
+  --sl-color-bg-sidebar: #0e121a;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #ffe9c2;
+  --sl-color-accent: #8a5300;
+  --sl-color-accent-high: #5c3700;
+  --sl-color-white: #141923;
+  --sl-color-gray-1: #1f2633;
+  --sl-color-gray-2: #333d4b;
+  --sl-color-gray-3: #525d6b;
+  --sl-color-gray-4: #8590a0;
+  --sl-color-gray-5: #c9d0d9;
+  --sl-color-gray-6: #eff1f4;
+  --sl-color-gray-7: #f6f7f9;
+  --sl-color-black: #ffffff;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #f6f7f9;
+}
+/* The page you are on is brass in both themes. */
+.sidebar-content a[aria-current='page'] {
+  background: var(--brass);
+  color: var(--ink);
+}
+h1,
+h2,
+h3 {
+  letter-spacing: -0.02em;
+}
+.site-title img {
+  height: 2rem;
+}
+.sl-markdown-content :is(h2, h3) code {
+  background: none;
+  padding: 0;
+}

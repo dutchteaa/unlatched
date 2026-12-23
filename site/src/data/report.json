@@ -1,0 +1,80 @@
+{
+  "app": "docker-compose.yml",
+  "created": "2026-12-23 02:27 UTC",
+  "opened_by": "the automatic browser",
+  "conclusion": "3 confirmed and 2 to review, in the 17 requests we tested.",
+  "tested": 17,
+  "verdicts": {
+    "public before login": 1,
+    "protected": 5,
+    "came with the app": 3,
+    "confirmed": 5,
+    "review": 1
+  },
+  "skipped": {
+    "can change something": 8
+  },
+  "after_logout": "the old session still works",
+  "session_ended": false,
+  "canary_seen": true,
+  "host_power": [],
+  "findings": [
+    {
+      "verdict": "confirmed",
+      "title": "Anyone can read this without logging in",
+      "why": "The answer contains the text we saved in the app while logged in, so other private data is probably readable too. Some apps make new things public unless you choose otherwise. Is that what you want? Then you can ignore this.",
+      "reason": "the answer contains unlatched-0f8702a8",
+      "paths": [
+        "/api/notes",
+        "/files/14ed8b4ac271.txt",
+        "/files/3b26d6b0b453.png",
+        "/files/3c60f105a1a2.txt",
+        "/files/b52163a55106.png"
+      ],
+      "curl": "curl http://127.0.0.1:43937/api/notes"
+    },
+    {
+      "verdict": "confirmed",
+      "title": "Anyone can list the uploaded files",
+      "why": "The app shows a list of files in this folder, including the one we uploaded. That makes private files easy to find.",
+      "reason": "the list of files contains 14ed8b4ac271.txt",
+      "paths": [
+        "/files/"
+      ],
+      "curl": "curl http://127.0.0.1:43937/files/"
+    },
+    {
+      "verdict": "confirmed",
+      "title": "You stay logged in after logging out",
+      "why": "The app still accepts the old session after a logout. If someone copied it, for example on a shared computer, logging out does not stop them.",
+      "reason": "4 of 4 private pages still open",
+      "paths": [
+        "/setup",
+        "/notes",
+        "/files",
+        "/settings"
+      ],
+      "curl": "curl http://127.0.0.1:43937/setup -H 'Cookie: <your-session-cookie>'"
+    },
+    {
+      "verdict": "review",
+      "title": "Answers without a login",
+      "why": "This may be meant for everyone, such as a logo. Open it in a private window and decide whether everyone may see it.",
+      "reason": "gives the same answer as with your login",
+      "paths": [
+        "/api/settings"
+      ],
+      "curl": "curl http://127.0.0.1:43937/api/settings"
+    },
+    {
+      "verdict": "review",
+      "title": "Shows a list of files",
+      "why": "Anyone can see which files are in this folder. Check that nothing private is in it.",
+      "reason": "shows a list of files",
+      "paths": [
+        "/static/"
+      ],
+      "curl": "curl http://127.0.0.1:43937/static/"
+    }
+  ]
+}

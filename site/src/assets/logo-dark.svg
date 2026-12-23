@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 452 94" role="img" aria-label="unlatched">
+  <g fill="none" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#f0f3f6" d="M8 40v20a20 20 0 0 0 40 0v-20m0 0v40M65 40v40M65 60a20 20 0 0 1 40 0v20M122 14v66M139 60a20 20 0 1 0 40 0a20 20 0 1 0 -40 0M179 40v40M209 20v46a14 14 0 0 0 14 14M273 46a20 20 0 1 0 0 28M290 14v66M290 60a20 20 0 0 1 40 0v20M347 60h40a20 20 0 1 0 -6.5 14.7M404 60a20 20 0 1 0 40 0a20 20 0 1 0 -40 0M444 14v66"/>
+    <path stroke="#ffb638" d="M197 41L228 23"/>
+  </g>
+</svg>

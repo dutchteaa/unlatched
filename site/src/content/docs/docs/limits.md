@@ -1,0 +1,36 @@
+---
+title: What it does not test
+description: What unlatched skips, and why nothing found doesn't mean safe.
+---
+
+**"Nothing found" doesn't mean the app is safe.** It means nothing was found in the requests that were tested. These things are never tested.
+
+## Requests that change something
+
+unlatched only repeats requests that read, not requests that save or delete, such as `POST`. Repeating those could break the app halfway through the test.
+
+Some apps use `POST` for almost everything. The report then warns you that only a small part of the app was tested.
+
+## Live connections
+
+Such as WebSockets, which chat apps and live dashboards use.
+
+## Other users' data
+
+unlatched uses one account. It checks what a stranger can see, not what one user can see of another user.
+
+## Pages it didn't open
+
+The browser clicks around, but it can miss a page. It also never clicks on anything that looks like delete. If an important part of the app is missing, use the app yourself with [`--manual`](../options/#--manual).
+
+## Known vulnerabilities
+
+unlatched doesn't check if the software has known problems. Use a scanner such as [Trivy](https://github.com/aquasecurity/trivy) for that.
+
+## Your own settings
+
+The test uses a copy with empty data. A mistake in your reverse proxy, your firewall or the settings of your real app doesn't show up.
+
+## Websites and running apps
+
+There is no option to test an address, and it won't be added. unlatched only sends requests to containers it started itself, so nobody can use it against someone else's server.

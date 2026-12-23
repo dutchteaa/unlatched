@@ -1,0 +1,13 @@
+/* The colours and fonts of the whole site. Brass is only for light, the main button and leaks. */
+:root {
+  --night: #161b26;
+  --deep: #0e121a;
+  --panel: #1a212e;
+  --ink: #141923;
+  --tone: #eff1f4;
+  --mute: #525d6b;
+  --soft: #aab4c2;
+  --brass: #ffb638;
+  --text: 'Figtree Variable', 'Helvetica Neue', Arial, sans-serif;
+  --code: ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+}

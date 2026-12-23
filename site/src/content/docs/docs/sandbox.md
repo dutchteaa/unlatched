@@ -1,0 +1,51 @@
+---
+title: The sandbox
+description: What happens to your compose file, and what to do if an app won't start.
+---
+
+unlatched never runs your compose file. It makes a new one, with only the parts that are known to be harmless, and shows you the differences before anything starts.
+
+## What changes
+
+| In your file | In the sandbox |
+| --- | --- |
+| `ports` | Not published. You can only open the app on your own computer, on `127.0.0.1` |
+| Volumes | New and empty |
+| A small file next to the compose file, such as a config file | Mounted from a copy. You see which files first |
+| Any other folder or file of yours | A new, empty volume |
+| `.env` and `env_file` | Not read and not copied |
+| `docker.sock`, `privileged`, `cap_add`, `devices`, host network | Removed. The report mentions that the app asks for them |
+| Addresses of your real app, such as `APP_URL` | Replaced with the address of the sandbox |
+| Everything else that isn't known to be harmless | Removed and listed |
+
+## What the app can reach
+
+Nothing outside the sandbox. The app can't reach the internet, your network or services on your computer. The automatic browser is locked in too.
+
+unlatched tests this before it starts an app. If your version of Docker can't isolate it, unlatched stops and tells you to update.
+
+## What is removed afterwards
+
+Everything unlatched made: containers, volumes, networks and recordings. This also happens after Ctrl+C. Things that unlatched didn't make are never removed.
+
+If your computer switched off halfway, run `unlatched clean`.
+
+:::note
+Containers are not a perfect wall. Use a virtual machine for an app that you don't trust.
+:::
+
+## The app won't start
+
+Some apps can't work with these limits. unlatched then shows the last messages of the app and the most likely cause. These are the usual ones:
+
+**A value is missing.** Make a file with made-up values, and pass it with `--env-file test.env`.
+
+**The app needs the internet**, for example to download something at the first start. That can't work in the sandbox, and there is no option to allow it.
+
+**The app needs power over your computer**, such as `docker.sock`. unlatched never gives that to an app.
+
+**The app needs files of yours.** Folders are empty in the sandbox. Small config files next to the compose file are copied.
+
+**The compose file uses `build`.** The app needs a published image. Building isn't possible yet.
+
+**The compose file uses `include`.** unlatched refuses this, because the included file can load a real `.env` file. Put everything in one file.
