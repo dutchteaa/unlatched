@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import re
 import shlex
 import signal
@@ -611,6 +612,21 @@ def test_a_wrong_login_is_a_failure_and_not_a_clean_result(state_dir):
     with pytest.raises(SandboxError, match="did not accept"):
         run_app(TIGHT, FakePerson(interactive=False), Options(login=("nobody", "wrong")))
     assert list(state_dir.iterdir()) == []
+
+
+@pytest.mark.docker
+def test_a_part_that_stopped_is_shown_when_the_browser_cannot_get_in(tmp_path):
+    # An app without its database often can't let anyone in, so that is what the user has to know.
+    path = tmp_path / "docker-compose.yml"
+    image = "python:3-alpine"
+    web = {"image": image, "command": ["python3", "-m", "http.server", "80"], "expose": ["80"]}
+    db = {"image": image, "command": ["sh", "-c", "echo no password was given; exit 1"]}
+    path.write_text(json.dumps({"services": {"web": web, "db": db}}))
+    person = FakePerson(interactive=False)
+    with pytest.raises(SandboxError, match="could not get in"):
+        run_app(path, person)
+    assert "db stopped with an error" in person.screen
+    assert "no password was given" in person.screen
 
 
 @pytest.mark.docker

@@ -147,6 +147,36 @@ def test_the_app_can_not_reach_a_service_on_the_host(tiny):
         assert python_in(app, CONNECT, bridge, str(port)).startswith("blocked")
 
 
+# A program that chooses the network card itself doesn't need a route to the host.
+SEND = """
+import socket, sys
+for address in sys.argv[2:]:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"eth0")
+    s.sendto(address.encode(), (address, int(sys.argv[1])))
+print("sent")
+"""
+
+
+def test_the_app_can_not_send_packets_to_the_host(tiny):
+    # It would never get an answer, but a DNS server on the host could pass on what it asks.
+    bridge = docker("network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}")
+    everyone = ["255.255.255.255", "224.0.0.1"]
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as service:
+        # On all addresses, because a broadcast doesn't arrive at only one of them.
+        service.bind(("0.0.0.0", 0))
+        service.settimeout(2)
+        port = str(service.getsockname()[1])
+        # First prove that this test can fail: from a normal network the packets arrive.
+        docker("run", "--rm", "python:3-alpine", "python3", "-c", SEND, port, bridge, *everyone)
+        arrived = {service.recv(100).decode() for _ in range(3)}
+        assert arrived == {bridge, *everyone}
+        assert python_in(container(tiny[0], "web"), SEND, port, bridge, *everyone) == "sent"
+        with pytest.raises(TimeoutError):
+            service.recv(100)
+
+
 def test_no_address_in_the_apps_own_network_is_the_host(tiny):
     # With `internal` alone, the host answers on the first address of the network.
     run_id, _ = tiny

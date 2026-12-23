@@ -37,6 +37,7 @@ from unlatched.compose import (
 
 ADDON = Path(__file__).with_name("addon.py")
 LOOKUPS = Path(__file__).with_name("lookups.py")
+NETWORK_SETTINGS = Path("/proc/sys/net/ipv4/conf")
 
 
 class SandboxError(Exception):
@@ -250,7 +251,9 @@ def check_isolation(run_id: str) -> None:
             *(f"--cap-drop={capability}" for capability in DROPPED_CAPABILITIES),
             *("--entrypoint", "sleep", PROXY_IMAGE, "60"),
         )
-        found = reachable_addresses(_host_addresses(bridge_name(network)))
+        bridge = bridge_name(network)
+        found = reachable_addresses(_host_addresses(bridge))
+        filtered = _filters_packets(bridge)
     finally:
         _remove_docker_objects(run_id)
     if found:
@@ -259,6 +262,24 @@ def check_isolation(run_id: str) -> None:
             f"{', '.join(found)}. Please update Docker to a recent version from docker.com. "
             "Packages from your Linux distribution can be too old."
         )
+    if not filtered:
+        raise SandboxError(
+            "The app could send packets to services on this machine, because a filter in Linux "
+            "is off. Turn it on, and try again:\n\n"
+            "  sudo sysctl -w net.ipv4.conf.default.rp_filter=2\n\n"
+            "This only changes networks that are made from now on, until you restart this machine."
+        )
+
+
+def _filters_packets(bridge: str) -> bool:
+    """Tell if this machine drops what a container sends to it, although it has no address there.
+
+    A program that chooses the network card itself doesn't need a route. Without this filter, its
+    packets then arrive on every address of this machine. It never gets an answer, but a DNS server
+    here could pass on what it asks. Linux uses the highest of the two settings.
+    """
+    files = [NETWORK_SETTINGS / name / "rp_filter" for name in ("all", bridge)]
+    return any(int(file.read_text()) > 0 for file in files)
 
 
 def _host_addresses(bridge: str) -> list[dict]:
@@ -385,19 +406,39 @@ def _states(run_id: str, service: str) -> list[str]:
     ).split()
 
 
+def crashed_services(run_id: str) -> list[str]:
+    """List the parts of the app that stopped with an error.
+
+    Without an error it is normal: some parts only prepare something, such as the database.
+    """
+    containers = docker(
+        *("ps", "--all", "--quiet", "--filter", f"label={LABEL}={run_id}"),
+        *("--filter", "label=com.docker.compose.service"),  # so not the automatic browser
+        *("--filter", "status=exited", "--filter", "status=dead"),
+    ).split()
+    if not containers:
+        return []
+    services = {
+        container["Config"]["Labels"]["com.docker.compose.service"]
+        for container in json.loads(docker("inspect", *containers))
+        if container["State"]["ExitCode"] != 0
+    }
+    return sorted(services - {PROXY_SERVICE, DNS_SERVICE})
+
+
 def printable(text: str) -> str:
     """Leave out control characters. In text from an app, they could change the user's terminal."""
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
 
 
-def app_logs(run_id: str, lines: int = 20) -> str:
-    """Return the last log lines of every container except our own."""
+def app_logs(run_id: str, lines: int = 20, only: Container[str] | None = None) -> str:
+    """Return the last log lines of every container except our own, or of `only` some services."""
     form = '{{.ID}} {{.Label "com.docker.compose.service"}}'
     listing = docker("ps", "--all", "--format", form, "--filter", f"label={LABEL}={run_id}")
     parts = []
     for line in listing.splitlines():
         container, _, service = line.partition(" ")
-        if service not in (PROXY_SERVICE, DNS_SERVICE):
+        if service not in (PROXY_SERVICE, DNS_SERVICE) and (only is None or service in only):
             result = _run(["docker", "logs", "--tail", str(lines), container])
             text = printable(result.stdout + result.stderr)
             parts.append(f"--- {service} ---\n{text.strip()}")
