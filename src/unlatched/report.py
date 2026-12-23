@@ -17,6 +17,7 @@ from unlatched.replay import LoggedOutCheck, LogoutCheck, without_credentials
 from unlatched.sandbox import printable
 
 SHOWN = 10  # addresses per finding in the terminal
+FORMAT = 1  # of the JSON report. Raise it when older reports can't be read the same way anymore
 
 LEAK = (
     "Anyone can read this without logging in",
@@ -341,6 +342,7 @@ def _code(text: str) -> str:
 def to_json(report: Report) -> str:
     return json.dumps(
         {
+            "format": FORMAT,
             "app": report.app,
             "created": report.created,
             "opened_by": report.opened_by,
