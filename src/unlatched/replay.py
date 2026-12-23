@@ -226,7 +226,39 @@ def with_login(exchange: Exchange, exchanges: list[Exchange]) -> list[tuple[str,
     return Session(exchanges).headers(exchange)
 
 
+def as_someone_else(page: "Protected", theirs: list[Exchange]) -> list[tuple[str, str]]:
+    """Return the headers for this page, sent by the account that made the requests in `theirs`.
+
+    Start with nothing that belongs to the first account, and never fall back to it. Otherwise that
+    account would open its own page, and we would call it a leak.
+    """
+    session = Session(theirs)
+    headers = list(page.headers)
+    kept = {name.lower() for name, _ in headers}
+    newest = {name.lower(): value for e in theirs for name, value in e.request_headers}
+    for name, _ in page.exchange.request_headers:
+        # This can be an unusual login header, so only use what the other account sent itself.
+        if name.lower() not in kept | NEVER_WITHOUT_LOGIN | NOT_REPEATED and name.lower() in newest:
+            headers.append((name, newest[name.lower()]))
+    if session.cookies:
+        headers.append(("Cookie", "; ".join(f"{n}={v}" for n, v in session.cookies.items())))
+    if session.authorization:
+        headers.append(("Authorization", session.authorization))
+    return headers
+
+
 # --- Check 1: answers without a login ---------------------------------------
+
+
+@dataclass(frozen=True)
+class Protected:
+    """A page that works with a login and not without one."""
+
+    path: str  # without credentials
+    account: str
+    exchange: Exchange
+    session: Session
+    headers: list[tuple[str, str]]  # the ones that can't log anyone in
 
 
 @dataclass(frozen=True)
@@ -242,6 +274,7 @@ class Private:
 @dataclass
 class LoggedOutCheck:
     results: list[Result] = field(default_factory=list)
+    protected: list[Protected] = field(default_factory=list)
     private: list[Private] = field(default_factory=list)
     skipped: Counter = field(default_factory=Counter)
     session_ended: bool = False
@@ -284,8 +317,10 @@ def check_logged_out(
                 echoes=echoes,
             )
             report.results.append(Result(path, result.verdict, result.reason, phase.account))
-            if result.verdict == Verdict.PROTECTED and control.ok and len(private) < 10:
-                private.append((path, exchange, control, anonymous))
+            if result.verdict == Verdict.PROTECTED and control.ok:
+                report.protected.append(Protected(path, phase.account, exchange, session, headers))
+                if len(private) < 10:
+                    private.append((path, exchange, control, anonymous))
         # Ask for these once more. The logout check needs to know which parts always change, and
         # if they don't work anymore, the session ended while we were testing.
         for path, exchange, control, anonymous in private:
@@ -295,6 +330,21 @@ def check_logged_out(
             elif not same_page(anonymous, [control, again]):
                 report.private.append(Private(path, exchange, session, [control, again]))
     return report
+
+
+def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
+    """Take new samples of the private pages, because a second account can change them.
+
+    The logout check compares with these. With old samples, a page such as "2 members" would look
+    like a session that ended.
+    """
+    for page in first.private:
+        headers = page.session.headers(page.exchange)
+        samples = [replayer.get(page.exchange.path, headers) for _ in range(2)]
+        if all(sample and sample.status == page.samples[0].status for sample in samples):
+            page.samples[:] = samples
+        else:
+            first.session_ended = True
 
 
 def before_login(recorded: Recorded) -> list[Exchange]:
@@ -467,3 +517,71 @@ def token_expiry(session: Session) -> float | None:
         if isinstance(payload, dict) and isinstance(payload.get("exp"), int | float):
             return payload["exp"]
     return None
+
+
+# --- Check 5: another account -----------------------------------------------
+
+
+@dataclass
+class OtherAccountCheck:
+    results: list[Result] = field(default_factory=list)  # only the pages that the other can open
+    tested: int = 0  # private pages with our text in them
+    not_tested: str | None = None  # why
+    credential: str = "Cookie"  # the header that keeps the other account logged in
+
+
+def check_other_account(
+    replayer: Replayer, first: LoggedOutCheck, second: list[Exchange], *, canary: str
+) -> OtherAccountCheck:
+    """Request the private pages of the first account, logged in as the second one.
+
+    `second` is what the second account did by itself: sign up and look around. If it came across
+    our text there, the app shows everyone what the others make, and that can be on purpose.
+    """
+    if not _gets_in(replayer, first, second):
+        why = "could not use the session of the second account"
+        return OtherAccountCheck(not_tested=why)
+
+    shared = any(e.canary_received for e in second)
+    check = OtherAccountCheck()
+    for page in first.protected:
+        control = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+        # A page without our text can look the same for everyone, so it proves nothing.
+        if control is None or not control.ok or not contains(control, canary):
+            continue
+        headers = as_someone_else(page, second)
+        answer = replayer.get(page.path, headers)
+        if answer is None or answer.status == 429:
+            continue
+        check.tested += 1
+        if not contains(answer, canary):
+            continue
+        if canary in unquote(page.path):
+            echoes = _echoes(replayer, page.path, headers, canary)
+            if echoes and same_page(answer, echoes, also_ignore=[canary]):
+                continue
+        if shared:
+            verdict, reason = Verdict.REVIEW, f"the second account also came across {canary} itself"
+        else:
+            verdict, reason = Verdict.CONFIRMED, f"the second account can read {canary}"
+        check.results.append(Result(page.path, verdict, reason, page.account))
+    if not check.tested:
+        check.not_tested = "no private page had our test text in it"
+    if Session(second).authorization:
+        check.credential = "Authorization"
+    return check
+
+
+def _gets_in(replayer: Replayer, first: LoggedOutCheck, second: list[Exchange]) -> bool:
+    """Prove that we can send requests as the second account.
+
+    If its session doesn't work, every page looks closed, and that would be a clean result for
+    nothing. So first open a private page that this account also opened itself.
+    """
+    opened = {e.path for e in second}
+    for page in [p for p in first.protected if p.exchange.path in opened][:5]:
+        answer = replayer.get(page.path, as_someone_else(page, second))
+        nobody = [replayer.get(page.path, page.headers) for _ in range(2)]
+        if answer and answer.ok and None not in nobody and not same_page(answer, nobody):
+            return True
+    return False
