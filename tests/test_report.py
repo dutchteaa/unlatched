@@ -8,7 +8,7 @@ import pytest
 from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
 from unlatched.replay import LoggedOutCheck, LogoutCheck
-from unlatched.report import build_report, to_json, to_markdown, to_text
+from unlatched.report import build_report, save_report, to_json, to_markdown, to_text
 
 URL = "http://127.0.0.1:4000"
 
@@ -26,7 +26,12 @@ def report(results=(), listings=(), logout=None, **options):
         logged_out=check,
         listings=list(listings),
         logout=logout or LogoutCheck(tested=1),
-        **{"changes": [], "opened_by": "the automatic browser", **options},
+        **{
+            "changes": [],
+            "opened_by": "the automatic browser",
+            "canary_seen": True,
+            **options,
+        },
     )
 
 
@@ -126,6 +131,18 @@ def test_what_the_app_asks_for_is_in_the_report():
     text = to_markdown(report([FINE], changes=changes))
     assert "privileged" in text
     assert "web" in text
+
+
+def test_a_canary_that_was_never_saved_is_mentioned():
+    assert "test text could not be saved" in to_text(report([FINE], canary_seen=False))
+    assert "test text" not in to_text(report([FINE]))
+
+
+def test_the_report_is_saved_for_the_user_only(tmp_path):
+    paths = save_report(report([LEAK]), tmp_path / "new")
+    assert [p.name for p in paths] == ["unlatched-report.md", "unlatched-report.json"]
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in paths)
+    assert json.loads(paths[1].read_text())["tested"] == 1
 
 
 def test_json_has_everything():

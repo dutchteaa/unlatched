@@ -1,14 +1,56 @@
 import os
+import re
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 from unlatched import sandbox
+from unlatched.cli import Prompts
 from unlatched.compose import LABEL, add_proxy, build_sandbox
 
 TINY = Path(__file__).parent / "apps" / "tiny" / "docker-compose.yml"
 CANARY = "unlatched-0a1b2c3d"
+
+
+class FakePerson(Prompts):
+    """Accepts every suggestion and remembers what was on the screen."""
+
+    def __init__(self, agree=True, answers=(), steps=(), interactive=True):
+        self.agree, self.answers, self.steps = agree, list(answers), list(steps)
+        self.interactive = interactive
+        self.screen, self.questions = "", []
+
+    def show(self, text=""):
+        self.screen += text + "\n"
+
+    def confirm(self, question):
+        self.screen += question + "\n"
+        return self.agree if isinstance(self.agree, bool) else self.agree.pop(0)
+
+    def ask(self, question, default=None):
+        self.questions.append((question, default))
+        return self.answers.pop(0) if self.answers else default
+
+    def wait(self, text):
+        """Do the next step in the "browser", then press Enter."""
+        if self.steps:
+            self.steps.pop(0)(address(self))
+
+
+def address(person):
+    ready = person.screen.partition("The app is ready")[2]
+    return re.search(r"http://127\.0\.0\.1:\d+", ready)[0]
+
+
+def eventually(check, timeout=40):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if result := check():
+            return result
+        time.sleep(0.05)
+    raise AssertionError("this never happened")
 
 
 @pytest.fixture(autouse=True)

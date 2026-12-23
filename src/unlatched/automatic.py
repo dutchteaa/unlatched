@@ -1,0 +1,208 @@
+"""Start the automatic browser and tell it what to do. The browser itself is in browser.py."""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import platform
+import queue
+import re
+import secrets
+import subprocess
+import tempfile
+import threading
+import zipfile
+from pathlib import Path
+
+import httpx
+
+from unlatched.compose import APP_NETWORK, LABEL, PROXY_PORT, PROXY_SERVICE
+from unlatched.sandbox import SandboxError, run_dir
+
+SCRIPT = Path(__file__).with_name("browser.py")
+# Version 1.66.1, about 2.5 GB on disk.
+IMAGE = (
+    "mcr.microsoft.com/playwright/python"
+    "@sha256:1d5f6a9023d01cfbde83df74ac04bd7993bdde2ca3533ae78d1d06db8a2bc9f2"
+)
+# The image has the browsers but not the Python library. We download that ourselves and check it,
+# because containers can't always reach the internet, for example with a VPN on the host.
+VERSION = "1.66.1"
+FILES = "https://files.pythonhosted.org/packages"
+PACKAGES = {
+    "x86_64": {
+        f"{FILES}/0b/55/27d1c79fe0f0b9d4049fa74913ae5f27cf5ffddb71d2416b17f532aed987/"
+        "playwright-1.66.1-py3-none-manylinux1_x86_64.whl": (
+            "e7914239af3b60589b8f6c19ee6fb04a9d65ee094d1be30e7e839f5e71440aa7"
+        ),
+        f"{FILES}/66/6a/1594f3869c57c149abdb380492529e04d4c0229b5e4d79572c5bd0aaa673/"
+        "greenlet-3.5.6-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl": (
+            "975736b002ed080d124cf81a79cb7e05cb26d6b3f5c7a7b651c0fcce70353aa1"
+        ),
+    },
+    "aarch64": {
+        f"{FILES}/8d/32/e331728501b29e696e158c7c98b252c552acbd6080dc504da9f8412207a8/"
+        "playwright-1.66.1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl": (
+            "097918a80904f811c6a7c1f192b6e43c08a9dbd1aa9e9a1c47c0e281659ddc46"
+        ),
+        f"{FILES}/27/89/366d2af5061eeefa5012f510d95a99c8620dcc457609838db4d538820318/"
+        "greenlet-3.5.6-cp312-cp312-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl": (
+            "e85880b538e59a59f55117b81f208a6660ad5ac328aad9305f812d9b8bc67a0f"
+        ),
+    },
+}
+COMMON_LOGINS = [
+    ("admin", "admin"),
+    ("admin", "password"),
+    ("admin", "changeme"),
+    ("admin@example.com", "changeme"),
+]
+
+
+def packages_dir() -> Path:
+    cache = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(cache) / "unlatched" / f"playwright-{VERSION}-{platform.machine()}"
+
+
+def download_packages(packages: dict[str, str] | None = None) -> Path:
+    """Download the library once, and refuse anything that is not exactly what we expect."""
+    folder = packages_dir()
+    if folder.exists():
+        return folder
+    packages = packages or PACKAGES.get(platform.machine())
+    if not packages:
+        raise SandboxError(
+            f"The automatic browser does not work on {platform.machine()}. Use --manual."
+        )
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder.parent) as unfinished:
+        target = Path(unfinished) / "packages"
+        for url, expected in packages.items():
+            try:
+                content = httpx.get(url, timeout=120).raise_for_status().content
+            except httpx.HTTPError as error:
+                raise SandboxError(f"Could not download {url}: {error}") from error
+            if hashlib.sha256(content).hexdigest() != expected:
+                raise SandboxError(f"{url} is not the file we expected, so we don't use it.")
+            with zipfile.ZipFile(io.BytesIO(content)) as wheel:
+                wheel.extractall(target)
+        # Unpacking loses the permission to run this program.
+        for program in target.glob("playwright/driver/node"):
+            program.chmod(0o755)
+        # Rename at the end, so a download that was cut short is never used.
+        target.rename(folder)
+    return folder
+
+
+def logins_from_compose(project: dict) -> list[tuple[str, str]]:
+    """Find the first login that many apps let you set in the compose file."""
+    not_the_app = (
+        r"DB|DATABASE|MYSQL|MARIADB|POSTGRES|PG|MONGO|REDIS|SMTP|MAIL_|RABBIT|S3|MINIO|LDAP"
+    )
+    logins = []
+    for service in project["services"].values():
+        users, passwords = [], []
+        for key, value in (service.get("environment") or {}).items():
+            if not value or re.search(rf"(^|_)({not_the_app})", key.upper()):
+                continue
+            value = str(value).replace("$$", "$")
+            if re.search(r"PASS(WORD)?$", key.upper()):
+                passwords.append(value)
+            elif re.search(r"(USER(NAME)?|EMAIL|LOGIN)$", key.upper()):
+                users.append(value)
+        logins += [(user, password) for password in passwords for user in users or ["admin"]]
+    return logins[:4]
+
+
+class AutomaticBrowser:
+    """The browser container. Use it with `with`, and give it one command at a time."""
+
+    def __init__(
+        self,
+        run_id: str,
+        port: int,
+        canary: str,
+        *,
+        login: tuple[str, str] | None = None,
+        compose_logins: list[tuple[str, str]] | None = None,
+    ):
+        self.name = f"unlatched-{run_id}-browser"
+        self.config = {
+            "port": port,
+            "proxy": PROXY_SERVICE,
+            "proxy_port": PROXY_PORT,
+            "canary": canary,
+            "password": f"Unlatched-{secrets.token_hex(6)}-7",
+            "given_logins": [login] if login else compose_logins or [],
+            "only_given": login is not None,
+            "common_logins": COMMON_LOGINS,
+        }
+        packages = download_packages()
+        self.command = [
+            *("docker", "run", "--rm", "--interactive", "--name", self.name),
+            *("--label", f"{LABEL}={run_id}"),
+            # Only the app's network: pages in this browser can't reach the internet or the host.
+            *("--network", f"unlatched-{run_id}_{APP_NETWORK}"),
+            *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
+            *("--memory", "2g", "--shm-size", "512m", "--pull", "never"),
+            *("--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp"),
+            *("--env", "PYTHONPATH=/unlatched/packages"),
+            *("--volume", f"{SCRIPT}:/unlatched/browser.py:ro"),
+            *("--volume", f"{packages}:/unlatched/packages:ro"),
+            *(IMAGE, "python3", "/unlatched/browser.py"),
+        ]
+        # The user may need these, when they have to go on by hand.
+        self.user = "unlatched or unlatched@example.com"
+        self.password = self.config["password"]
+        self.log = run_dir(run_id) / "browser.log"
+        self.answers: queue.Queue = queue.Queue()
+
+    def __enter__(self):
+        with self.log.open("w") as log:
+            self.process = subprocess.Popen(
+                self.command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=log,
+                text=True,
+                start_new_session=True,
+            )
+        threading.Thread(target=self._read, daemon=True).start()
+        started = self._send(self.config, timeout=60)
+        if not started["ok"]:
+            raise SandboxError(f"The automatic browser did not start: {started['why']}")
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self) -> None:
+        """Stop the browser. Closing it twice is fine."""
+        with contextlib.suppress(OSError):
+            self.process.stdin.close()
+        try:
+            self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()  # cleanup removes the container
+
+    def do(self, command: str, timeout: float = 300) -> dict:
+        """Run one command. The answer always has `ok`, and `why` if it did not work."""
+        return self._send({"do": command}, timeout)
+
+    def _send(self, message: dict, timeout: float) -> dict:
+        try:
+            self.process.stdin.write(json.dumps(message) + "\n")
+            self.process.stdin.flush()
+            line = self.answers.get(timeout=timeout)
+        except (OSError, queue.Empty):
+            line = ""
+        if not line:
+            details = self.log.read_text()[-500:].strip()
+            return {"ok": False, "why": f"the automatic browser stopped. {details}".strip()}
+        return json.loads(line)
+
+    def _read(self) -> None:
+        for line in self.process.stdout:
+            self.answers.put(line)
+        self.answers.put("")

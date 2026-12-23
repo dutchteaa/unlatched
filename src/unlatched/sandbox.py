@@ -73,10 +73,14 @@ def _clean_environment():
         yield {"PATH": os.environ.get("PATH", ""), "HOME": home}
 
 
+def has_image(image: str) -> bool:
+    return _run(["docker", "image", "inspect", image]).returncode == 0
+
+
 def pull_images(images: list[str]) -> None:
     """Pull with the user's normal Docker login, because `compose up` won't have access to it."""
     for image in dict.fromkeys(images):
-        if _run(["docker", "image", "inspect", image]).returncode == 0:
+        if has_image(image):
             continue
         if _run(["docker", "pull", image], show=True).returncode:
             raise SandboxError(f"Could not download the image {image}.")

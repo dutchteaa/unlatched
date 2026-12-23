@@ -2,7 +2,6 @@
 
 import json
 from bisect import bisect_right
-from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -10,6 +9,7 @@ from pathlib import Path
 REPLAYABLE_METHODS = ("GET", "HEAD")
 
 BEFORE_LOGIN = "before login"
+SIGNING_IN = "signing in"
 LOGGED_IN = "logged in"
 AFTER_LOGOUT = "after logout"
 
@@ -53,13 +53,6 @@ class Phase:
     started: float
 
 
-@dataclass(frozen=True)
-class Summary:
-    total: int
-    replayable: int  # unique requests
-    skipped: dict[str, int]
-
-
 def load_recording(path: Path) -> list[Exchange]:
     """Join the lines the proxy wrote for each request: one when it starts, more as it goes on."""
     if not path.exists():
@@ -100,14 +93,3 @@ def what_is_missing(phase_name: str, exchanges: list[Exchange], canary: str) -> 
     if phase_name == LOGGED_IN and not any(e.canary_sent or e.canary_received for e in exchanges):
         return f"unlatched did not see {canary} yet. Without it, a leak can't be confirmed."
     return None
-
-
-def summarize(exchanges: list[Exchange]) -> Summary:
-    skipped = Counter(e.why_skipped for e in exchanges if e.why_skipped)
-    changing = sorted({e.method for e in exchanges if e.method not in REPLAYABLE_METHODS})
-    named = {
-        f"{why} ({', '.join(changing)})" if why == "can change something" else why: count
-        for why, count in skipped.items()
-    }
-    unique = {(e.method, e.path) for e in exchanges if not e.why_skipped}
-    return Summary(len(exchanges), len(unique), named)

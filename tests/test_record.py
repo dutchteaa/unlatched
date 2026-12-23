@@ -11,7 +11,6 @@ from unlatched.record import (
     Phase,
     load_recording,
     split_by_phase,
-    summarize,
     what_is_missing,
 )
 
@@ -91,26 +90,12 @@ def test_nothing_is_lost_before_the_first_phase():
     assert split_by_phase([exchange(9.0)], [phase]) == {phase: [exchange(9.0)]}
 
 
-def test_the_summary_counts_each_url_once_and_every_skipped_request():
-    summary = summarize(
-        [
-            exchange(path="/a"),
-            exchange(path="/a"),
-            exchange(path="/a?x=1"),
-            exchange(path="/a", method="HEAD"),
-            exchange(path="/login", method="POST"),
-            exchange(path="/a", method="DELETE"),
-            exchange(path="/ws", status=101),
-            exchange(path="/gone", status=None),
-        ]
-    )
-    assert summary.total == 8
-    assert summary.replayable == 3
-    assert summary.skipped == {
-        "can change something (DELETE, POST)": 2,
-        "live connection (WebSocket)": 1,
-        "no answer from the app": 1,
-    }
+def test_requests_that_are_never_sent_again_have_a_reason():
+    assert exchange(method="POST").why_skipped == "can change something"
+    assert exchange(method="DELETE").why_skipped == "can change something"
+    assert exchange(status=101).why_skipped == "live connection (WebSocket)"
+    assert exchange(status=None).why_skipped == "no answer from the app"
+    assert exchange(method="GET").why_skipped is None
 
 
 @pytest.mark.parametrize("name", ["Cookie", "cookie"])

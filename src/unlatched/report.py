@@ -2,9 +2,11 @@
 
 import json
 import shlex
+import textwrap
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 
 from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
@@ -59,6 +61,7 @@ class Report:
     skipped: Counter
     logout: str
     session_ended: bool
+    canary_seen: bool
     host_power: list[str] = field(default_factory=list)
 
     @property
@@ -79,6 +82,7 @@ def build_report(
     logout: LogoutCheck,
     changes: list[Change],
     opened_by: str,
+    canary_seen: bool,
 ) -> Report:
     findings = [
         *_group(logged_out.results, url, LEAK, OPEN_PAGE),
@@ -112,6 +116,7 @@ def build_report(
         skipped=skipped,
         logout=after,
         session_ended=logged_out.session_ended,
+        canary_seen=canary_seen,
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
     )
 
@@ -166,6 +171,11 @@ def _details(report: Report) -> list[str]:
         lines.append(
             "Careful: the session ended during the test, so some pages may not be tested well"
         )
+    if not report.canary_seen:
+        lines.append(
+            "Careful: our test text could not be saved in the app, so a leak can only show up as "
+            "something to review"
+        )
     if report.host_power:
         lines.append(
             f"The app asks for power over your machine: {', '.join(report.host_power)}. "
@@ -187,18 +197,24 @@ KEEP = "The commands only work while the sandbox runs. Use --keep to leave it on
 def to_text(report: Report) -> str:
     lines = [f"Result: {_conclusion(report)}"]
     for finding in report.findings:
-        lines += ["", f"{finding.verdict.name}: {finding.title}", f"  {finding.why}", ""]
+        lines += ["", f"{finding.verdict.name}: {finding.title}", _wrap(finding.why, "  "), ""]
         lines.append(f"  What we saw: {finding.reason}")
         lines += [f"    {path}" for path in finding.paths[:SHOWN]]
         if len(finding.paths) > SHOWN:
             lines.append(f"    and {len(finding.paths) - SHOWN} more")
         lines.append(f"  Try it: {finding.curl}")
-    lines += ["", *_details(report)]
+    lines += ["", *(_wrap(line) for line in _details(report))]
     if report.findings:
         lines += ["", KEEP]
     if report.confirmed:
-        lines.append(PRIVATELY)
+        lines += ["", _wrap(PRIVATELY)]
     return "\n".join(lines)
+
+
+def _wrap(text: str, indent: str = "") -> str:
+    return textwrap.fill(
+        text, 88, initial_indent=indent, subsequent_indent=indent, break_on_hyphens=False
+    )
 
 
 def to_markdown(report: Report) -> str:
@@ -234,6 +250,7 @@ def to_json(report: Report) -> str:
             "skipped": dict(report.skipped),
             "after_logout": report.logout,
             "session_ended": report.session_ended,
+            "canary_seen": report.canary_seen,
             "host_power": report.host_power,
             "findings": [
                 {
@@ -249,3 +266,16 @@ def to_json(report: Report) -> str:
         },
         indent=2,
     )
+
+
+def save_report(report: Report, folder: Path) -> list[Path]:
+    """Save the report next to the user's own files, readable only by them."""
+    folder.mkdir(parents=True, exist_ok=True)
+    files = {"unlatched-report.md": to_markdown, "unlatched-report.json": to_json}
+    paths = []
+    for name, write in files.items():
+        path = folder / name
+        path.touch(mode=0o600)
+        path.write_text(write(report) + "\n")
+        paths.append(path)
+    return paths

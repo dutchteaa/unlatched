@@ -10,43 +10,16 @@ import time
 
 import httpx
 import pytest
-from conftest import TINY, docker_objects
+from conftest import TINY, FakePerson, address, docker_objects, eventually
 from typer.testing import CliRunner
 
 from unlatched import sandbox
-from unlatched.cli import Prompts, app, run_app, tunnel_command
+from unlatched.cli import app
 from unlatched.compose import ComposeError
+from unlatched.run import Options, run_app, tunnel_command
 
-UNLATCHED = [sys.executable, "-m", "unlatched.cli"]
-
-
-class FakePerson(Prompts):
-    """Accepts every suggestion and remembers what was on the screen."""
-
-    def __init__(self, agree=True, answers=(), steps=()):
-        self.agree, self.answers, self.steps = agree, list(answers), list(steps)
-        self.screen, self.questions = "", []
-
-    def show(self, text=""):
-        self.screen += text + "\n"
-
-    def confirm(self, question):
-        self.screen += question + "\n"
-        return self.agree if isinstance(self.agree, bool) else self.agree.pop(0)
-
-    def ask(self, question, default=None):
-        self.questions.append((question, default))
-        return self.answers.pop(0) if self.answers else default
-
-    def wait(self, text):
-        """Do the next step in the "browser", then press Enter."""
-        if self.steps:
-            self.steps.pop(0)(address(self))
-
-
-def address(person):
-    ready = person.screen.partition("The app is ready")[2]
-    return re.search(r"http://127\.0\.0\.1:\d+", ready)[0]
+UNLATCHED = [sys.executable, "-m", "unlatched.cli", "--manual"]
+MANUAL = Options(manual=True)
 
 
 @pytest.fixture
@@ -77,7 +50,11 @@ def test_saying_no_starts_nothing(compose_file, state_dir):
 def test_errors_exit_with_2(compose_file):
     # 1 means "found something", so a failure must never use it.
     path = compose_file({"web": {"build": "."}})
-    for args in ([str(path)], ["gone.yml"], ["clean", "not-a-run"], ["--nope"]):
+    wrong = [
+        *([str(path)], ["gone.yml"], ["clean", "not-a-run"], ["--nope"]),
+        *([str(path), "--user", "me"], [str(path), "--manual", "--yes"]),
+    ]
+    for args in wrong:
         assert CliRunner().invoke(app, args).exit_code == 2, args
 
 
@@ -142,7 +119,7 @@ def test_the_whole_flow(state_dir, monkeypatch):
 
     person = FakePerson(steps=[before_login, logged_in, after_logout])
     with httpx.Client(follow_redirects=True) as browser:
-        run_app(TINY, person)
+        report = run_app(TINY, person, MANUAL)
 
     assert person.steps == []
     assert "https://tiny.example.com" in person.screen
@@ -153,13 +130,11 @@ def test_the_whole_flow(state_dir, monkeypatch):
     assert "ssh -N -L " in ready
     assert "private window" in ready
     assert "anyway?" not in ready
-    summary = ready.partition("Recorded")[2]
-    assert "before login: 3 requests, 3 different pages to test" in summary
-    assert "logged in: 8 requests, 2 different pages to test" in summary
-    assert "3 skipped: can change something (POST)" in summary
-    assert "after logout: 3 requests, 2 different pages to test" in summary
-    # Rule 7: this version has no checks, so it must not look like a clean result.
-    assert "did not look for leaks" in summary
+    assert "3 can change something" in ready
+    # This app uses the same session for everyone, so logging out can't end it.
+    [finding] = report.findings
+    assert finding.title == "You stay logged in after logging out"
+    assert "/notes" in finding.paths
     assert docker_objects(seen["run"]) == []
     assert list(state_dir.iterdir()) == []
 
@@ -183,7 +158,7 @@ def test_a_step_that_was_not_finished_can_be_done_again():
     person = FakePerson(
         agree=[True, False, False, True], steps=[forget, visit, visit, use_canary, forget]
     )
-    run_app(TINY, person)
+    run_app(TINY, person, MANUAL)
     assert visits == ["forgot", "visited", "visited", "forgot"]
     assert person.agree == []
     assert "did not see unlatched-" in person.screen
@@ -193,7 +168,7 @@ def test_a_step_that_was_not_finished_can_be_done_again():
 @pytest.mark.docker
 def test_keep_leaves_the_app_running_until_clean(state_dir):
     person = FakePerson()
-    run_app(TINY, person, keep=True)
+    run_app(TINY, person, Options(manual=True, keep=True))
     [run] = [p.name for p in state_dir.iterdir()]
     try:
         assert "hello from tiny" in httpx.get(address(person)).text
@@ -220,7 +195,7 @@ def test_a_failed_start_shows_logs_and_a_cause_and_cleans_up(compose_file, state
     )
     person = FakePerson()
     with pytest.raises(sandbox.SandboxError):
-        run_app(path, person, keep=True)
+        run_app(path, person, Options(manual=True, keep=True))
     assert "mount: Operation not permitted" in person.screen
     assert "cap_add" in person.screen.split("Likely cause")[1]
     assert list(state_dir.iterdir()) == []
@@ -252,15 +227,6 @@ def launch(state_dir):
     process.stdin.write("y\n\n")  # continue, and accept the suggested address
     process.stdin.flush()
     return process, eventually(lambda: [p.name for p in state_dir.glob("*")])[0]
-
-
-def eventually(check, timeout=40):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if result := check():
-            return result
-        time.sleep(0.05)
-    raise AssertionError("this never happened")
 
 
 def read_until(process, text):
