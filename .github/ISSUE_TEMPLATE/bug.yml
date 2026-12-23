@@ -1,0 +1,60 @@
+name: Something doesn't work
+description: unlatched stops, can't get into an app, or says something that isn't true.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Leave out what unlatched found in a real app, and the name of that app. Tell its makers instead, privately.
+
+        Is it a security problem in unlatched itself? Then [report it privately](https://github.com/dutchteaa/unlatched/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, and what did you expect? Is an app hard to get into? Then describe its login page in general words, such as "the password field is on a second page".
+    validations:
+      required: true
+  - type: textarea
+    id: screen
+    attributes:
+      label: What is on your screen?
+      description: Copy the text from the terminal. Take out passwords, and names and addresses from the app.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: compose
+    attributes:
+      label: The compose file
+      description: Only if the app doesn't start. A small part that shows the problem is enough. Take out passwords, your own addresses and the name of the app.
+      render: yaml
+  - type: input
+    id: unlatched
+    attributes:
+      label: Version of unlatched
+      description: Run `unlatched --version`. Is that not an option? Then you have 0.2.0 or older, and `uv tool list` shows it.
+      placeholder: unlatched 0.2.0
+    validations:
+      required: true
+  - type: input
+    id: docker
+    attributes:
+      label: Version of Docker
+      description: Run `docker --version`.
+      placeholder: Docker version 29.1.0
+    validations:
+      required: true
+  - type: input
+    id: linux
+    attributes:
+      label: Your Linux
+      description: The name and version, and if it is a virtual machine.
+      placeholder: Debian 13, in a virtual machine
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send it
+      options:
+        - label: I left out passwords, and what unlatched found in a real app.
+          required: true
