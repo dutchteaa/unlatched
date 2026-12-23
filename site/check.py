@@ -236,6 +236,20 @@ def check_docs(browser, root: str, width: int, theme: str, pictures: bool) -> No
                 page.screenshot(path=PICTURES / f"{name}-{width}-{theme}.png")
 
 
+def check_clicks(browser, root: str) -> None:
+    """Walk from the main page through every page of the docs, and back."""
+    with visit(browser, root, "", 1440) as page:
+        page.locator("header nav a", has_text="Docs").click()
+        page.wait_for_url(root + "docs/")
+        for path in PAGES[2:-1]:
+            page.locator(f"nav.sidebar a[href$='/{path}']").click()
+            page.wait_for_url(root + path)
+        page.locator("a.site-title").click()
+        page.wait_for_url(root)
+        page.locator(".act .button").click()
+        page.wait_for_url(root + "docs/")
+
+
 def share_picture(browser, root: str) -> None:
     """The picture for shared links. Copy it to site/public when the hallway changes."""
     with visit(browser, root, "", 1200, reduced_motion="reduce") as page:
@@ -267,6 +281,7 @@ def in_container(pictures: bool) -> None:
         check_copy(browser, root)
         check_docs(browser, root, 1440, "dark", pictures)
         check_docs(browser, root, 390, "light", pictures)
+        check_clicks(browser, root)
         check_search(browser, root)
         if pictures:
             share_picture(browser, root)
