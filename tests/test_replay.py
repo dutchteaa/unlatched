@@ -17,6 +17,7 @@ from unlatched.replay import (
     check_listings,
     check_logged_out,
     find_own_address,
+    find_way_out,
     is_logout,
     with_login,
     without_credentials,
@@ -126,6 +127,30 @@ def test_an_app_that_only_has_its_address_in_the_settings(web):
     # Such an app can refuse forms from another address, without a word about it on the page.
     web.pages["/"] = "<form>"
     assert own(web, "http://localhost:3000") == "localhost:3000"
+
+
+def test_pages_that_need_another_part_need_their_own_address_too(web):
+    # The other part often only accepts pages from there, and cookies only work on the same host.
+    replayer = Replayer(web.url, pause=0)
+    web.pages["/"] = '<script src="/app.js"></script>'
+
+    def own(settings="", asked=()):
+        return find_own_address(replayer, settings, [3000], [8000], asked)
+
+    assert own() is None
+    assert own("API_URL=http://localhost:8000") == "localhost:3000"
+    assert own(asked=["127.0.0.1:8000"]) == "127.0.0.1:3000"
+    # Its real address was replaced by ours, so the other part probably expects that one.
+    assert own(web.url, asked=["localhost:8000"]) is None
+    web.pages["/"] = "http://localhost:8000"
+    assert own() == "localhost:3000"
+
+
+def test_every_way_out_is_found_for_someones_own_browser(web):
+    replayer = Replayer(web.url, pause=0)
+    web.pages["/"] = "hello"
+    assert find_way_out(replayer, "", [3000, 8000]) is None
+    assert find_way_out(replayer, "http://localhost:8000", [3000, 8000]) == "localhost:8000"
 
 
 def test_an_app_that_got_our_address_keeps_it(web):
@@ -292,6 +317,21 @@ def test_requests_never_leave_the_sandbox(web):
             Replayer(web.url).get(bad, [])
     with pytest.raises(ValueError):
         Replayer("http://192.0.2.1:80")
+
+
+def test_another_part_of_the_app_is_asked_through_the_same_port(web):
+    web.pages["/x?y=1"] = "part"
+    answer = Replayer(web.url).get("http://localhost:8000/x?y=1", [("host", "localhost:3000")])
+    assert (answer.path, answer.body) == ("http://localhost:8000/x?y=1", b"part")
+    [headers] = web.headers_for("/x?y=1")
+    assert headers["host"] == "localhost:8000"
+    for bad in (
+        "http://localhost.example.com/",
+        "http://localhost:80@192.0.2.1/",
+        "https://localhost/",
+    ):
+        with pytest.raises(ValueError):
+            Replayer(web.url).get(bad, [])
 
 
 @pytest.mark.parametrize("path", ["/a%2Fb?x=%20&y=a+b&z", "/a/../b", "/caf%C3%A9?q=[1]"])

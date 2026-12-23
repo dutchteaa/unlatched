@@ -1,10 +1,13 @@
 """The redirect rule. The rest of the addon is tested inside the real proxy in test_start.py."""
 
+import json
 import zlib
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from unlatched.addon import Scanner, canary_png, leads_away
+from unlatched.addon import Scanner, Unlatched, canary_png, leads_away
 
 HOST = "127.0.0.1:4000"
 
@@ -51,6 +54,89 @@ def test_redirects_inside_the_sandbox_are_allowed(location):
 )
 def test_redirects_to_another_host_are_blocked(location):
     assert leads_away(location, HOST)
+
+
+def test_the_parts_of_one_app_can_send_the_automatic_browser_to_each_other():
+    places = {"localhost:3000", "localhost:8000"}
+    assert not leads_away("http://localhost:3000/", "localhost:8000", places)
+    assert leads_away("http://localhost:9000/", "localhost:8000", places)
+    assert leads_away("http://live.example.com/", "localhost:8000", places)
+    # Someone's own browser is on our address, and there port 3000 can be the live app.
+    assert leads_away("http://localhost:3000/", HOST, places)
+
+
+# --- An app in more than one part -------------------------------------------
+
+
+@pytest.fixture
+def proxy(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNLATCHED_UPSTREAM", "web:80")
+    monkeypatch.setenv(
+        "UNLATCHED_PLACES", '{"localhost:3000": ["web", 80], "localhost:8000": ["api", 5000]}'
+    )
+    monkeypatch.setenv("UNLATCHED_CANARY", CANARY)
+    monkeypatch.setenv("UNLATCHED_RECORDING", str(tmp_path / "requests.jsonl"))
+    addon = Unlatched()
+    yield addon
+    addon.recording.close()
+
+
+class Request(SimpleNamespace):
+    """Like mitmproxy, this changes the header when you choose another server."""
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if name == "host" and "headers" in vars(self):
+            self.headers["Host"] = value
+
+
+def ask(proxy, host, method="GET", **headers):
+    request = Request(host="web", port=80, method=method, path="/notes?a=1", timestamp_start=1.0)
+    request.headers = Headers({"Host": host, **headers})
+    request.get_content = lambda strict: b""
+    flow = SimpleNamespace(id=host, metadata={}, request=request)
+    proxy.requestheaders(flow)
+    proxy.request(flow)
+    lines = Path(proxy.recording.name).read_text().splitlines()
+    return flow, [json.loads(line)["path"] for line in lines]
+
+
+class Headers(dict):
+    def items(self, multi=False):
+        return super().items()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:4000", "localhost:3000", "live.example.com", ""])
+def test_most_requests_go_to_the_part_that_we_open(proxy, host):
+    flow, recorded = ask(proxy, host)
+    assert (flow.request.host, flow.request.port) == ("web", 80)
+    assert recorded == ["/notes?a=1"]
+
+
+def test_an_address_of_another_part_leads_to_its_own_container(proxy):
+    flow, recorded = ask(proxy, "localhost:8000")
+    assert (flow.request.host, flow.request.port) == ("api", 5000)
+    # The app must see the address that the browser used.
+    assert flow.request.headers["Host"] == "localhost:8000"
+    assert recorded == ["http://localhost:8000/notes?a=1"]
+
+
+def test_the_question_that_a_browser_asks_first_is_not_a_request_of_the_app(proxy):
+    question = {"Access-Control-Request-Method": "POST"}
+    assert ask(proxy, "localhost:8000", "OPTIONS", **question)[1] == []
+    assert len(ask(proxy, "localhost:8000", "OPTIONS")[1]) == 1
+
+
+def test_the_proxy_only_connects_to_the_parts_of_the_app(proxy):
+    def problem(*address):
+        data = SimpleNamespace(server=SimpleNamespace(address=address, error=None))
+        proxy.server_connect(data)
+        return data.server.error
+
+    assert problem("web", 80) is None
+    assert problem("api", 5000) is None
+    assert problem("api", 22)
+    assert problem("192.0.2.1", 80)
 
 
 # --- Canary -----------------------------------------------------------------

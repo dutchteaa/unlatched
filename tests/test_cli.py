@@ -209,7 +209,7 @@ def test_the_whole_flow(state_dir, monkeypatch):
 def test_people_are_warned_if_the_app_can_send_them_to_their_real_one():
     # Before the first step, because opening the app is already enough.
     person = FakePerson(agree=False, steps=["not reached"])
-    visitor = run.ByHand(person, None, 4000, "unlatched-0a1b2c3d", own="localhost:3000")
+    visitor = run.ByHand(person, None, 4000, "unlatched-0a1b2c3d", way_out="localhost:3000")
     with pytest.raises(KeyboardInterrupt):
         visitor.use_the_app()
     assert "http://localhost:3000" in person.screen

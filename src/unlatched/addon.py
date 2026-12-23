@@ -6,6 +6,7 @@ import os
 import re
 import struct
 import zlib
+from collections.abc import Iterable
 from urllib.parse import urlsplit
 
 REPLAY_HEADER = "X-Unlatched-Replay"
@@ -21,10 +22,11 @@ replace that address when unlatched asks for it.</p>
 """
 
 
-def leads_away(location: str, host: str) -> bool:
-    """Tell if a browser that is on `host` would leave it by following this redirect.
+def leads_away(location: str, host: str, places: Iterable[str] = ()) -> bool:
+    """Tell if a browser that is on `host` would leave the sandbox by following this redirect.
 
-    Another port on the same machine also counts, because the live app can be there.
+    Another port on the same machine also counts, because the live app can be there. Only for the
+    automatic browser, the addresses in `places` are all in the sandbox. It is on one of them.
     """
     # Browsers ignore these characters and read a backslash as a slash.
     location = re.sub(r"[\t\r\n]", "", location).strip("".join(map(chr, range(33))))
@@ -41,7 +43,8 @@ def leads_away(location: str, host: str) -> bool:
         netloc = urlsplit(location).netloc
     except ValueError:
         return True
-    return netloc.lower() != host.lower()
+    addresses = {netloc.lower(), host.lower()}
+    return len(addresses) > 1 and not addresses <= set(places)
 
 
 class Scanner:
@@ -87,6 +90,9 @@ class Unlatched:
     def __init__(self):
         name, _, port = os.environ["UNLATCHED_UPSTREAM"].rpartition(":")
         self.upstream = (name, int(port))
+        # Addresses on localhost that lead to a container, for an app in more than one part.
+        places = json.loads(os.environ.get("UNLATCHED_PLACES", "{}"))
+        self.places = {host: tuple(container) for host, container in places.items()}
         self.canary = os.environ["UNLATCHED_CANARY"]
         self.files = {
             "/__unlatched__/canary.txt": ("text/plain; charset=utf-8", self.canary.encode()),
@@ -104,7 +110,16 @@ class Unlatched:
         # Remember replays, but don't let the app see that this is one.
         replay = flow.request.headers.pop(REPLAY_HEADER, None) == "1"
         ours = flow.request.path.startswith(OUR_PATH)
-        flow.metadata.update(replay=replay, ours=ours, record=not replay and not ours)
+        # With this, a browser only asks if a page may send the real request.
+        question = "Access-Control-Request-Method" in flow.request.headers
+        record = not (replay or ours or (flow.request.method == "OPTIONS" and question))
+        flow.metadata.update(replay=replay, ours=ours, record=record, part="")
+        host = flow.request.headers.get("Host", "")
+        container = self.places.get(host.lower(), self.upstream)
+        if container != self.upstream:
+            flow.metadata["part"] = f"http://{host.lower()}"
+            flow.request.host, flow.request.port = container
+            flow.request.headers["Host"] = host  # mitmproxy changes this one too
         # Compressed responses would hide the canary from us.
         flow.request.headers["Accept-Encoding"] = "identity"
 
@@ -117,7 +132,8 @@ class Unlatched:
             flow,
             started=flow.request.timestamp_start,
             method=flow.request.method,
-            path=flow.request.path,
+            # In full for another part of the app, because both can have the same path.
+            path=flow.metadata["part"] + flow.request.path,
             request_headers=list(flow.request.headers.items(multi=True)),
             canary_sent=self.canary in flow.request.path or self.canary.encode() in body,
         )
@@ -136,7 +152,7 @@ class Unlatched:
 
     def server_connect(self, data):
         # The app can reach this proxy too. Never let it be a way to the internet.
-        if data.server.address != self.upstream:
+        if data.server.address not in (self.upstream, *self.places.values()):
             data.server.error = "unlatched only connects to the app in the sandbox"
 
     def responseheaders(self, flow):
@@ -166,6 +182,8 @@ class Unlatched:
             flow.response.status_code = 403
             flow.response.headers.pop("Location")
             flow.response.headers["Content-Type"] = "text/html; charset=utf-8"
+            # The automatic browser may be able to use that address (see browser.py).
+            flow.response.headers["X-Unlatched-Blocked"] = location
             flow.response.headers.pop("Content-Encoding", None)
             flow.response.text = page
 
@@ -185,7 +203,8 @@ class Unlatched:
         location = flow.response.headers.get("Location")
         if location is None or flow.metadata["replay"] or flow.metadata["ours"]:
             return None
-        return location if leads_away(location, flow.request.headers.get("Host", "")) else None
+        host = flow.request.headers.get("Host", "")
+        return location if leads_away(location, host, self.places) else None
 
 
 # mitmproxy looks for this name. The tests import this file without a proxy around it.

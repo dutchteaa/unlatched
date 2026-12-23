@@ -9,7 +9,9 @@ import re
 import secrets
 import time
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from itertools import product
 from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
@@ -25,8 +27,8 @@ from unlatched.classify import (
     is_listing,
     same_page,
 )
-from unlatched.compose import local_address
-from unlatched.record import BEFORE_LOGIN, Exchange, Phase
+from unlatched.compose import local_address, local_host
+from unlatched.record import BEFORE_LOGIN, Exchange, Phase, split_address
 from unlatched.well_known import ADDRESSES, Kind, what_it_shows
 
 HARMLESS_HEADERS = {
@@ -106,10 +108,14 @@ class Replayer:
         return answer
 
     def _get_once(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
-        if not path.startswith("/"):
-            raise ValueError(f"not a path: {path!r}")
+        # Another part of the app is on the same port of this machine. The proxy looks at `Host`.
+        host, target = split_address(path)
+        if not re.fullmatch(r"((localhost|127\.0\.0\.1)(:\d+)?)?", host) or target[:1] != "/":
+            raise ValueError(f"not an address in the sandbox: {path!r}")
+        if host:
+            headers = [("Host", host), *(h for h in headers if h[0].lower() != "host")]
         # httpx tidies up addresses, such as `/a/../b`. This sends it exactly as the browser did.
-        exact = {"target": path.encode()}
+        exact = {"target": target.encode()}
         body = b""
         page = path.partition("?")[0]
         timeout = self.live_timeout if page in self.live else self.timeout
@@ -146,15 +152,29 @@ def _is_from_the_proxy(answer: Answer) -> bool:
 # --- The address of the app itself ------------------------------------------
 
 
-def find_own_address(replayer: Replayer, settings: str, ports: list[int]) -> str | None:
+def find_own_address(
+    replayer: Replayer,
+    settings: str,
+    ports: list[int],
+    others: Iterable[int] = (),
+    asked: Iterable[str] = (),
+) -> str | None:
     """Return the address on localhost that this app needs, such as `localhost:3000`, if any.
 
     Some apps load everything from there, or refuse a form that comes from another address. Most
     apps work on every address, and then the answer is None.
+
+    `others` lists the ports of other parts of the app. If the pages use one of those, they need
+    their own address too: the other part often only accepts requests from there, and cookies are
+    only shared between ports of the same host. `asked` holds the hosts that the pages asked for.
     """
     ours = replayer.url.netloc.decode()
     status, page = _start_page(replayer, ours)
+    page += "".join(f"\nhttp://{host}" for host in asked)
     own = local_address(page, ports) or local_address(settings, ports)
+    if not own and ports and ours not in settings:
+        other = local_address(page, [*others]) or local_address(settings, [*others])
+        own = local_host(other.partition(":")[0], ports[0]) if other else None
     if not own:
         return None
     # Ask again as if we already use it. If the app still uses ours, we gave it that one in place
@@ -163,6 +183,15 @@ def find_own_address(replayer: Replayer, settings: str, ports: list[int]) -> str
     if ours in own_page or own_status >= 400 > status:
         return None
     return own
+
+
+def find_way_out(replayer: Replayer, settings: str, ports: list[int]) -> str | None:
+    """Return an address on localhost that this app can send its visitors to, if any.
+
+    In someone's own browser that is not the sandbox, but maybe their real app.
+    """
+    page = _start_page(replayer, replayer.url.netloc.decode())[1]
+    return local_address(page, ports) or local_address(settings, ports)
 
 
 def _start_page(replayer: Replayer, host: str) -> tuple[int, str]:
@@ -506,8 +535,10 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
 
 
 def _folders_above(path: str) -> list[str]:
+    host, path = split_address(path)
+    start = f"http://{host}/" if host else "/"
     parts = path.partition("?")[0].split("/")[1:-1]
-    return ["/" + "/".join(parts[: i + 1]) + "/" for i in range(len(parts)) if all(parts)]
+    return [start + "/".join(parts[: i + 1]) + "/" for i in range(len(parts)) if all(parts)]
 
 
 # --- Check 3: the session after logout --------------------------------------
@@ -677,11 +708,15 @@ def check_well_known(replayer: Replayer, recorded: Recorded) -> WellKnownCheck:
     opened = {e.path.partition("?")[0] for exchanges in recorded.values() for e in exchanges}
     before = before_login(recorded)
     headers = without_login(before[0], []) if before else []
+    # An app can have an API on another port, and that is a server like any other.
+    hosts = sorted({split_address(path)[0] for path in opened} | {""})
+    parts = [f"http://{host}" if host else "" for host in hosts]
     check, pages = WellKnownCheck(), None
-    for address in ADDRESSES:
-        if address.path in opened:
+    for part, address in product(parts, ADDRESSES):
+        path = part + address.path
+        if path in opened:
             continue
-        answer = replayer.get(address.path, headers)
+        answer = replayer.get(path, headers)
         if answer is None or answer.status == 429:
             continue
         check.asked += 1
@@ -689,11 +724,11 @@ def check_well_known(replayer: Replayer, recorded: Recorded) -> WellKnownCheck:
         if shows:
             # An app can show the same page on every address, also one with exactly this text.
             pages = pages or _KnownPages(replayer, before)
-            if any(same_page(answer, samples) for samples in pages.like(address.path, headers)):
+            if any(same_page(answer, samples) for samples in pages.like(path, headers)):
                 shows = None
         if not shows:
-            check.closed.append(address.path)
+            check.closed.append(path)
             continue
         verdict = Verdict.CONFIRMED if address.kind == Kind.SOURCE else Verdict.REVIEW
-        check.results.append(Result(address.path, verdict, shows, account=None))
+        check.results.append(Result(path, verdict, shows, account=None))
     return check

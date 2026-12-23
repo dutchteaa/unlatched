@@ -24,7 +24,7 @@ class Exchange:
 
     started: float
     method: str
-    path: str  # with the query
+    path: str  # with the query, and in full if it is on another port (see split_address)
     request_headers: list[tuple[str, str]] = field(default_factory=list)
     status: int | None = None  # None: the app never answered
     response_headers: list[tuple[str, str]] = field(default_factory=list)
@@ -48,6 +48,17 @@ class Exchange:
         if self.status is None:
             return "no answer from the app"
         return None
+
+
+def split_address(address: str) -> tuple[str, str]:
+    """Split `http://localhost:8000/notes` into `localhost:8000` and `/notes`.
+
+    Only other parts of the app have their host in front. For the part that we open it is empty.
+    """
+    if address.startswith("/"):
+        return "", address
+    host, slash, path = address.removeprefix("http://").partition("/")
+    return host, slash + path
 
 
 @dataclass(frozen=True)

@@ -19,7 +19,10 @@ from unlatched.compose import (
     env_file_paths,
     find_real_addresses,
     local_address,
+    local_places,
+    other_ports,
     own_ports,
+    published_ports,
     untested_ports,
     use_dns,
 )
@@ -518,6 +521,32 @@ def test_an_app_can_use_its_published_port_or_the_one_inside():
     assert own_ports(project, ("db", 80)) == [80]
 
 
+def test_every_published_port_leads_to_its_own_container():
+    def ports(*pairs):
+        return [{"published": out, "target": inside, "protocol": "tcp"} for out, inside in pairs]
+
+    project = {
+        "services": {
+            "web": {"image": "a", "ports": ports(("3000", 8000), ("3001", 9000))},
+            "api": {"image": "b", "ports": ports(("8000", 8000), ("80", 8001))},
+            "db": {"image": "c", "ports": ports(("5000", 5432))},
+            "other": {"image": "d", "ports": [*ports(("8000", 1)), {"target": 7000}]},
+        }
+    }
+    entry = ("web", 8000)
+    # Port 8000 inside `web` is another one than port 8000 on the computer.
+    assert own_ports(project, entry) == [3000]
+    # A database is not for a browser.
+    parts = {80: ("api", 8001), 3001: ("web", 9000), 8000: ("api", 8000)}
+    assert other_ports(project, entry) == parts
+    places = local_places(project, entry)
+    assert places["localhost:3000"] == places["127.0.0.1:3000"] == entry
+    assert places["localhost:8000"] == ("api", 8000)
+    assert places["localhost"] == ("api", 8001)
+    assert published_ports(project) == {80, 3000, 3001, 5000, 8000}
+    assert len(places) == 8
+
+
 @pytest.mark.parametrize(
     ("text", "address"),
     [
@@ -574,6 +603,8 @@ def test_every_other_published_port_is_listed_as_not_tested():
         "web on port 53/udp",
         "db on port 5432",
     ]
+    # Another part that the pages used is tested too.
+    assert "web on port 9000" not in untested_ports(project, ("web", 80), ("web", 9000))
 
 
 def test_the_same_port_of_another_service_is_not_tested():

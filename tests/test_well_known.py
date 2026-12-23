@@ -119,3 +119,15 @@ def test_one_line_with_an_equals_sign_is_not_a_settings_file(web):
 def test_an_address_without_an_answer_was_not_tested(web):
     web.pages["/metrics"] = (502, {"Server": "mitmproxy 1.0"}, "server closed connection")
     assert run(web).asked == 12
+
+
+def test_another_part_of_the_app_is_asked_too(web):
+    # An API on its own port is a server like any other, and often the one with the numbers.
+    def metrics(request):
+        there = request.headers["Host"] == "localhost:8000"
+        return EXAMPLES["/metrics"] if there else (404, {}, "")
+
+    web.pages["/metrics"] = metrics
+    result = run(web, logged_in=[get("http://localhost:8000/notes", COOKIE)])
+    assert found(result) == {"http://localhost:8000/metrics": Verdict.REVIEW}
+    assert result.asked == 2 * len(ADDRESSES)

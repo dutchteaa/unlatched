@@ -103,7 +103,8 @@ def shape(address: str) -> str:
     """Return the same text for pages that only differ in a number or a search word."""
     url = urlsplit(address)
     names = sorted(part.partition("=")[0] for part in url.query.split("&"))
-    return re.sub(r"[0-9a-f-]{8,}|\d+", "N", f"{url.path}#{url.fragment}") + "?" + "&".join(names)
+    page = re.sub(r"[0-9a-f-]{8,}|\d+", "N", f"{url.path}#{url.fragment}")
+    return f"{url.netloc}{page}?{'&'.join(names)}"
 
 
 def forward(port: int, target: tuple[str, int]) -> None:
@@ -134,11 +135,24 @@ def forward(port: int, target: tuple[str, int]) -> None:
     threading.Thread(target=serve, daemon=True).start()
 
 
+def forward_all(address: str, places: list[str], proxy: tuple[str, int]) -> None:
+    """Do that for the address that we open, and for the other parts of the app."""
+
+    def port(host: str) -> int:
+        return urlsplit(f"http://{host}").port or 80
+
+    forward(port(address), proxy)
+    for other in {port(host) for host in places} - {port(address)}:
+        with suppress(OSError):  # most apps never use these
+            forward(other, proxy)
+
+
 class Visitor:
     def __init__(self, browser, config: dict):
         self.browser = browser
         self.config = config
         self.base = f"http://{config['address']}"
+        self.places = {self.base, *(f"http://{host}" for host in config["places"])}
         self.canary = config["canary"]
         self.password = config["password"]
         self.user = "unlatched"
@@ -153,7 +167,8 @@ class Visitor:
         self.waiting = set()  # requests without an answer yet
         self.endless = set()  # addresses that never finish, such as live updates
         self.contacted = set()  # other servers that the pages load something from
-        self.missing = set()  # other ports on localhost that the pages ask for
+        self.asked = set()  # other addresses of the app that the pages ask for
+        self.missing = set()  # the same, but these are not in the compose file
         self.last_change = 0.0
         self.context = self.new_context()
         self.page = self.context.new_page()
@@ -194,11 +209,14 @@ class Visitor:
             dialog.dismiss()
 
     def on_request(self, request):
+        self.remember_part(request.url)
         if shape(request.url) not in self.endless:
             self.waiting.add(request)
             self.last_change = time.monotonic()
 
     def on_response(self, response):
+        if blocked := response.headers.get("x-unlatched-blocked"):
+            self.remember_part(blocked)
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
             self.on_answer(response.request)
@@ -214,10 +232,22 @@ class Visitor:
         if url.scheme in ("http", "https", "ws", "wss"):
             if url.hostname not in (None, "127.0.0.1", "localhost"):
                 self.contacted.add(url.hostname)
-            elif url.hostname:
-                place = url.netloc.rpartition("@")[2]  # without a name and password
-                if place != urlsplit(self.base).netloc:
-                    self.missing.add(f"{url.scheme}://{place}")
+            elif url.hostname and not self.is_ours(address):
+                # Without a name and password.
+                self.missing.add(f"{url.scheme}://{url.netloc.rpartition('@')[2]}")
+
+    def remember_part(self, address: str):
+        if self.is_ours(address) and not (address + "/").startswith(self.base + "/"):
+            self.asked.add(urlsplit(address).netloc.rpartition("@")[2].lower())
+
+    def is_ours(self, address: str) -> bool:
+        """Tell if this address leads to the app. It can have more than one part."""
+        try:
+            url = urlsplit(address)
+        except ValueError:  # an app can have broken links
+            return False
+        host = url.netloc.rpartition("@")[2].lower()
+        return url.scheme in ("http", "ws") and f"http://{host}" in self.places
 
     def on_answer(self, request):
         if request in self.waiting:
@@ -279,7 +309,7 @@ class Visitor:
     def find(self, pattern, root=None, visible=True, avoid=None):
         for info, control in self.controls(root):
             href = info["href"] or self.base
-            if not href.startswith((self.base, "javascript:")):
+            if not href.startswith("javascript:") and not self.is_ours(href):
                 continue  # another website, and the sandbox can't reach that
             text = info["label"] + " " + unquote(urlsplit(href).path)
             if (info["visible"] or not visible) and pattern.search(text):
@@ -299,7 +329,11 @@ class Visitor:
         return sum(info["kind"] == "password" and info["visible"] for info, _ in fields)
 
     def here(self) -> str:
-        return self.page.url.removeprefix(self.base) or "/"
+        """Return the address of this page, without the host if it is in the part that we open."""
+        url = self.page.url
+        return (
+            url.removeprefix(self.base) or "/" if (url + "/").startswith(self.base + "/") else url
+        )
 
     def time_left(self) -> bool:
         return time.monotonic() < self.deadline
@@ -419,6 +453,26 @@ class Visitor:
 
     # --- Getting in ---------------------------------------------------------
 
+    def first_look(self) -> dict:
+        """Open the start page, only to see which addresses the app uses."""
+        self.open("/")
+        return {"ok": True}
+
+    def start_over(self, address: str | None) -> dict:
+        """Become a new visitor, and open the app on this address from now on, if there is one.
+
+        A browser keeps files, and then only asks if they are still the same. After the first look
+        it would not really load them anymore, and then they don't count as public.
+        """
+        self.context.close()
+        if address:
+            self.config["address"] = address
+            self.base = f"http://{address}"
+        self.context = self.new_context()
+        self.page = self.context.new_page()
+        self.waiting.clear()
+        return {"ok": True}
+
     def before(self) -> dict:
         """Open everything that is meant for people without an account."""
         self.deadline = time.monotonic() + 60
@@ -476,7 +530,7 @@ class Visitor:
         answer = self.find_a_way_in()
         if not answer["ok"] and self.missing:
             needs = ", ".join(sorted(self.missing))
-            answer["why"] += f". Its pages also need {needs}, and we only open one part of the app"
+            answer["why"] += f". Its pages also need {needs}, which is not in the compose file"
         return answer
 
     def find_a_way_in(self) -> dict:
@@ -677,7 +731,7 @@ class Visitor:
         links = {}
         for info, _ in self.controls():
             href, label = info["href"], info["label"]
-            if not href or not href.startswith(self.base + "/"):
+            if not href or not self.is_ours(href):
                 continue
             if "#" in href and "#/" not in href and "#!" not in href:
                 href = href.partition("#")[0]
@@ -694,9 +748,13 @@ class Visitor:
 
     def fetch(self, address: str):
         """Open a file the way a page would, so it doesn't become a download."""
+        # On another port, the page may not read the answer, but the proxy still sees everything.
+        other = not address.startswith(self.base + "/")
+        options = {"credentials": "include", "mode": "no-cors"} if other else {}
         with suppress(Exception):
             self.page.evaluate(
-                "url => fetch(url).then(r => r.arrayBuffer()).then(() => 1)", address
+                "([url, options]) => fetch(url, options).then(r => r.arrayBuffer()).then(() => 1)",
+                [address, options],
             )
 
     def create_things(self, address: str):
@@ -913,12 +971,13 @@ def main():
     from playwright.sync_api import sync_playwright  # only exists inside the browser container
 
     config = json.loads(sys.stdin.readline())
-    port = urlsplit(f"http://{config['address']}").port or 80
-    forward(port, (config["proxy"], config["proxy_port"]))
+    forward_all(config["address"], config["places"], (config["proxy"], config["proxy_port"]))
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(args=["--disable-dev-shm-usage"])
         visitor = Visitor(browser, config)
         commands = {
+            "first look": visitor.first_look,
+            "start over": visitor.start_over,
             "before": visitor.before,
             "enter": visitor.enter,
             "before again": visitor.before_again,
@@ -930,12 +989,13 @@ def main():
         }
         print(json.dumps({"ok": True}), flush=True)
         for line in sys.stdin:
-            command = json.loads(line)["do"]
+            values = json.loads(line)
             try:
-                answer = commands[command]()
+                answer = commands[values.pop("do")](**values)
             except Exception as error:
                 answer = {"ok": False, "why": f"the automatic browser failed: {error}"}
             answer["contacted"] = sorted(visitor.contacted)
+            answer["asked"] = sorted(visitor.asked)
             print(json.dumps(answer), flush=True)
 
 

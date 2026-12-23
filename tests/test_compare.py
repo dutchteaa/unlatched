@@ -51,6 +51,7 @@ def difference(old, new):
         ("/s/ypGnQZqPtC", "/s/LrFxSkbfMv"),
         ("/s/bQRT-4Z0kN", "/s/x4Bt8Tu9yo"),
         ("/api/list?page=1&q=one", "/api/list?q=two&page=2"),
+        ("http://localhost:8000/notes/7", "http://localhost:8000/notes/12"),
     ],
 )
 def test_names_that_the_app_makes_up_do_not_matter(one, other):
@@ -67,6 +68,8 @@ def test_names_that_the_app_makes_up_do_not_matter(one, other):
         ("/s/release-notes-2", "/s/known-problems-2"),
         ("/api/oauth2callback", "/api/oauth2register"),
         ("/api/list", "/api/list?all=1"),
+        ("/api/list", "http://localhost:8000/api/list"),
+        ("http://localhost:8000/", "http://localhost:9000/"),
         ("/", "/api"),
     ],
 )

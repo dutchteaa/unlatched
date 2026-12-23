@@ -17,12 +17,14 @@ USERS, SESSIONS, PLANS = {}, set(), []
 
 # Without this script, there is no form to log in with.
 SCRIPT = """document.body.innerHTML += document.querySelector("template").innerHTML;"""
-WELCOME = f"""<template><form method="post" action="{OWN}/login">
+# Browsers keep this one, and then only ask if it is still the same.
+LOGO = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle r="9"/></svg>'
+WELCOME = f"""<img src="{OWN}/logo.svg"><template><form method="post" action="{OWN}/login">
 <input name="username" placeholder="Username">
 <input type="password" name="password" placeholder="Password">
 <button>Sign in</button> <button formaction="{OWN}/register">Register</button></form></template>
 <script src="{OWN}/app.js"></script>"""
-HOME = f"""<form method="post" action="{OWN}/plans"><input name="title" placeholder="Title">
+HOME = f"""<img src="{OWN}/logo.svg"><form method="post" action="{OWN}/plans"><input name="title" placeholder="Title">
 <button>Add</button></form>{{plans}}<p><a href="{OWN}/account">Account</a></p>
 <form method="post" action="{OWN}/logout"><button>Log out</button></form>"""
 
@@ -38,6 +40,10 @@ class Handler(BaseHTTPRequestHandler):
             self.go(self.path)
         elif self.path == "/app.js":
             self.answer(SCRIPT, kind="text/javascript")
+        elif self.path == "/logo.svg":
+            same = self.headers.get("If-None-Match") == '"logo-1"'
+            headers = [("ETag", '"logo-1"'), ("Cache-Control", "no-cache")]
+            self.answer("" if same else LOGO, 304 if same else 200, headers, "image/svg+xml")
         elif number and int(number[1]) < len(PLANS):
             self.answer(f"<h1>{escape(PLANS[int(number[1])])}</h1>")  # the bug
         elif self.path == "/" and not self.logged_in():

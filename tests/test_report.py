@@ -208,6 +208,22 @@ def test_an_app_with_its_own_address_can_be_checked_too(write):
     assert "start the app yourself, open http://localhost:3000/login in a private window" in text
 
 
+def test_a_finding_in_another_part_of_the_app_can_be_reproduced():
+    leak = result("http://localhost:8000/notes/7", Verdict.CONFIRMED, "the answer contains it")
+    metrics = Result("http://localhost:8000/metrics", Verdict.REVIEW, "numbers", None)
+    stranger = StrangerCheck(sign_up="yes", sign_up_page="http://localhost:8000/signup")
+    found = WellKnownCheck(results=[metrics], asked=26)
+    built = report([leak], own="localhost:3000", well_known=found, stranger=stranger)
+    text = " ".join(to_text(built).split())
+    assert "http://localhost:8000/notes/7 Try it" in text
+    assert f"curl {URL}/notes/7 -H 'Host: localhost:8000'" in text
+    assert f"curl {URL}/metrics -H 'Host: localhost:8000'" in text
+    assert "open http://localhost:8000/signup in a private window" in text
+    # Also if the page itself works on our address.
+    text = " ".join(to_text(report([], stranger=stranger)).split())
+    assert "start the app yourself, open http://localhost:8000/signup in a private" in text
+
+
 @pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
 def test_the_sign_up_address_has_no_credentials(write):
     stranger = StrangerCheck(sign_up="yes", sign_up_page="/signup?token=abc123&lang=en")

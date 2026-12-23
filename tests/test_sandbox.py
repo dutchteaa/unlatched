@@ -1,5 +1,9 @@
 """The isolation check and cleanup."""
 
+import contextlib
+import socket
+from types import SimpleNamespace
+
 import pytest
 from conftest import docker, docker_objects
 
@@ -91,3 +95,11 @@ def test_cleanup_removes_only_this_run(run_id, state_dir):
         sandbox.cleanup(run_id)  # a second time is harmless
     finally:
         sandbox.cleanup(other)
+
+
+def test_the_sandbox_never_gets_a_port_from_the_compose_file(monkeypatch):
+    # The proxy would send requests to our own address to another part of the app.
+    ports = iter([8000, 8001, 40000])
+    server = SimpleNamespace(getsockname=lambda: ("127.0.0.1", next(ports)))
+    monkeypatch.setattr(socket, "create_server", lambda *_: contextlib.nullcontext(server))
+    assert sandbox.free_port(avoid={8000, 8001}) == 40000

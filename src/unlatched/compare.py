@@ -12,6 +12,7 @@ from pathlib import Path
 
 from unlatched.browser import shape
 from unlatched.classify import Verdict
+from unlatched.record import split_address
 
 FORMAT = 2  # of the JSON report. Raise it when older reports can't be read the same way anymore
 
@@ -129,7 +130,9 @@ def place(path: str) -> str:
 
     Each run starts with an empty app, so the ids, file names and our own test text are different.
     """
-    return shape(re.sub(r"[\w-]{8,}", lambda word: "0" if _is_made_up(word[0]) else word[0], path))
+    host, path = split_address(path)
+    path = re.sub(r"[\w-]{8,}", lambda word: "0" if _is_made_up(word[0]) else word[0], path)
+    return host + shape(path)
 
 
 def _is_made_up(word: str) -> bool:

@@ -5,12 +5,14 @@ import getpass
 import os
 import signal
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
 from unlatched import automatic, sandbox
 from unlatched.automatic import AutomaticBrowser, StrangerCheck
+from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
 from unlatched.compose import (
     ComposeError,
@@ -22,8 +24,11 @@ from unlatched.compose import (
     build_sandbox,
     entry_candidates,
     find_real_addresses,
+    local_places,
+    other_ports,
     own_names,
     own_ports,
+    published_ports,
     untested_ports,
 )
 from unlatched.record import (
@@ -37,6 +42,7 @@ from unlatched.record import (
     load_lookups,
     load_recording,
     server_names,
+    split_address,
     split_by_phase,
     what_is_missing,
 )
@@ -50,6 +56,7 @@ from unlatched.replay import (
     check_other_account,
     check_well_known,
     find_own_address,
+    find_way_out,
     look_again,
 )
 from unlatched.report import Report, build_report, to_text
@@ -84,7 +91,8 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
     """Do one run. Nothing starts before the user has seen what will change."""
     parsed = sandbox.parse_compose(compose_file, options.env_file)
     run_id, canary = sandbox.new_run_id(), sandbox.new_canary()
-    port = sandbox.free_port()
+    # Not one from the compose file, because the proxy sees by the port which part you want.
+    port = sandbox.free_port(avoid=published_ports(parsed.project))
     public = f"127.0.0.1:{port}"
     settings = {
         "compose_dir": compose_file.absolute().parent,
@@ -101,10 +109,10 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         raise KeyboardInterrupt
 
     entry = _choose_entry(person, parsed.project, options)
-    ports = own_ports(parsed.project, entry)
+    places = local_places(parsed.project, entry)
     replacements = {(a.service, a.key): a.suggestion for a in addresses}
     if options.manual:
-        addresses = find_real_addresses(parsed.project, public, ports)
+        addresses = find_real_addresses(parsed.project, public, own_ports(parsed.project, entry))
         replacements = _ask_replacements(person, addresses)
     built = build_sandbox(parsed.project, **settings, replacements=replacements)
     user = f"{os.getuid()}:{os.getgid()}"
@@ -117,6 +125,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         canary=canary,
         entry=entry,
         port=port,
+        places=places,
     )
     notes = sandbox.lookups_file(run_id).parent
     compose = add_dns(compose, run_id=run_id, script=sandbox.LOOKUPS, notes=notes, user=user)
@@ -141,17 +150,18 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
         ]
         images = {name: s["image"] for name, s in built.compose["services"].items()}
-        own = find_own_address(Replayer(f"http://{public}"), all_settings(built.compose), ports)
-        test = _Test(person, run_id, port, canary, options, logins, own_names(compose), images, own)
-        skipped_ports = untested_ports(parsed.project, entry)
-        report = test.run(compose_file, preview, started, skipped_ports)
+        parts = Parts(run_id, port, parsed.project, entry, all_settings(built.compose))
+        test = _Test(
+            person, run_id, port, canary, options, logins, own_names(compose), images, parts
+        )
+        report = test.run(compose_file, preview, started)
         finished = True
     finally:
         if options.keep and finished:
             person.show(f"\nThe app keeps running on http://{public}")
-            if own:
+            if parts.own:
                 person.show("Only use the commands from the report there.")
-                _show_other_place(person, own)
+                _show_other_place(person, parts.own)
             else:
                 _show_tunnel(person, port)
             person.show(f"Remove it with: unlatched clean {run_id}")
@@ -166,6 +176,57 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
 
 class CannotEnter(Exception):
     """The automatic browser found no way in."""
+
+
+class Parts:
+    """The addresses on localhost that lead to the app. It can have more than one part.
+
+    The automatic browser can use all of them, because its container has a localhost of its own.
+    """
+
+    def __init__(
+        self, run_id: str, port: int, project: dict, entry: tuple[str, int], settings: str
+    ):
+        self.run_id = run_id
+        self.url = f"http://127.0.0.1:{port}"
+        self.project = project
+        self.entry = entry
+        self.settings = settings  # the values of all environment variables
+        self.places = local_places(project, entry)
+        self.ready: set[str] = set()
+        self.own: str | None = None  # what the browser has to open, if our address is not enough
+        self.find_own()
+
+    def find_own(self, asked: Iterable[str] = ()) -> bool:
+        """Look for the address that the app needs. Return True if there is a new one."""
+        if self.own:
+            return False
+        ports, others = own_ports(self.project, self.entry), other_ports(self.project, self.entry)
+        self.own = find_own_address(Replayer(self.url), self.settings, ports, others, asked)
+        return bool(self.own)
+
+    def way_out(self) -> str | None:
+        """Return where the app can send someone's own browser, if that is not the sandbox."""
+        ports = [*own_ports(self.project, self.entry), *other_ports(self.project, self.entry)]
+        return find_way_out(Replayer(self.url), self.settings, ports)
+
+    def wait_for(self, asked: set[str]) -> list[str]:
+        """Wait for the parts that the pages ask for. Return the new ones."""
+        others = {host for host, container in self.places.items() if container != self.entry}
+        new = sorted((asked & others) - self.ready)
+        for host in new:
+            # Go on if it never answers. The pages may be able to do without it.
+            with contextlib.suppress(SandboxError):
+                service = self.places[host][0]
+                sandbox.wait_until_ready(self.run_id, self.url, service, timeout=60, host=host)
+        self.ready.update(new)
+        return new
+
+    def untested(self, results: list[Result]) -> list[str]:
+        """List the ports in the compose file that none of these results are about."""
+        hosts = {split_address(r.path)[0] for r in results if r.verdict != Verdict.SKIPPED}
+        tested = [self.places[host] for host in hosts if host in self.places]
+        return untested_ports(self.project, self.entry, *tested)
 
 
 class Recording:
@@ -189,7 +250,7 @@ class Recording:
 
 
 class _Test:
-    def __init__(self, person, run_id, port, canary, options, compose_logins, names, images, own):
+    def __init__(self, person, run_id, port, canary, options, compose_logins, names, images, parts):
         self.person = person
         self.run_id = run_id
         self.port = port
@@ -198,12 +259,10 @@ class _Test:
         self.compose_logins = compose_logins
         self.names = names  # of the containers in the sandbox
         self.images = images  # by service
-        self.own = own  # the address that the app needs, if it doesn't work on every address
+        self.parts = parts
         self.recording = Recording(run_id)
 
-    def run(
-        self, compose_file: Path, preview: Sandbox, started: float, skipped_ports: list[str]
-    ) -> Report:
+    def run(self, compose_file: Path, preview: Sandbox, started: float) -> Report:
         with contextlib.ExitStack() as stack:
             visitor = self.get_in(stack)
             replayer = Replayer(f"http://127.0.0.1:{self.port}")
@@ -252,7 +311,7 @@ class _Test:
                 {"service": name, "image": image, "digest": sandbox.image_digest(image)}
                 for name, image in self.images.items()
             ],
-            untested_ports=skipped_ports,
+            untested_ports=self.parts.untested(logged_out.results),
             own=visitor.own or "",
         )
         if old := self.options.compare:
@@ -269,12 +328,13 @@ class _Test:
                 self.run_id,
                 self.port,
                 self.canary,
-                own=self.own,
+                own=self.parts.own,
+                places=self.parts.places,
                 login=self.options.login,
                 compose_logins=self.compose_logins,
             )
             stack.enter_context(browser)
-            visitor = ByBrowser(self.person, self.recording, browser, self.own)
+            visitor = ByBrowser(self.person, self.recording, browser, self.parts)
             try:
                 visitor.use_the_app()
                 return visitor
@@ -290,7 +350,8 @@ class _Test:
                 self.person.show("Please do it yourself, in your own browser. If your account")
                 self.person.show(f"already exists, try {browser.user} with {browser.password}")
                 self.recording.phases.clear()
-        visitor = ByHand(self.person, self.recording, self.port, self.canary, self.own)
+        way_out = self.parts.way_out()
+        visitor = ByHand(self.person, self.recording, self.port, self.canary, way_out)
         visitor.use_the_app()
         return visitor
 
@@ -312,28 +373,65 @@ class ByBrowser:
         person: Person,
         recording: Recording,
         browser: AutomaticBrowser,
-        own: str | None = None,
+        parts: Parts,
     ):
         self.person = person
         self.recording = recording
         self.browser = browser
-        self.own = own
+        self.parts = parts
+
+    @property
+    def own(self) -> str | None:
+        return self.parts.own
 
     @property
     def contacted(self) -> list[str]:
         return server_names(self.browser.contacted)
 
-    def do(self, command: str) -> dict:
-        answer = self.browser.do(command)
+    def do(self, command: str, **values) -> dict:
+        answer = self.browser.do(command, **values)
         if not answer["ok"]:
             raise CannotEnter(answer["why"])
         return answer
 
     def use_the_app(self) -> None:
         if self.own:
-            self.person.show(f"\nThis app uses http://{self.own} as its own address. The automatic")
-            self.person.show("browser opens that one inside the sandbox, not on this machine.")
+            self.show_own()
+        self.do("first look")
+        self.follow_the_pages()
+        try:
+            self.get_in()
+        except CannotEnter:
+            # With some apps, only the login itself shows which address they need.
+            if not self.follow_the_pages():
+                raise
+            self.recording.phases.clear()
+            self.get_in()
+        self.person.show("Saving test data and clicking around. This can take a few minutes...")
+        self.recording.start(LOGGED_IN, "account 1")
+        done = self.do("use")
+        self.person.show(
+            f"  opened {done['pages']} pages, sent {done['made']} forms, "
+            f"uploaded {done['uploads']} files"
+        )
+
+    def follow_the_pages(self) -> bool:
+        """Get ready what the pages ask for. Return True if that changed something."""
+        new = self.parts.wait_for(self.browser.asked)
+        if new:
+            self.person.show(f"\nIts pages also use {', '.join(f'http://{host}' for host in new)}.")
+        moved = self.browser.asked and self.parts.find_own(self.browser.asked)
+        if moved:
+            self.show_own()
+        return bool(new or moved)
+
+    def show_own(self) -> None:
+        self.person.show(f"\nThis app uses http://{self.own} as its own address. The automatic")
+        self.person.show("browser opens that one inside the sandbox, not on this machine.")
+
+    def get_in(self) -> None:
         self.person.show("\nOpening the app as a new visitor...")
+        self.do("start over", address=self.own)
         self.recording.start(BEFORE_LOGIN)
         setup = self.do("before")["setup"]
         self.person.show("Trying to get in...")
@@ -345,13 +443,6 @@ class ByBrowser:
             self.do("pause")
             self.recording.start(BEFORE_LOGIN)
             self.do("before again")
-        self.person.show("Saving test data and clicking around. This can take a few minutes...")
-        self.recording.start(LOGGED_IN, "account 1")
-        done = self.do("use")
-        self.person.show(
-            f"  opened {done['pages']} pages, sent {done['made']} forms, "
-            f"uploaded {done['uploads']} files"
-        )
 
     def log_out(self) -> str | None:
         """Log out. Return why that did not work, if it didn't."""
@@ -391,18 +482,18 @@ class ByHand:
         recording: Recording,
         port: int,
         canary: str,
-        own: str | None = None,
+        way_out: str | None = None,
     ):
-        self.leads_to = own
+        self.way_out = way_out
         self.person = person
         self.recording = recording
         self.port = port
         self.canary = canary
 
     def use_the_app(self) -> None:
-        if self.leads_to:
+        if self.way_out:
             self.person.show()
-            _show_other_place(self.person, self.leads_to)
+            _show_other_place(self.person, self.way_out)
             self.person.show("So this test may not work well in your own browser.")
             if not self.person.confirm("Go on anyway?"):
                 raise KeyboardInterrupt

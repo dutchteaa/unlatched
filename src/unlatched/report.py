@@ -15,7 +15,7 @@ from unlatched.browser import REFUSED
 from unlatched.classify import Result, Verdict
 from unlatched.compare import FORMAT, Check, Comparison, Page
 from unlatched.compose import Change
-from unlatched.record import CHANGES, LIVE, Contacted
+from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
     ListingCheck,
     LoggedOutCheck,
@@ -131,8 +131,9 @@ class Finding:
     def curl(self) -> str:
         if self.steps:
             return ""
-        host = f" -H 'Host: {self.own}'" if self.own else ""
-        return f"curl {shlex.quote(self.url + self.paths[0])}{host}{self.login}"
+        part, path = split_address(self.paths[0])
+        host = f" -H 'Host: {part or self.own}'" if part or self.own else ""
+        return f"curl {shlex.quote(self.url + path)}{host}{self.login}"
 
 
 @dataclass
@@ -197,7 +198,7 @@ def build_report(
         *_group(Check.SHARING, shared, url, SHARED, SHARED, login),
     ]
     for kind, text in WELL_KNOWN.items():
-        open_now = [r for r in well_known.results if KINDS[r.path] == kind]
+        open_now = [r for r in well_known.results if KINDS[split_address(r.path)[1]] == kind]
         findings += _group(Check.WELL_KNOWN, open_now, url, text, text)
     if logout.still_open:
         reason = f"{len(logout.still_open)} of {logout.tested} private pages still open"
@@ -207,9 +208,7 @@ def build_report(
         login = f" -H '{logout.credential}: <your-{secret}>'"
         old_session = (*OLD_SESSION, reason, logout.still_open, Check.LOGOUT, url, login)
         findings.append(Finding(Verdict.CONFIRMED, *old_session))
-    # In the user's own browser, the sandbox can't be on the address of the app itself.
-    place = f"start the app yourself, open http://{own}" if own else f"open {url}"
-    findings += _as_a_stranger(stranger, url, place)
+    findings += _as_a_stranger(stranger, url, own)
     findings = [replace(finding, own=own) for finding in findings]
     findings.sort(key=lambda f: f.verdict != Verdict.CONFIRMED)
 
@@ -272,19 +271,27 @@ def _closed(logout: LogoutCheck, stranger: StrangerCheck, others: OtherAccountCh
     return {check for check, is_closed in closed.items() if is_closed}
 
 
-def _as_a_stranger(stranger: StrangerCheck, url: str, place: str) -> list[Finding]:
+def _as_a_stranger(stranger: StrangerCheck, url: str, own: str) -> list[Finding]:
     """A form can't be sent with one curl command, so these say what to do in a browser."""
+
+    def place(page: str) -> str:
+        part, path = split_address(page)
+        if not part and not own:
+            return f"open {url}{path}"
+        # In the user's own browser, the sandbox can't be on the address of the app itself.
+        return f"start the app yourself, open http://{part or own}{path}"
+
     findings = []
     if stranger.login:
         page = without_credentials(stranger.login_page, secrets=set())
-        steps = f"{place}{page} in a private window and log in with {stranger.login}"
+        steps = f"{place(page)} in a private window and log in with {stranger.login}"
         reason = f"{stranger.login} works"
         known_login = (*KNOWN_LOGIN, reason, [page], Check.LOGIN, url)
         findings.append(Finding(Verdict.CONFIRMED, *known_login, steps=steps))
     if stranger.sign_up:
         # Never confirmed: it is how many apps are meant to work, and only the user can tell.
         page = without_credentials(stranger.sign_up_page, secrets=set())
-        steps = f"{place}{page} in a private window and make up a name and password"
+        steps = f"{place(page)} in a private window and make up a name and password"
         sign_up = (*OPEN_SIGN_UP, stranger.sign_up, [page], Check.SIGN_UP, url)
         findings.append(Finding(Verdict.REVIEW, *sign_up, steps=steps))
     return findings

@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -156,6 +157,7 @@ class AutomaticBrowser:
         canary: str,
         *,
         own: str | None = None,
+        places: Iterable[str] = (),
         login: tuple[str, str] | None = None,
         compose_logins: list[tuple[str, str]] | None = None,
     ):
@@ -164,6 +166,7 @@ class AutomaticBrowser:
             # This container has a localhost of its own, so there an app can have the address
             # that it needs. On this machine, the live app can be on that port.
             "address": own or f"127.0.0.1:{port}",
+            "places": list(places),  # all other addresses on localhost that lead to the app
             "proxy": PROXY_SERVICE,
             "proxy_port": PROXY_PORT,
             "canary": canary,
@@ -192,6 +195,7 @@ class AutomaticBrowser:
         self.log = run_dir(run_id) / "browser.log"
         self.answers: queue.Queue = queue.Queue()
         self.contacted: set[str] = set()  # other servers that the pages load something from
+        self.asked: set[str] = set()  # the ones in `places` that the pages asked for
 
     def __enter__(self):
         with self.log.open("w") as log:
@@ -221,10 +225,11 @@ class AutomaticBrowser:
         except subprocess.TimeoutExpired:
             self.process.kill()  # cleanup removes the container
 
-    def do(self, command: str, timeout: float = 300) -> dict:
+    def do(self, command: str, timeout: float = 300, **values) -> dict:
         """Run one command. The answer always has `ok`, and `why` if it did not work."""
-        answer = self._send({"do": command}, timeout)
+        answer = self._send({"do": command, **values}, timeout)
         self.contacted.update(answer.pop("contacted", []))
+        self.asked.update(answer.pop("asked", []))
         return answer
 
     def _send(self, message: dict, timeout: float) -> dict:

@@ -5,6 +5,7 @@ may be copied. The input is the output of `docker compose config --format json`,
 writes every `$` as `$$`. We leave that as it is, because our own file is read by Compose again.
 """
 
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -393,15 +394,52 @@ _LOCAL = re.compile(
 
 def own_ports(project: dict, entry: tuple[str, int]) -> list[int]:
     """List the ports that people use for this service: the published ones, and the one inside."""
-    name, target = entry
-    published = [
-        int(port["published"])
-        for port in project["services"][name].get("ports") or []
-        if int(port["target"]) == target
-        and port.get("protocol", "tcp") == "tcp"
-        and str(port.get("published", "")).isdigit()
+    published = [port for port, container in _published(project) if container == entry]
+    # The same number can be published for another service, and then it leads there.
+    inside = [entry[1]] if entry[1] not in other_ports(project, entry) else []
+    return list(dict.fromkeys([*published, *inside]))
+
+
+def other_ports(project: dict, entry: tuple[str, int]) -> dict[int, tuple[str, int]]:
+    """Return the published ports of the other parts of the app, and the container behind each.
+
+    Some apps have their pages on one port, and an API that those pages use on another one.
+    """
+    mine = {port for port, container in _published(project) if container == entry}
+    return {
+        port: container
+        for port, container in reversed(_published(project))  # the first one wins
+        if port not in mine and container != entry and container[1] not in NOT_A_WEBSITE
+    }
+
+
+def published_ports(project: dict) -> set[int]:
+    return {port for port, _ in _published(project)}
+
+
+def _published(project: dict) -> list[tuple[int, tuple[str, int]]]:
+    """List every published port with a fixed number, and where it leads: a service and a port."""
+    return [
+        (int(port["published"]), (name, int(port["target"])))
+        for name, service in project["services"].items()
+        for port in service.get("ports") or []
+        if port.get("protocol", "tcp") == "tcp" and str(port.get("published", "")).isdigit()
     ]
-    return list(dict.fromkeys([*published, target]))
+
+
+def local_places(project: dict, entry: tuple[str, int]) -> dict[str, tuple[str, int]]:
+    """Map each address on localhost, such as `localhost:3000`, to the container behind it."""
+    ports = {**dict.fromkeys(own_ports(project, entry), entry), **other_ports(project, entry)}
+    return {
+        local_host(name, port): container
+        for port, container in ports.items()
+        for name in ("localhost", "127.0.0.1")
+    }
+
+
+def local_host(name: str, port: int) -> str:
+    """Write an address the way browsers do, which leave out port 80."""
+    return name if port == 80 else f"{name}:{port}"
 
 
 def local_address(text: str, ports: list[int]) -> str | None:
@@ -411,7 +449,7 @@ def local_address(text: str, ports: list[int]) -> str | None:
     because those lead to another part of the app.
     """
     found = [
-        (ports.index(port), match["host"].lower() + ("" if port == 80 else f":{port}"))
+        (ports.index(port), local_host(match["host"].lower(), port))
         for match in _LOCAL.finditer(text)
         if (port := int(match["port"] or 80)) in ports
     ]
@@ -442,8 +480,8 @@ def entry_candidates(
     return pages or candidates
 
 
-def untested_ports(project: dict, entry: tuple[str, int]) -> list[str]:
-    """List the published ports that this run doesn't open, such as a page to manage the database.
+def untested_ports(project: dict, *tested: tuple[str, int]) -> list[str]:
+    """List the published ports that this run didn't test, such as a page to manage the database.
 
     Also the ones that are not a website, because the user should know that nobody looked at them.
     """
@@ -455,7 +493,7 @@ def untested_ports(project: dict, entry: tuple[str, int]) -> list[str]:
     return [
         f"{name} on port {number}" + ("" if protocol == "tcp" else f"/{protocol}")
         for name, number, protocol in dict.fromkeys(ports)
-        if (name, number, protocol) != (*entry, "tcp")
+        if protocol != "tcp" or (name, number) not in tested
     ]
 
 
@@ -488,8 +526,12 @@ def add_proxy(
     canary: str,
     entry: tuple[str, int],
     port: int,
+    places: dict[str, tuple[str, int]] | None = None,
 ) -> dict:
     """Return the compose file with our proxy added: the only way in, and no way out.
+
+    `places` maps addresses on localhost to containers. The proxy looks at the `Host` header, so
+    one port on this machine is enough for all parts of the app.
 
     `user` is the "uid:gid" of the person who runs unlatched. The recordings hold working
     sessions, so the proxy writes them as that person into a folder nobody else can open.
@@ -520,6 +562,7 @@ def add_proxy(
         ],
         "environment": {
             "UNLATCHED_UPSTREAM": f"{service}:{service_port}",
+            "UNLATCHED_PLACES": _escape(json.dumps(places or {})),
             "UNLATCHED_CANARY": canary,
             "UNLATCHED_RECORDING": f"/unlatched/recordings/{RECORDING_NAME}",
         },

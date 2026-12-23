@@ -7,6 +7,8 @@ from email.utils import parsedate_to_datetime
 from enum import Enum
 from urllib.parse import quote, unquote
 
+from unlatched.record import split_address
+
 REDIRECTS = (301, 302, 303, 307, 308)
 REFUSALS = (401, 403, 404)
 
@@ -123,8 +125,9 @@ def same_page(answer: Answer, samples: list[Answer], also_ignore: list[str] | No
 
 def _address_forms(path: str) -> set[str]:
     """List how a page can write its own address: in full, only the name, and escaped."""
+    full, path = path, split_address(path)[1]
     without_query = path.partition("?")[0]
-    forms = {path, without_query, without_query.rstrip("/").rpartition("/")[2]}
+    forms = {full, path, without_query, without_query.rstrip("/").rpartition("/")[2]}
     forms |= {part.partition("=")[2] for part in path.partition("?")[2].split("&")}
     forms |= {unquote(form) for form in forms}
     forms |= {quote(form, safe="") for form in forms} | {quote(form) for form in forms}

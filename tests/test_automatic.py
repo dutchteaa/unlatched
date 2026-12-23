@@ -5,6 +5,7 @@ import io
 import re
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -27,8 +28,9 @@ from unlatched.automatic import (
 )
 from unlatched.classify import Verdict
 from unlatched.compare import compare, load_report
+from unlatched.compose import LABEL
 from unlatched.record import Contacted
-from unlatched.run import Options, run_app
+from unlatched.run import ByBrowser, CannotEnter, Options, Parts, run_app
 from unlatched.sandbox import SandboxError
 
 APPS = Path(__file__).parent / "apps"
@@ -75,6 +77,8 @@ def test_pages_that_are_all_alike_have_the_same_shape():
     assert shape("http://a/notes") != shape("http://a/notes?q=one")
     assert shape("http://a/#/notes/1") == shape("http://a/#/notes/2")
     assert shape("http://a/#/notes") != shape("http://a/#/files")
+    # Another part of the app is on another port.
+    assert shape("http://localhost:3000/") != shape("http://localhost:8000/")
 
 
 @pytest.mark.parametrize(
@@ -97,6 +101,7 @@ def test_requests_to_other_servers_are_remembered(address, failure, contacted):
     visitor = object.__new__(browser.Visitor)
     visitor.contacted, visitor.on_answer = set(), lambda request: None
     visitor.base, visitor.missing = "http://127.0.0.1:4000", set()
+    visitor.places = {visitor.base}
     visitor.on_failure(SimpleNamespace(url=address, failure=failure))
     assert visitor.contacted == contacted
 
@@ -105,16 +110,111 @@ def test_an_app_that_needs_another_port_says_so_when_nobody_gets_in(monkeypatch)
     # For example a page that gets everything from an API in another container.
     visitor = object.__new__(browser.Visitor)
     visitor.base, visitor.missing, visitor.contacted = "http://localhost:3000", set(), set()
+    visitor.places = {visitor.base, "http://localhost:8000"}
     visitor.on_answer = lambda request: None
     monkeypatch.setattr(browser.Visitor, "find_a_way_in", lambda self: {"ok": False, "why": "no"})
     assert visitor.enter() == {"ok": False, "why": "no"}
-    for url in ("http://localhost:3000/a", "http://me:secret@localhost:9000/b?token=1"):
+    ours = ["http://localhost:3000/a", "http://localhost:8000/a"]
+    for url in (*ours, "http://me:secret@localhost:9000/b?token=1"):
         visitor.on_failure(SimpleNamespace(url=url, failure="net::ERR_CONNECTION_REFUSED"))
     why = visitor.enter()["why"]
     assert "http://localhost:9000" in why
     assert "3000" not in why
+    assert "8000" not in why
     assert "token" not in why
     assert "secret" not in why
+
+
+def test_the_parts_that_a_page_asks_for_are_remembered():
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.asked = "http://localhost", set()
+    visitor.places = {"http://localhost", "http://localhost:8000", "http://localhost:9000"}
+    for url in (
+        "http://localhost/a",
+        "http://LOCALHOST:8000",
+        "ws://localhost:9000/live",
+        "https://localhost:8000/a",
+        "http://localhost:80001/a",
+        "http://localhost:8000.example.com/a",
+        "data:text/plain,x",
+        "http://[not-an-address",
+    ):
+        visitor.remember_part(url)
+    assert visitor.asked == {"localhost:8000", "localhost:9000"}
+
+
+def test_a_page_in_another_part_is_remembered_with_its_address():
+    visitor = object.__new__(browser.Visitor)
+    visitor.base = "http://localhost"
+    visitor.page = SimpleNamespace(url="http://localhost/login?next=/")
+    assert visitor.here() == "/login?next=/"
+    visitor.page.url = "http://localhost:8000/login"
+    assert visitor.here() == "http://localhost:8000/login"
+
+
+def test_a_port_that_is_taken_in_the_browser_container_is_not_the_end():
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        taken = server.getsockname()[1]
+        main, proxy = f"localhost:{sandbox.free_port()}", ("127.0.0.1", 1)
+        browser.forward_all(main, [f"localhost:{taken}", f"127.0.0.1:{taken}"], proxy)
+        # Without the address that we open, nothing works.
+        with pytest.raises(OSError):
+            browser.forward_all(f"localhost:{taken}", [], proxy)
+
+
+def test_waiting_for_the_parts_that_the_pages_ask_for(monkeypatch):
+    asked = []
+    monkeypatch.setattr(sandbox, "wait_until_ready", lambda *a, host, **_: asked.append(host))
+    parts = object.__new__(Parts)
+    parts.run_id, parts.url, parts.entry, parts.ready = "r", "http://a", ("web", 80), set()
+    parts.places = {"localhost:3000": ("web", 80), "localhost:8000": ("api", 80)}
+    # A page can also mention the address of the sandbox itself.
+    hosts = {"localhost:3000", "localhost:8000", "127.0.0.1:4000"}
+    assert parts.wait_for(hosts) == asked == ["localhost:8000"]
+    assert parts.wait_for(hosts) == []
+
+
+class LateBrowser:
+    """An app that only shows after you try to log in that it needs another part."""
+
+    def __init__(self, works):
+        self.asked, self.done, self.works, self.address = set(), [], works, None
+
+    def do(self, command, **values):
+        self.done.append(command)
+        ok = command != "enter" or (self.works and self.address == "localhost:3000")
+        self.address = values.get("address", self.address)
+        if command == "enter":
+            self.asked.add("localhost:8000")
+        return {"ok": ok, "why": "no login", "how": "", "setup": False} | dict.fromkeys(
+            ("pages", "made", "uploads"), 1
+        )
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_a_login_that_needs_another_part_is_tried_once_more(monkeypatch, works):
+    parts = object.__new__(Parts)
+    parts.own, parts.wait_for = None, lambda asked: sorted(asked)
+
+    def find_own(asked):
+        first = parts.own is None
+        parts.own = "localhost:3000"
+        return first
+
+    parts.find_own = find_own
+    recording = SimpleNamespace(phases=[], start=lambda *phase: recording.phases.append(phase))
+    late = LateBrowser(works)
+    visitor = ByBrowser(FakePerson(), recording, late, parts)
+    if works:
+        visitor.use_the_app()
+        # What the first try recorded doesn't count.
+        assert [phase[0] for phase in recording.phases].count("before login") == 1
+    else:
+        with pytest.raises(CannotEnter):
+            visitor.use_the_app()
+    # Each time as a new visitor: a browser doesn't load everything twice.
+    one_try = ["start over", "before", "enter"]
+    assert late.done == ["first look", *one_try, *one_try, *(["use"] if works else [])]
 
 
 def test_signing_up_is_tried_again_after_a_setup_page():
@@ -234,6 +334,7 @@ def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
     # With our password, it could end up in our account and look like someone new.
     monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))
     config = {"address": "a", "canary": "c", "password": "ours", "only_given": False}
+    config["places"] = []
     first = browser.Visitor(None, {**config, "given_logins": [], "common_logins": []})
     first.names = ["owner"]
     guest = first.someone_else()
@@ -466,6 +567,40 @@ def test_an_app_that_only_works_on_its_own_address_is_tested_completely(state_di
             shlex.split(finding.curl), capture_output=True, text=True, timeout=30, check=True
         )
         assert re.search(r"<h1>unlatched-[0-9a-f]{8}</h1>", answer.stdout)
+    finally:
+        for run in state_dir.iterdir():
+            sandbox.cleanup(run.name)
+
+
+@pytest.mark.docker
+def test_an_app_with_an_api_on_another_port_is_tested_completely(state_dir):
+    person = FakePerson(interactive=False)
+    try:
+        options = Options(service="web", keep=True)
+        report = run_app(APPS / "apart" / "docker-compose.yml", person, options)
+        assert "pages also use http://localhost:8000" in person.screen
+        assert "uses http://localhost:3000 as its own address" in person.screen
+        assert "created an account" in person.screen
+        assert report.canary_seen
+        assert "the old session stopped working" in report.logout
+        # Everything that matters is in the other part.
+        api = "http://localhost:8000"
+        results = {(p.path, p.result) for p in report.pages}
+        assert {(f"{api}/me", "protected"), (f"{api}/recipes/0", "protected")} <= results
+        assert report.untested_ports == []
+        [finding] = report.findings
+        assert finding.verdict == Verdict.CONFIRMED
+        assert all(path.startswith(f"{api}/print/") for path in finding.paths)
+        answer = subprocess.run(
+            shlex.split(finding.curl), capture_output=True, text=True, timeout=30, check=True
+        )
+        assert re.search(r"<h1>unlatched-[0-9a-f]{8}</h1>", answer.stdout)
+        # On this machine, port 8000 can be the live app. We only open one port, and not that one.
+        [folder] = state_dir.iterdir()
+        ports = docker("ps", "--filter", f"label={LABEL}={folder.name}", "--format", "{{.Ports}}")
+        [ours] = re.findall(r"\S+->", ports)
+        assert re.fullmatch(r"127\.0\.0\.1:\d+->", ours)
+        assert ours not in ("127.0.0.1:3000->", "127.0.0.1:8000->")
     finally:
         for run in state_dir.iterdir():
             sandbox.cleanup(run.name)

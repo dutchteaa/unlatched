@@ -11,6 +11,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from collections.abc import Container
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -276,10 +277,13 @@ def _host_addresses(bridge: str) -> list[dict]:
 # --- Starting ---------------------------------------------------------------
 
 
-def free_port() -> int:
+def free_port(avoid: Container[int] = ()) -> int:
     """Pick the port before starting, so we can suggest the address as a replacement."""
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        return server.getsockname()[1]
+    while True:
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            port = server.getsockname()[1]
+        if port not in avoid:
+            return port
 
 
 def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
@@ -350,14 +354,20 @@ def _make_volumes_writable(run_id: str) -> None:
     )
 
 
-def wait_until_ready(run_id: str, url: str, service: str, timeout: float = 120) -> None:
-    """Wait until the app answers through the proxy. Until then the proxy says 502."""
+def wait_until_ready(
+    run_id: str, url: str, service: str, timeout: float = 120, host: str | None = None
+) -> None:
+    """Wait until the app answers through the proxy. Until then the proxy says 502.
+
+    `host` is the address of another part of the app, such as `localhost:8000`.
+    """
     deadline = time.monotonic() + timeout
+    # The first header keeps our own requests out of the recording.
+    headers = {REPLAY_HEADER: "1", **({"Host": host} if host else {})}
     while time.monotonic() < deadline:
         with contextlib.suppress(httpx.TransportError):
             # trust_env=False: never send this through a proxy from the user's settings.
-            # The header keeps our own requests out of the recording.
-            response = httpx.get(url, timeout=5, trust_env=False, headers={REPLAY_HEADER: "1"})
+            response = httpx.get(url, timeout=5, trust_env=False, headers=headers)
             if response.status_code not in (502, 503, 504):
                 return
         for name in (service, PROXY_SERVICE):
