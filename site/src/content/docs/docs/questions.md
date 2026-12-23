@@ -63,4 +63,4 @@ Yes, AI wrote most of the code. The maker designed the sandbox and the rules it 
 
 ## I found a mistake in unlatched
 
-Please [open an issue](https://github.com/dutchteaa/unlatched/issues). Leave out findings about real apps, because everyone can read it.
+Please [fill in the form](https://github.com/dutchteaa/unlatched/issues/new?template=bug.yml). You can name the app that unlatched has trouble with, but leave out what it found in that app, because everyone can read it.

@@ -5,21 +5,21 @@ body:
   - type: markdown
     attributes:
       value: |
-        **This page is public.** Leave out what unlatched found in a real app, and the name of that app. Tell its makers instead, privately.
+        **This page is public.** You can name the app that unlatched has trouble with, but leave out what unlatched found in it. Tell that to its makers instead, privately.
 
         Is it a security problem in unlatched itself? Then [report it privately](https://github.com/dutchteaa/unlatched/security/advisories/new).
   - type: textarea
     id: what
     attributes:
       label: What happened?
-      description: What did you do, and what did you expect? Is an app hard to get into? Then describe its login page in general words, such as "the password field is on a second page".
+      description: What did you do, and what did you expect? Is an app hard to get into? Then name it and describe its login page, such as "the password field is on a second page".
     validations:
       required: true
   - type: textarea
     id: screen
     attributes:
       label: What is on your screen?
-      description: Copy the text from the terminal. Take out passwords, and names and addresses from the app.
+      description: Copy the text from the terminal. Take out passwords, your own addresses and what unlatched found.
       render: text
     validations:
       required: true
@@ -27,7 +27,7 @@ body:
     id: compose
     attributes:
       label: The compose file
-      description: Only if the app doesn't start. A small part that shows the problem is enough. Take out passwords, your own addresses and the name of the app.
+      description: Only if the app doesn't start. A small part that shows the problem is enough. Take out passwords and your own addresses.
       render: yaml
   - type: input
     id: unlatched
