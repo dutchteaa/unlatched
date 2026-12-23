@@ -11,6 +11,8 @@
 </p>
 
 <p align="center">
+  <a href="https://dutchteaa.github.io/unlatched/">Website</a> |
+  <a href="https://dutchteaa.github.io/unlatched/docs/">Docs</a> |
   <a href="#quickstart">Quickstart</a> |
   <a href="#how-it-works">How it works</a> |
   <a href="#what-it-finds">What it finds</a> |
@@ -210,6 +212,7 @@ uv run ruff check . && uv run ruff format .
 
 | Where | What |
 | --- | --- |
+| [site](site) | The website and the docs |
 | [tests/apps/leaky](tests/apps/leaky) | A small app with a mistake for every check. unlatched must find them all |
 | [tests/apps/tight](tests/apps/tight) | The same app without the mistakes. unlatched must stay silent |
 | [tests/apps/awkward](tests/apps/awkward) | An app without mistakes that is hard for a browser to use |

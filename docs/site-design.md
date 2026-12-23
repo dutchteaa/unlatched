@@ -1,6 +1,6 @@
 # Design: the unlatched website
 
-Status: waiting for approval. Nothing is built yet.
+Status: approved and built. How to change the site is in [site/README.md](../site/README.md).
 
 ## Why
 
@@ -74,7 +74,7 @@ Done by the maintainer: turning on GitHub Pages, and buying and connecting the d
 ## Tests
 
 - The build fails on a broken link.
-- A test compares the options in the docs with `unlatched run --help`, so the docs can't fall behind.
+- A test compares the options in the docs with those of the program, so the docs can't fall behind.
 - The main page is opened at 1440, 768 and 390 pixels: nothing is wider than the screen, headlines take two lines at most (three on a phone for the first one), and the latch, doors, steps and findings work with only a keyboard.
 - The site has no requests to other websites.
 
