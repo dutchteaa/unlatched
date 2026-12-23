@@ -41,6 +41,18 @@ You first see what will be different from your compose file. Nothing starts unti
 
 Then you can sit back. unlatched signs up, saves some test data, uploads files, clicks around and logs out again. This usually takes one to five minutes, and longer the first time.
 
+### Try it on our test app first
+
+Want to see what a report looks like before you test an app of your own? [leaky](https://github.com/dutchteaa/unlatched/tree/main/tests/apps/leaky) is a small notes app with mistakes on purpose. Download it, and run unlatched on it. It should find ten:
+
+```bash
+git clone https://github.com/dutchteaa/unlatched
+```
+
+```bash
+unlatched unlatched/tests/apps/leaky/docker-compose.yml
+```
+
 ### If the browser can't get in
 
 Some apps have a sign-up page that is too unusual for the automatic browser. unlatched then asks you to do that part in your own browser, and tells you what to click.

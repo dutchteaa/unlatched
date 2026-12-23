@@ -134,6 +134,16 @@ unlatched docker-compose.yml
 
 You first see what is different from your compose file, and nothing starts until you say yes. A run usually takes one to five minutes, and longer the first time.
 
+**Want to see what it finds first?** Try it on [leaky](tests/apps/leaky), a small app with mistakes on purpose. It should find ten:
+
+```bash
+git clone https://github.com/dutchteaa/unlatched
+```
+
+```bash
+unlatched unlatched/tests/apps/leaky/docker-compose.yml
+```
+
 > [!IMPORTANT]
 > Run it in a virtual machine if you don't trust the app. The sandbox is strict, but containers share the kernel of your computer, so they are not a perfect wall.
 

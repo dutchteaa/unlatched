@@ -9,6 +9,16 @@ uv tool install unlatched
 unlatched docker-compose.yml
 ```
 
+Want to see what it finds first? Try it on our test app, which has mistakes on purpose. It should find ten:
+
+```bash
+git clone https://github.com/dutchteaa/unlatched
+```
+
+```bash
+unlatched unlatched/tests/apps/leaky/docker-compose.yml
+```
+
 It finds:
 
 - Pages and files that answer without a login.
