@@ -134,7 +134,7 @@ unlatched docker-compose.yml
 
 You first see what is different from your compose file, and nothing starts until you say yes. A run usually takes one to five minutes, and longer the first time.
 
-**Want to see what it finds first?** Try it on [leaky](tests/apps/leaky), a small app with mistakes on purpose. It should find ten:
+**Want to see what it finds first?** Play [the demo](https://unlatched.dev/demo/) in your browser, without installing anything. Or try unlatched on [leaky](tests/apps/leaky), a small app with mistakes on purpose. It should find ten:
 
 ```bash
 git clone https://github.com/dutchteaa/unlatched
