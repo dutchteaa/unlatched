@@ -14,7 +14,7 @@ from unlatched import sandbox
 from unlatched.compose import ComposeError
 from unlatched.report import save_report
 from unlatched.run import STOP_SIGNALS, Options, clean_up, ignore_signals, run_app
-from unlatched.sandbox import SandboxError
+from unlatched.sandbox import SandboxError, printable
 
 
 class Prompts:
@@ -25,7 +25,7 @@ class Prompts:
         self.interactive = not yes and sys.stdin.isatty()
 
     def show(self, text: str = "") -> None:
-        typer.echo(text)
+        typer.echo(printable(text))
 
     def confirm(self, question: str) -> bool:
         return self.yes or typer.confirm(question)
@@ -131,7 +131,11 @@ def run(
     )
     with _exit_codes():
         report = run_app(compose_file, Prompts(yes), options)
-        typer.echo(f"\nSaved as {' and '.join(map(str, save_report(report, output)))}")
+        try:
+            saved = " and ".join(map(str, save_report(report, output)))
+            typer.echo(f"\nSaved as {saved}")
+        except OSError as error:
+            typer.echo(f"\nCould not save the report: {error}", err=True)
         if report.found:
             raise typer.Exit(1)
 

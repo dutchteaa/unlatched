@@ -7,13 +7,14 @@ import signal
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from conftest import TINY, FakePerson, address, docker_objects, eventually
 from typer.testing import CliRunner
 
-from unlatched import sandbox
+from unlatched import cli, sandbox
 from unlatched.cli import app
 from unlatched.compose import ComposeError
 from unlatched.run import Options, run_app, tunnel_command
@@ -64,6 +65,19 @@ def test_unexpected_errors_and_closed_input_exit_with_2(compose_file, monkeypatc
     assert CliRunner().invoke(app, [str(path)], input="").exit_code == 2
     monkeypatch.setattr(sandbox, "parse_compose", lambda *a: 1 / 0)
     assert CliRunner().invoke(app, [str(path)]).exit_code == 2
+
+
+def test_text_from_an_app_can_not_control_the_terminal(capsys):
+    cli.Prompts().show("caf\u00e9 \x1b[31mred\x07\x9b\n\tnext")
+    assert capsys.readouterr().out == "café [31mred\n\tnext\n"
+
+
+def test_a_report_that_can_not_be_saved_does_not_hide_the_result(monkeypatch, tmp_path):
+    (tmp_path / "file").write_text("")
+    monkeypatch.setattr(cli, "run_app", lambda *args: SimpleNamespace(found=True))
+    result = CliRunner().invoke(app, ["a.yml", "--yes", "--output", str(tmp_path / "file")])
+    assert "Could not save the report" in result.output
+    assert result.exit_code == 1
 
 
 def test_options_work_before_the_file_name():

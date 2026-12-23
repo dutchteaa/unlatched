@@ -13,6 +13,7 @@ from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
 from unlatched.record import CHANGES, LIVE
 from unlatched.replay import LoggedOutCheck, LogoutCheck
+from unlatched.sandbox import printable
 
 SHOWN = 10  # addresses per finding in the terminal
 
@@ -262,7 +263,7 @@ def to_markdown(report: Report) -> str:
         lines += [KEEP, ""]
     if report.confirmed:
         lines += [PRIVATELY, ""]
-    return "\n".join(lines)
+    return printable("\n".join(lines))
 
 
 def _code(text: str) -> str:

@@ -187,6 +187,12 @@ def test_the_report_is_saved_for_the_user_only(tmp_path):
     assert json.loads(paths[1].read_text())["tested"] == 1
 
 
+def test_the_saved_report_has_no_control_characters():
+    strange = result("/a", Verdict.REVIEW, "a\x1b[31mb")
+    assert "\x1b" not in to_markdown(report([strange]))
+    assert "\x1b" not in to_json(report([strange]))
+
+
 def test_json_has_everything():
     data = json.loads(to_json(report([LEAK, CHECK, FINE])))
     assert [f["verdict"] for f in data["findings"]] == ["confirmed", "review"]

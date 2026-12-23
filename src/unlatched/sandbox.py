@@ -312,6 +312,11 @@ def _states(run_id: str, service: str) -> list[str]:
     ).split()
 
 
+def printable(text: str) -> str:
+    """Leave out control characters. In text from an app, they could change the user's terminal."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
+
+
 def app_logs(run_id: str, lines: int = 20) -> str:
     """Return the last log lines of every container except our proxy."""
     form = '{{.ID}} {{.Label "com.docker.compose.service"}}'
@@ -321,8 +326,7 @@ def app_logs(run_id: str, lines: int = 20) -> str:
         container, _, service = line.partition(" ")
         if service != PROXY_SERVICE:
             result = _run(["docker", "logs", "--tail", str(lines), container])
-            # Control characters could change the user's terminal, so leave them out.
-            text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", result.stdout + result.stderr)
+            text = printable(result.stdout + result.stderr)
             parts.append(f"--- {service} ---\n{text.strip()}")
     return "\n".join(parts)
 
