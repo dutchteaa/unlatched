@@ -17,9 +17,11 @@ from unlatched.replay import (
     LoggedOutCheck,
     LogoutCheck,
     OtherAccountCheck,
+    WellKnownCheck,
     without_credentials,
 )
 from unlatched.sandbox import printable
+from unlatched.well_known import KINDS, Kind
 
 SHOWN = 10  # addresses per finding in the terminal
 FORMAT = 1  # of the JSON report. Raise it when older reports can't be read the same way anymore
@@ -82,6 +84,29 @@ SHARED = (
     "wiki or a family photo album should work. If you expected your own things to be private, look "
     "for a setting before you give others an account.",
 )
+WELL_KNOWN = {
+    Kind.SOURCE: (
+        "Anyone can read the source code or settings",
+        "This should never be open. Automatic scanners ask every new server on the internet for "
+        "this address, because the answer often leads to passwords and keys.",
+    ),
+    Kind.NUMBERS: (
+        "Anyone can see numbers about the server",
+        "This is made for monitoring tools. It can show how much the app is used and which "
+        "software it runs. That can be fine at home, but close it before you open the app to the "
+        "internet.",
+    ),
+    Kind.INSIDE: (
+        "Anyone can look inside the app",
+        "This page is made for developers. It can show settings or memory of the app, and "
+        "scanners know the address. Look for a setting that turns it off.",
+    ),
+    Kind.API: (
+        "Anyone can read the description of the API",
+        "It lists the addresses of the app, but not your data. That is often on purpose, so other "
+        "programs can work with the app.",
+    ),
+}
 # What we call a problem if the address is too long and random to guess.
 WITH_LINK = {LEAK: SECRET_LINK, OTHER_ACCOUNT: OTHER_ACCOUNT_LINK}
 
@@ -110,6 +135,7 @@ class Report:
     logins: str
     sign_up: str
     other_accounts: str
+    well_known_addresses: str
     session_ended: bool
     canary_seen: bool
     untested_ports: list[str] = field(default_factory=list)
@@ -136,6 +162,7 @@ def build_report(
     canary_seen: bool,
     stranger: StrangerCheck,
     others: OtherAccountCheck,
+    well_known: WellKnownCheck,
     untested_ports: list[str],
 ) -> Report:
     findings = [
@@ -143,6 +170,10 @@ def build_report(
         *_group(listings, url, OUR_LISTING, LISTING),
         *_group(others.results, url, OTHER_ACCOUNT, SHARED, _other_login(others.credential)),
     ]
+    for kind, text in WELL_KNOWN.items():
+        findings += _group(
+            [r for r in well_known.results if KINDS[r.path] == kind], url, text, text
+        )
     if logout.still_open:
         reason = f"{len(logout.still_open)} of {logout.tested} private pages still open"
         if logout.token_expires:
@@ -175,6 +206,7 @@ def build_report(
         or f"none of the {stranger.tried} we tried works",
         sign_up=stranger.sign_up or stranger.no_sign_up,
         other_accounts=_other_accounts(others),
+        well_known_addresses=_well_known(well_known),
         session_ended=logged_out.session_ended,
         canary_seen=canary_seen,
         untested_ports=untested_ports,
@@ -211,6 +243,14 @@ def _other_accounts(others: OtherAccountCheck) -> str:
     if others.results:
         return f"could open {len(others.results)} {pages}"
     return f"could not open any {pages}"
+
+
+def _well_known(check: WellKnownCheck) -> str:
+    if not check.asked:
+        return "not tested"
+    if not check.results:
+        return f"none of the {check.asked} answered"
+    return f"{len(check.results)} of the {check.asked} are open"
 
 
 def _group(
@@ -285,6 +325,8 @@ def _details(report: Report) -> list[str]:
         f"Well-known logins: {report.logins}",
         f"Sign-up as a stranger: {report.sign_up}",
         f"Second account: {report.other_accounts}",
+        # Apart from the number of tests. These are easy, and would make a run look more complete.
+        f"Well-known addresses: {report.well_known_addresses}",
     ]
     if report.untested_ports:
         lines.append(
@@ -402,6 +444,7 @@ def to_json(report: Report) -> str:
             "well_known_logins": report.logins,
             "sign_up": report.sign_up,
             "other_accounts": report.other_accounts,
+            "well_known_addresses": report.well_known_addresses,
             "session_ended": report.session_ended,
             "canary_seen": report.canary_seen,
             "untested_ports": report.untested_ports,

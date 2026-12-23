@@ -318,6 +318,9 @@ def test_every_bug_in_leaky_is_found(state_dir):
     assert verdict == "CONFIRMED"
     assert paths
     assert all(re.fullmatch(r"/notes/\d+", path) for path in paths)
+    source = found.pop("Anyone can read the source code or settings")
+    assert source == ("CONFIRMED", ["/.git/config"])
+    assert found.pop("Anyone can see numbers about the server") == ("REVIEW", ["/metrics"])
     assert found == {}
     assert list(state_dir.iterdir()) == []
 
@@ -333,6 +336,7 @@ def test_nothing_is_found_in_tight():
     assert report.logins == "none of the 4 we tried works"
     assert report.sign_up == "could not create a second account"
     assert report.other_accounts == "not tested: could not create a second account"
+    assert report.well_known_addresses == "none of the 13 answered"
 
 
 @pytest.mark.docker

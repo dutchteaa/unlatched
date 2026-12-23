@@ -40,6 +40,7 @@ from unlatched.replay import (
     check_listings,
     check_logged_out,
     check_other_account,
+    check_well_known,
     look_again,
 )
 from unlatched.report import Report, build_report, to_text
@@ -185,6 +186,7 @@ class _Test:
             self.person.show("\nAsking for the same pages without a login...")
             logged_out = check_logged_out(replayer, recorded, canary=self.canary, started=started)
             listings = check_listings(replayer, recorded, canary=self.canary)
+            well_known = check_well_known(replayer, recorded)
 
             # Before the logout, because this check needs both sessions.
             self.recording.start(LOGGED_IN, "account 2")
@@ -218,6 +220,7 @@ class _Test:
             canary_seen=any(e.canary_sent or e.canary_received for e in used),
             stranger=stranger,
             others=others,
+            well_known=well_known,
             untested_ports=skipped_ports,
         )
         self.person.show("\n" + to_text(report))

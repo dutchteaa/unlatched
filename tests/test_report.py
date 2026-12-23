@@ -9,7 +9,7 @@ import pytest
 from unlatched.automatic import StrangerCheck
 from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
-from unlatched.replay import LoggedOutCheck, LogoutCheck, OtherAccountCheck
+from unlatched.replay import LoggedOutCheck, LogoutCheck, OtherAccountCheck, WellKnownCheck
 from unlatched.report import build_report, save_report, to_json, to_markdown, to_text
 
 URL = "http://127.0.0.1:4000"
@@ -35,6 +35,7 @@ def report(results=(), listings=(), logout=None, **options):
             "untested_ports": [],
             "stranger": StrangerCheck(tried=4, no_sign_up="found no sign-up page"),
             "others": OtherAccountCheck(not_tested="found no sign-up page"),
+            "well_known": WellKnownCheck(asked=13),
             **options,
         },
     )
@@ -272,6 +273,43 @@ def test_what_another_account_could_not_do_is_shown_too(write):
     assert "Second account: not tested: found no sign-up page" in text
 
 
+def well_known(*pages):
+    return WellKnownCheck([Result(*page, account=None) for page in pages], asked=13)
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_open_well_known_addresses_say_why_that_matters(write):
+    git = "it is a git folder"
+    pages = [
+        ("/.git/config", Verdict.CONFIRMED, git),
+        ("/.git/HEAD", Verdict.CONFIRMED, git),
+        ("/metrics", Verdict.REVIEW, "numbers"),
+        ("/actuator", Verdict.REVIEW, "links"),
+        ("/openapi.json", Verdict.REVIEW, "a description"),
+    ]
+    built = report([FINE], well_known=well_known(*pages))
+    assert [(f.title, f.paths) for f in built.findings] == [
+        ("Anyone can read the source code or settings", ["/.git/config", "/.git/HEAD"]),
+        ("Anyone can see numbers about the server", ["/metrics"]),
+        ("Anyone can look inside the app", ["/actuator"]),
+        ("Anyone can read the description of the API", ["/openapi.json"]),
+    ]
+    text = write(built)
+    assert f"curl {URL}/.git/config" in text
+    assert "Well-known addresses: 5 of the 13 are open" in " ".join(text.split())
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_well_known_addresses_do_not_make_a_run_look_more_complete(write):
+    built = report([FINE])
+    assert built.tested == 1
+    text = " ".join(write(built).split())
+    assert "in the 1 requests we tested" in text
+    assert "Well-known addresses: none of the 13 answered" in text
+    nothing = " ".join(write(report([FINE], well_known=WellKnownCheck())).split())
+    assert "Well-known addresses: not tested" in nothing
+
+
 def test_listings_are_findings_too():
     listing = result("/files/", Verdict.CONFIRMED, "the list of files contains unlatched-1.txt")
     built = report([FINE], [listing])
@@ -333,6 +371,7 @@ def test_json_has_everything():
     assert data["well_known_logins"]
     assert data["sign_up"]
     assert data["other_accounts"]
+    assert data["well_known_addresses"]
 
 
 def test_markdown_can_not_be_broken_by_an_address():

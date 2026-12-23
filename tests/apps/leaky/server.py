@@ -25,7 +25,7 @@ NOTES, FILES = {}, {}  # the owner comes first in every value
 if LEAKY:  # bug: a login that everyone knows, and nobody has to change it
     USERS["admin"] = "admin"
 READY = set()  # who finished the setup
-JSON = "application/json"
+JSON, TEXT = "application/json", "text/plain"
 
 STATIC = {
     "app.css": ("text/css", "body { font-family: sans-serif }"),
@@ -62,6 +62,13 @@ SETUP = """<!doctype html><title>Setup</title><h1>Almost done</h1>
 <p id="extra" hidden>You don't need this.</p>
 <form method="post" action="/setup"><label>Title <input name="title"></label>
 <button type="button" onclick="this.form.submit()">Next</button></form>"""
+
+# This writes about numbers for a monitoring tool, but it doesn't have any.
+ABOUT = """<!doctype html><title>Notes</title><h1>About</h1><p>A small notes app. Its numbers look like
+this:</p><pre>
+# HELP notes_total All notes.
+notes_total 0
+</pre>"""
 
 PAGE = """<!doctype html><title>Notes</title><link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script><img src="/static/logo.svg" alt="">
@@ -109,13 +116,17 @@ class Handler(BaseHTTPRequestHandler):
         name = unquote(name)
         # These are public on purpose.
         if path == "/about":
-            self.answer("<title>Notes</title><h1>About</h1><p>A small notes app.</p>")
+            self.answer(ABOUT)
         elif path == "/signup":
             self.answer(SIGNUP)
         elif folder == "/static" and name in STATIC:
             # Files that came with the app have an old date. Only logged-in pages load these.
             kind, text = STATIC[name]
             self.answer(text, kind=kind, modified=os.path.getmtime(os.__file__))
+        elif path == "/metrics" and LEAKY:  # bug: numbers for a monitoring tool, open to anyone
+            self.answer(f"# HELP notes_total All notes.\nnotes_total {len(NOTES)}\n", kind=TEXT)
+        elif path == "/.git/config" and LEAKY:  # bug: the source code was copied with its history
+            self.answer("[core]\n\trepositoryformatversion = 0\n", kind=TEXT)
         elif path == "/static/" and LEAKY:  # bug: a folder listing
             self.listing(path, STATIC)
         elif path == "/files/" and LEAKY:  # bug: a folder listing with private files
@@ -209,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
         self.redirect("/", cookie=f"session={session}; Path=/; HttpOnly")
 
     def file(self, name):
-        kind = "image/png" if name.endswith(".png") else "text/plain"
+        kind = "image/png" if name.endswith(".png") else TEXT
         self.answer(FILES[name][2], kind=kind, modified=time.time())
 
     def listing(self, path, names):

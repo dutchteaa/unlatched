@@ -25,6 +25,7 @@ from unlatched.classify import (
     same_page,
 )
 from unlatched.record import BEFORE_LOGIN, Exchange, Phase
+from unlatched.well_known import ADDRESSES, Kind, what_it_shows
 
 HARMLESS_HEADERS = {
     "accept",
@@ -585,3 +586,41 @@ def _gets_in(replayer: Replayer, first: LoggedOutCheck, second: list[Exchange]) 
         if answer and answer.ok and None not in nobody and not same_page(answer, nobody):
             return True
     return False
+
+
+# --- Check 6: well-known addresses ------------------------------------------
+
+
+@dataclass
+class WellKnownCheck:
+    results: list[Result] = field(default_factory=list)  # only the ones that are open
+    asked: int = 0
+
+
+def check_well_known(replayer: Replayer, recorded: Recorded) -> WellKnownCheck:
+    """Request a few addresses that nobody clicks on, but that scanners always try.
+
+    Without any session, so this can't end the login. What the browser opened itself is left to
+    check 1, so nothing is reported twice.
+    """
+    opened = {e.path.partition("?")[0] for exchanges in recorded.values() for e in exchanges}
+    before = before_login(recorded)
+    headers = without_login(before[0], []) if before else []
+    check, pages = WellKnownCheck(), None
+    for address in ADDRESSES:
+        if address.path in opened:
+            continue
+        answer = replayer.get(address.path, headers)
+        if answer is None or answer.status == 429:
+            continue
+        check.asked += 1
+        shows = what_it_shows(address, answer)
+        if not shows:
+            continue
+        # An app can show the same page on every address, also one with exactly this text.
+        pages = pages or _KnownPages(replayer, before)
+        if any(same_page(answer, samples) for samples in pages.like(address.path, headers)):
+            continue
+        verdict = Verdict.CONFIRMED if address.kind == Kind.SOURCE else Verdict.REVIEW
+        check.results.append(Result(address.path, verdict, shows, account=None))
+    return check
