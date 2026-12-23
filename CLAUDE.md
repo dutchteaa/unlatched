@@ -61,9 +61,10 @@ src/unlatched/
   compose.py    read the compose file, build the sandbox version (pure functions)
   sandbox.py    start, wait until ready, clean up
   addon.py      mitmproxy addon, standalone: it runs inside the proxy container
+  lookups.py    DNS server, standalone: it runs inside its own container
   automatic.py  start the automatic browser and give it commands
   browser.py    automatic browser, standalone: it runs inside the browser container
-  record.py     load recordings, split them by phase
+  record.py     load recordings and DNS lookups, split requests by phase
   replay.py     send requests with, without and with old credentials
   classify.py   decide what a response means (pure functions)
   well_known.py the fixed list of addresses for check 6 (pure functions)
@@ -84,6 +85,9 @@ This network setup was tested on Docker 29.10 and works:
 - The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It opens the same `127.0.0.1` address as the user would and goes through the same proxy.
 - It may fill in and send forms, because it only ever talks to the sandbox. It never clicks on anything that looks like delete, and only logs out in step 6.
 - Replays go through the same proxy with the header `X-Unlatched-Replay: 1`. The addon removes it before forwarding and doesn't record that request.
+
+- A small DNS server runs in its own container, in the proxy image. It writes down every name that the app looks up, and always answers that the name doesn't exist. It is only on the app's network, never on a normal one: the proxy could do DNS too, but one mistake there would send the names to the internet.
+- Docker chooses the address of the DNS server, because a fixed one can be in use on the user's network. So start it first, and then put its address in `dns:` of the app's containers. Don't replace `resolv.conf` in a container: then they can't find each other anymore.
 
 - Every app container gets `cap_drop: [NET_RAW]`. The host always has an IPv6 link-local address (`fe80::`) on the bridge once a container joins, and with Docker's default capabilities a raw packet from the app reaches it, even with IPv6 off in the container.
 
@@ -203,6 +207,7 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - If more was skipped than tested (writing requests and live connections, including Socket.IO polling), say that only a small part of the app was tested.
 - Replace credentials with `<your-session-cookie>` or similar, in every output format.
 - `--keep` leaves the sandbox running so the `curl` commands work. `unlatched clean` removes leftovers.
+- Show which other servers the app looked up, and which ones its pages load something from. This is information and never a finding: it doesn't change the exit code, and the text doesn't say that it is bad. Say what we can't see: servers with a fixed address, and what the app only does after a while. No lookups means "looked up no names during this test", never "contacts nobody".
 - If something is confirmed, tell the user to report it privately to the project and link to its security policy if known. Don't suggest a public issue.
 - Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed.
 - Recordings contain working sessions. Store them in a `0700` folder and delete them on cleanup.

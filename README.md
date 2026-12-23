@@ -50,6 +50,7 @@ unlatched is made for people who run apps at home and want to know:
 - What could a stranger see if I open this app to the internet?
 - What does this small project that I found yesterday leave open?
 - Does logging out really log me out?
+- Which other servers does this app talk to?
 
 You don't need an API description, a config file or a security background.
 
@@ -83,6 +84,8 @@ flowchart LR
 | **Sessions that survive a logout** | Someone with a copied cookie is still logged in after you log out |
 | **Well-known logins** | `admin / admin` works, and the app never asked you to change it |
 | **Sign-up that stays open** | You made your account, and the next stranger can make one too |
+
+It also shows **which other servers the app tried to contact**, such as one for updates or statistics. The sandbox has no internet, so nothing is sent.
 
 Every finding has a label:
 

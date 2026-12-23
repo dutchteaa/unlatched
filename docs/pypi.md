@@ -19,6 +19,8 @@ It finds:
 - Well-known logins, such as `admin / admin`.
 - Sign-up that stays open to strangers.
 
+It also shows which other servers the app tried to contact.
+
 You need Linux, Python 3.12 or newer, a recent [Docker Engine](https://docs.docker.com/engine/install/) and about 3 GB of disk space.
 
 "Nothing found" doesn't mean that an app is safe. It means nothing was found in the requests that were tested. Read [what it does not test](https://unlatched.dev/docs/limits/).

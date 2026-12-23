@@ -31,6 +31,10 @@ There is one exception. unlatched also asks for 13 addresses that scanners try o
 
 Some compose files open more than one port, such as a page to manage the database. unlatched tests one of them per run, and the report names the others. Test another web page with [`--service` and `--port`](../options/#--service-and---port).
 
+## Everything the app contacts
+
+The report shows which names the app looked up during the test. It misses servers with a fixed address, and what an app only does after a while. With [`--manual`](../options/#--manual), it can't see what the pages load from other servers.
+
 ## Weak passwords
 
 unlatched only tries a few logins that many apps start with, such as `admin / admin`. It doesn't guess passwords.

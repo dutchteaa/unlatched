@@ -1,6 +1,8 @@
 # Plan: show which servers the app tries to contact
 
-Status: plan, nothing is built. The most uncertain part was tried out and works, see below.
+Status: built. `CLAUDE.md` describes how it works now, under Sandbox and Report.
+
+Tried since then: the test apps work the same with "doesn't exist", and start faster. A lookup now fails in less than 0.1 seconds. Before, it took 5.
 
 ## Why
 

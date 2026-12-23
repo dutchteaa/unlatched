@@ -91,6 +91,20 @@ Well-known addresses: none of the 13 answered
 
 If more was skipped than tested, the report warns you. It also names every other port in your compose file, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
+## Other servers it tried to contact
+
+```text
+Other servers it tried to contact:
+  notes: telemetry.example.com, updates.example.com
+  pages in your browser: fonts.example.com
+```
+
+The first line is what the app itself looked up. The last one is what its pages load, so that server would see the browser of everyone who opens the app. The sandbox has no internet, so nothing was sent.
+
+This is not a finding, and most of it is normal, such as a check for updates. If you don't expect a name, look in the settings or the documentation of the app.
+
+An empty list doesn't mean that the app contacts nobody. unlatched can't see servers with a fixed address, or what an app only does after a day or after you change a setting.
+
 ## Before you share a report
 
 Your session is replaced with `<your-session-cookie>`. The names and addresses inside the app are still in the report, so read it before you send it to someone.

@@ -4,6 +4,8 @@
 
 - Makes a second account, and finds private pages that other accounts can open.
 - Finds open addresses that scanners try first, such as `/.git/config` and `/metrics`.
+- Shows which other servers the app and its pages tried to contact.
+- Apps that look for updates at their start are ready sooner, because the sandbox answers at once that the server doesn't exist.
 
 ## 0.1.0 - 2026-12-23
 
