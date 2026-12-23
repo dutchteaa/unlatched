@@ -17,11 +17,19 @@ Such as WebSockets, which chat apps and live dashboards use.
 
 ## Other users' data
 
-unlatched uses one account. It checks what a stranger can see, not what one user can see of another user.
+unlatched uses one account. It tries if a second person can sign up, but doesn't look around with that account. It checks what a stranger can see, not what one user can see of another user.
 
 ## Pages it didn't open
 
 The browser clicks around, but it can miss a page. It also never clicks on anything that looks like delete. If an important part of the app is missing, use the app yourself with [`--manual`](../options/#--manual).
+
+## Other ports
+
+Some compose files open more than one port, such as a page to manage the database. unlatched tests one of them per run, and the report names the others. Test another web page with [`--service` and `--port`](../options/#--service-and---port).
+
+## Weak passwords
+
+unlatched only tries a few logins that many apps start with, such as `admin / admin`. It doesn't guess passwords.
 
 ## Known vulnerabilities
 

@@ -27,9 +27,10 @@ The user answers one question and gets a report. By default, a browser in the sa
 4. **Logged in:** sign up, finish a setup page, or log in with credentials from the compose file or `--user` and `--password`. Then create something with the canary (see Checks), upload the canary files and click around.
 5. Run the logged-out check while the session is still valid.
 6. **After logout:** log out. Run the logout check.
-7. Print the report, save it, and remove everything.
+7. **As a stranger:** come back without the account, and try to sign up and to log in with a few well-known logins.
+8. Print the report, save it, and remove everything.
 
-If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies.
+If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. Step 7 is then "not tested". In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies.
 
 Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result.
 
@@ -154,9 +155,18 @@ For each recorded file URL, request its parent folders without a login. A listin
 
 Only use URLs that check 1 found to be protected and that look different without a login. Replay them with the old credentials after logout. If they still return the control's content, report **one** finding with the affected URLs, not one per URL. If no logout request was recorded, say "not tested". For a JWT, mention when it expires.
 
+### 4. Getting in as a stranger
+
+The automatic browser does this at the end, with new cookies. It fills in the forms itself, so nothing is replayed (rule 6).
+
+- **Sign-up:** making the first account is how many apps are set up. Only if a second visitor can make one too, it is a finding. Always **review**, because many apps are meant to work that way.
+- **Well-known logins**, such as `admin` / `admin`: **confirmed** if one still works after the setup.
+
+The stranger never uses our own name or password. With those it could end up in our account and look like someone new. If a login works, also try a made-up one: an app that accepts every login has open sign-up, not a well-known login.
+
 ## Report
 
-- Confirmed findings first, then review. Each has a plain title, why it matters in one or two sentences, and a `curl` command to reproduce it.
+- Confirmed findings first, then review. Each has a plain title, why it matters in one or two sentences, and a `curl` command to reproduce it. One command can't fill in a form, so the findings of check 4 say what to do in a private window instead.
 - If a confirmed address has a long random code in it, say "anyone with the link" instead of "anyone". It stays confirmed.
 - If more was skipped than tested (writing requests and live connections, including Socket.IO polling), say that only a small part of the app was tested.
 - Replace credentials with `<your-session-cookie>` or similar, in every output format.

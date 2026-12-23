@@ -11,6 +11,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -78,6 +79,83 @@ def test_signing_up_is_tried_again_after_a_setup_page():
     visitor.use_filled_in_login = lambda: False
     visitor.sign_up = lambda: results.pop(0)
     assert visitor.enter() == {"ok": True, "how": "created an account"}
+
+
+# --- Someone without an account ---------------------------------------------
+
+
+def visitor_with(*others):
+    """The first visitor, who already has an account. `others` come after, one at a time."""
+    others = list(others)
+    visitor = object.__new__(browser.Visitor)
+    visitor.common_logins = [("admin", "admin"), ("admin", "changeme")]
+    visitor.someone_else = lambda: others.pop(0)
+    return visitor
+
+
+def other(how=None, sign_up_page="/signup", login_page="/login", logins=(), accepts_all=False):
+    return SimpleNamespace(
+        user="guest",
+        password="made up",
+        sign_up_page=sign_up_page,
+        login_page=login_page,
+        create_account=lambda: how,
+        go_to_login=lambda: bool(login_page),
+        log_in=lambda user, password: accepts_all or (user, password) in logins,
+        time_left=lambda: True,
+        context=SimpleNamespace(close=lambda: None),
+    )
+
+
+def test_a_stranger_who_gets_nowhere():
+    answer = visitor_with(other(), other()).stranger()
+    assert answer["ok"]
+    assert not answer["login"]
+    assert not answer["sign_up"]
+    assert answer["tried"] == 2
+    assert answer["no_sign_up"] == "could not create a second account"
+
+
+def test_a_stranger_with_a_well_known_login():
+    known = other(logins=[("admin", "changeme")])
+    answer = visitor_with(other(), known, other()).stranger()
+    assert answer["login"] == "admin / changeme"
+    assert not answer["sign_up"]
+
+
+def test_an_app_that_accepts_every_login_has_no_well_known_one():
+    # Some apps make an account for every new name. Then `admin` is nothing special.
+    everyone = [other(accepts_all=True) for _ in range(2)]
+    answer = visitor_with(other(), *everyone).stranger()
+    assert not answer["login"]
+    assert answer["sign_up"] == "a made-up name and password got in"
+    assert answer["no_login"] == "every name and password works"
+
+
+def test_a_missing_page_is_not_the_same_as_being_refused():
+    nothing = other(sign_up_page=None, login_page=None)
+    answer = visitor_with(nothing, nothing).stranger()
+    assert answer["no_sign_up"] == "found no sign-up page"
+    assert answer["no_login"] == "not tested: found no login page"
+    assert answer["tried"] == 0
+
+
+def test_running_out_of_time_is_not_a_result():
+    slow = other()
+    slow.time_left = lambda: False
+    assert visitor_with(other(), slow).stranger()["no_login"] == "not tested: it took too long"
+
+
+def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
+    # With our password, it could end up in our account and look like someone new.
+    monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))
+    config = {"port": 1, "canary": "c", "password": "ours", "only_given": False}
+    first = browser.Visitor(None, {**config, "given_logins": [], "common_logins": []})
+    first.names = ["owner"]
+    guest = first.someone_else()
+    assert guest.password != first.password
+    assert not {guest.user, guest.email, guest.full_name} & guest.taken
+    assert guest.taken == {first.user, first.email, first.full_name, "owner"}
 
 
 # --- Logins from the compose file -------------------------------------------
@@ -198,6 +276,9 @@ def test_every_bug_in_leaky_is_found(state_dir):
     assert "/notes" in paths
     assert found.pop("Answers without a login") == ("REVIEW", ["/api/settings"])
     assert found.pop("Shows a list of files") == ("REVIEW", ["/static/"])
+    login = found.pop("Anyone can log in with a well-known name and password")
+    assert login == ("CONFIRMED", ["/"])
+    assert found.pop("Strangers can create an account") == ("REVIEW", ["/signup"])
     assert found == {}
     assert list(state_dir.iterdir()) == []
 
@@ -210,6 +291,8 @@ def test_nothing_is_found_in_tight():
     assert report.canary_seen
     assert report.verdicts[Verdict.PROTECTED] >= 5
     assert "the old session stopped working" in report.logout
+    assert report.logins == "none of the 4 we tried works"
+    assert report.sign_up == "could not create a second account"
 
 
 @pytest.mark.docker

@@ -7,7 +7,7 @@ services:
     environment:
       APP_URL: https://tiny.example.com
       CACHE_HOST: tiny_cache
-    ports: ["8000:8000"]
+    ports: ["8000:8000", "5353:5353/udp"]
     restart: unless-stopped
     volumes:
       - ./server.py:/srv/server.py:ro

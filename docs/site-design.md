@@ -44,7 +44,7 @@ The idea: **every page of an app is a door in a dark hallway. Take the login awa
 1. **The hallway.** The headline "See which doors your apps leave open", one sentence, a button to `/docs/`, and the latch from the logo as a switch. Below it are seven doors with addresses from a real run on `leaky`, three of them open. All doors start open, because the visitor is logged in. After a moment the latch lifts and four doors close. Choose a door to read what a stranger finds there. A phone shows four doors.
 2. **The page is locked. The data isn't.** Two windows: `/notes` asks a stranger to log in, `/api/notes` just answers.
 3. **One command, a few minutes.** Five steps next to the real output. Choosing a step lights up its lines.
-4. **Every finding comes with proof.** The five findings of the run as a list that opens, with the reason, the addresses and the `curl` command.
+4. **Every finding comes with proof.** The findings of the run as a list that opens, with the reason, the addresses and how to check it.
 5. **Your own data stays out of it.** A compose file next to what unlatched starts instead.
 6. **The doors it doesn't try.** The same hallway with closed doors, one for each thing that isn't tested, and why "nothing found" doesn't mean "safe".
 7. **Good to know.** Four questions with their answers.

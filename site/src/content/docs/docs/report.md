@@ -3,7 +3,7 @@ title: Read the report
 description: What confirmed and review mean, how to check a finding, and what to do with it.
 ---
 
-Every finding has a title, the reason, the addresses, and a command to check it yourself.
+Every finding has a title, the reason, the addresses, and a way to check it yourself.
 
 ```text
 CONFIRMED: Anyone can list the uploaded files
@@ -19,7 +19,7 @@ CONFIRMED: Anyone can list the uploaded files
 
 **Confirmed** means there is proof. While it was logged in, unlatched saved a random text such as `unlatched-0f8702a8` in the app. If that text comes back without a login, then a stranger can read what you save too.
 
-**Review** means it looks odd, but unlatched can't be sure. The app gave the same answer with and without a login, for example. Only you can decide if that is fine.
+**Review** means it looks odd, but unlatched can't be sure. The app gave the same answer with and without a login, for example, or it lets anyone make an account. Only you can decide if that is fine.
 
 ## What it looks for
 
@@ -29,6 +29,8 @@ CONFIRMED: Anyone can list the uploaded files
 | **Anyone with the link can read this without logging in** | The same, but the address has a long random code in it that is hard to guess |
 | **Anyone can list the uploaded files** | A folder shows the names of all files, so nobody has to guess them |
 | **You stay logged in after logging out** | The old session still works. Someone who copied it stays logged in |
+| **Anyone can log in with a well-known name and password** | The app has a login such as `admin / admin`, and nobody had to change it |
+| **Strangers can create an account** | After the first account was made, a second visitor could make one too |
 
 ## Is it a real problem?
 
@@ -43,11 +45,19 @@ You can look for yourself. The commands in the report only work while the app is
 unlatched docker-compose.yml --keep
 ```
 
-Then run the `curl` command from the report, or open the address in a private window. Remove the app when you are done:
+Then run the `curl` command from the report, or open the address in a private window. For a login or a sign-up page, the report says what to fill in. Remove the app when you are done:
 
 ```bash
 unlatched clean
 ```
+
+### A well-known login
+
+Change the password in the app before you open it to others. Is it in your compose file? Then change it there too.
+
+### Strangers can create an account
+
+That is normal for an app that is meant for others, such as a forum. If the app is only for you or your family, look in its settings for something like "allow registration" and turn it off after you made the accounts you need. unlatched tests a copy with the settings from your compose file, so a switch that you changed inside your real app doesn't show up.
 
 ## You found something real
 
@@ -63,9 +73,11 @@ That is good news, but it doesn't mean the app is safe. It means nothing was fou
 Tested without a login: 1 public before login, 5 protected, 3 came with the app, 5
 confirmed, 1 review
 Skipped: 8 can change something
+Well-known logins: none of the 4 we tried works
+Sign-up as a stranger: could not create a second account
 ```
 
-If more was skipped than tested, the report warns you. [What it does not test](../limits/) explains why things are skipped.
+If more was skipped than tested, the report warns you. It also names every other port in your compose file, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
 ## Before you share a report
 

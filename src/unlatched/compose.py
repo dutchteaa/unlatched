@@ -398,6 +398,23 @@ def entry_candidates(
     return pages or candidates
 
 
+def untested_ports(project: dict, entry: tuple[str, int]) -> list[str]:
+    """List the published ports that this run doesn't open, such as a page to manage the database.
+
+    Also the ones that are not a website, because the user should know that nobody looked at them.
+    """
+    ports = [
+        (name, int(port["target"]), port.get("protocol", "tcp"))
+        for name, service in project["services"].items()
+        for port in service.get("ports") or []
+    ]
+    return [
+        f"{name} on port {number}" + ("" if protocol == "tcp" else f"/{protocol}")
+        for name, number, protocol in dict.fromkeys(ports)
+        if (name, number, protocol) != (*entry, "tcp")
+    ]
+
+
 def _published_ports(service: dict) -> list[int]:
     return [
         int(p["target"]) for p in service.get("ports") or [] if p.get("protocol", "tcp") == "tcp"

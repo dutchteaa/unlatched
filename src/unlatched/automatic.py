@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -130,6 +131,19 @@ def logins_from_logs(logs: str) -> list[tuple[str, str]]:
         if secret:
             logins.append((user, secret[1]))
     return logins[-4:]
+
+
+@dataclass(frozen=True)
+class StrangerCheck:
+    """How far someone without an account gets, once the app has its first account."""
+
+    login: str = ""  # a well-known login that works, such as "admin / admin"
+    login_page: str = "/"
+    tried: int = 0  # how many well-known logins
+    no_login: str = ""  # why none was tried
+    sign_up: str = ""  # how a stranger got an account
+    sign_up_page: str = "/"
+    no_sign_up: str = ""  # why a stranger didn't get one
 
 
 class AutomaticBrowser:

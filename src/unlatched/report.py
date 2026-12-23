@@ -9,10 +9,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from unlatched.automatic import StrangerCheck
 from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
 from unlatched.record import CHANGES, LIVE
-from unlatched.replay import LoggedOutCheck, LogoutCheck
+from unlatched.replay import LoggedOutCheck, LogoutCheck, without_credentials
 from unlatched.sandbox import printable
 
 SHOWN = 10  # addresses per finding in the terminal
@@ -49,6 +50,17 @@ OLD_SESSION = (
     "shared computer, logging out does not stop them.",
 )
 
+KNOWN_LOGIN = (
+    "Anyone can log in with a well-known name and password",
+    "This is one of the first logins that people try on an app they find. Change the password "
+    "before you open the app to others. If it is in your compose file, change it there too.",
+)
+OPEN_SIGN_UP = (
+    "Strangers can create an account",
+    "Not only the first visitor can make an account, but everyone who finds the app. That is fine "
+    "if it is meant for others. If it is only for you, look for a setting that turns this off.",
+)
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -57,7 +69,8 @@ class Finding:
     why: str
     reason: str
     paths: list[str]
-    curl: str
+    curl: str = ""
+    steps: str = ""  # what to do in a browser, for what one curl command can't show
 
 
 @dataclass
@@ -70,8 +83,11 @@ class Report:
     verdicts: Counter
     skipped: Counter
     logout: str
+    logins: str
+    sign_up: str
     session_ended: bool
     canary_seen: bool
+    untested_ports: list[str] = field(default_factory=list)
     host_power: list[str] = field(default_factory=list)
 
     @property
@@ -93,6 +109,8 @@ def build_report(
     changes: list[Change],
     opened_by: str,
     canary_seen: bool,
+    stranger: StrangerCheck,
+    untested_ports: list[str],
 ) -> Report:
     findings = [
         *_group(logged_out.results, url, LEAK, OPEN_PAGE),
@@ -105,6 +123,7 @@ def build_report(
         secret = "login-token" if logout.credential == "Authorization" else "session-cookie"
         curl = _curl(url, logout.still_open[0]) + f" -H '{logout.credential}: <your-{secret}>'"
         findings.append(Finding(Verdict.CONFIRMED, *OLD_SESSION, reason, logout.still_open, curl))
+    findings += _as_a_stranger(stranger, url)
     findings.sort(key=lambda f: f.verdict != Verdict.CONFIRMED)
 
     skipped = Counter(logged_out.skipped)
@@ -125,10 +144,31 @@ def build_report(
         verdicts=verdicts,
         skipped=skipped,
         logout=after,
+        logins=(f"{stranger.login} works" if stranger.login else stranger.no_login)
+        or f"none of the {stranger.tried} we tried works",
+        sign_up=stranger.sign_up or stranger.no_sign_up,
         session_ended=logged_out.session_ended,
         canary_seen=canary_seen,
+        untested_ports=untested_ports,
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
     )
+
+
+def _as_a_stranger(stranger: StrangerCheck, url: str) -> list[Finding]:
+    """A form can't be sent with one curl command, so these say what to do in a browser."""
+    findings = []
+    if stranger.login:
+        page = without_credentials(stranger.login_page, secrets=set())
+        steps = f"open {url}{page} in a private window and log in with {stranger.login}"
+        reason = f"{stranger.login} works"
+        findings.append(Finding(Verdict.CONFIRMED, *KNOWN_LOGIN, reason, [page], steps=steps))
+    if stranger.sign_up:
+        # Never confirmed: it is how many apps are meant to work, and only the user can tell.
+        page = without_credentials(stranger.sign_up_page, secrets=set())
+        steps = f"open {url}{page} in a private window and make up a name and password"
+        reason = stranger.sign_up
+        findings.append(Finding(Verdict.REVIEW, *OPEN_SIGN_UP, reason, [page], steps=steps))
+    return findings
 
 
 def _group(results: list[Result], url: str, confirmed: tuple, review: tuple) -> list[Finding]:
@@ -175,7 +215,7 @@ def _curl(url: str, path: str) -> str:
 
 
 def _conclusion(report: Report) -> str:
-    if report.tested == 0:
+    if report.tested == 0 and not report.findings:
         return "Nothing was tested, so this says nothing about the app."
     if report.findings:
         confirmed = sum(f.verdict == Verdict.CONFIRMED for f in report.findings)
@@ -194,7 +234,14 @@ def _details(report: Report) -> list[str]:
         f"Tested without a login: {tested or 'nothing'}",
         f"Skipped: {skipped or 'nothing'}",
         f"After logout: {report.logout}",
+        f"Well-known logins: {report.logins}",
+        f"Sign-up as a stranger: {report.sign_up}",
     ]
+    if report.untested_ports:
+        lines.append(
+            f"Careful: the compose file also opens {', '.join(report.untested_ports)}, and we did "
+            "not test that. Use --service and --port to test another web page"
+        )
     if report.session_ended:
         lines.append(
             "Careful: the session ended during the test, so some pages may not be tested well"
@@ -221,7 +268,7 @@ PRIVATELY = (
     "Please report a confirmed problem privately to the makers of the app. Look for a security "
     "policy in their repository. A public issue would tell everyone before it is fixed."
 )
-KEEP = "The commands only work while the sandbox runs. Use --keep to leave it on."
+KEEP = "You can only try these while the sandbox runs. Use --keep to leave it on."
 
 
 # --- Formats ----------------------------------------------------------------
@@ -236,7 +283,10 @@ def to_text(report: Report) -> str:
         lines += [f"    {path}" for path in paths[:SHOWN]]
         if len(paths) > SHOWN:
             lines.append(f"    and {len(paths) - SHOWN} more")
-        lines.append(f"  Try it: {finding.curl}")
+        if finding.curl:  # on one line, so it can be copied
+            lines.append(f"  Try it: {finding.curl}")
+        else:
+            lines.append(_wrap(f"Try it: {finding.steps}", "  "))
     lines += ["", *(_wrap(line) for line in _details(report))]
     if report.findings:
         lines += ["", KEEP]
@@ -271,7 +321,10 @@ def to_markdown(report: Report) -> str:
         lines += [f"## {finding.verdict.value.capitalize()}: {finding.title}", "", finding.why, ""]
         lines += [f"What we saw: {_code(finding.reason)}", ""]
         lines += [f"- {_code(path)}" for path in finding.paths]
-        lines += ["", "```bash", finding.curl, "```", ""]
+        if finding.curl:
+            lines += ["", "```bash", finding.curl, "```", ""]
+        else:
+            lines += ["", f"Try it: {_code(finding.steps)}", ""]
     lines += ["## Details", "", *(f"- {line}" for line in _details(report)), ""]
     if report.findings:
         lines += [KEEP, ""]
@@ -296,8 +349,11 @@ def to_json(report: Report) -> str:
             "verdicts": {verdict.value: count for verdict, count in report.verdicts.items()},
             "skipped": dict(report.skipped),
             "after_logout": report.logout,
+            "well_known_logins": report.logins,
+            "sign_up": report.sign_up,
             "session_ended": report.session_ended,
             "canary_seen": report.canary_seen,
+            "untested_ports": report.untested_ports,
             "host_power": report.host_power,
             "findings": [
                 {
@@ -307,6 +363,7 @@ def to_json(report: Report) -> str:
                     "reason": finding.reason,
                     "paths": finding.paths,
                     "curl": finding.curl,
+                    "steps": finding.steps,
                 }
                 for finding in report.findings
             ],

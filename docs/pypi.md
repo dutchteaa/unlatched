@@ -1,0 +1,26 @@
+# unlatched
+
+**Find out what your self-hosted apps leave open, before someone else does.**
+
+Give it a `docker-compose.yml`. unlatched starts a copy of the app in a sandbox without internet, signs up and clicks around with an automatic browser, and then asks for the same pages again without a login. You get a report of what still answers. Your running app and your data are never touched.
+
+```bash
+uv tool install unlatched
+unlatched docker-compose.yml
+```
+
+It finds:
+
+- Pages and files that answer without a login.
+- Folders that show a list of every upload.
+- Sessions that still work after you log out.
+- Well-known logins, such as `admin / admin`.
+- Sign-up that stays open to strangers.
+
+You need Linux, Python 3.12 or newer, a recent [Docker Engine](https://docs.docker.com/engine/install/) and about 3 GB of disk space.
+
+"Nothing found" doesn't mean that an app is safe. It means nothing was found in the requests that were tested. Read [what it does not test](https://unlatched.dev/docs/limits/).
+
+- [Test your first app](https://unlatched.dev/docs/)
+- [All options](https://unlatched.dev/docs/options/)
+- [Source code](https://github.com/dutchteaa/unlatched)

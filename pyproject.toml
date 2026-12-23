@@ -2,7 +2,8 @@
 name = "unlatched"
 version = "0.1.0"
 description = "Find out what your self-hosted apps leave open, before someone else does."
-readme = "README.md"
+# PyPI can't show the README: it has links to files and a diagram.
+readme = "docs/pypi.md"
 license = "MIT"
 license-files = ["LICENSE"]
 keywords = ["self-hosted", "homelab", "security", "docker", "docker-compose"]
@@ -25,6 +26,7 @@ Homepage = "https://unlatched.dev"
 Documentation = "https://unlatched.dev/docs/"
 Source = "https://github.com/dutchteaa/unlatched"
 Issues = "https://github.com/dutchteaa/unlatched/issues"
+Changelog = "https://github.com/dutchteaa/unlatched/blob/main/CHANGELOG.md"
 
 [project.scripts]
 unlatched = "unlatched.cli:app"

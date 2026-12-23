@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Protocol
 
 from unlatched import automatic, sandbox
-from unlatched.automatic import AutomaticBrowser
+from unlatched.automatic import AutomaticBrowser, StrangerCheck
 from unlatched.compose import (
     ComposeError,
     RealAddress,
@@ -19,6 +19,7 @@ from unlatched.compose import (
     build_sandbox,
     entry_candidates,
     find_real_addresses,
+    untested_ports,
 )
 from unlatched.record import (
     AFTER_LOGOUT,
@@ -120,7 +121,8 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
         ]
         test = _Test(person, run_id, port, canary, options, logins)
-        report = test.run(compose_file, preview, started)
+        skipped_ports = untested_ports(parsed.project, entry)
+        report = test.run(compose_file, preview, started, skipped_ports)
         finished = True
     finally:
         if options.keep and finished:
@@ -170,7 +172,9 @@ class _Test:
         self.compose_logins = compose_logins
         self.recording = Recording(run_id)
 
-    def run(self, compose_file: Path, preview: Sandbox, started: float) -> Report:
+    def run(
+        self, compose_file: Path, preview: Sandbox, started: float, skipped_ports: list[str]
+    ) -> Report:
         with contextlib.ExitStack() as stack:
             visitor = self.get_in(stack)
             replayer = Replayer(f"http://127.0.0.1:{self.port}")
@@ -185,6 +189,8 @@ class _Test:
                 logout = LogoutCheck(not_tested=problem)
             else:
                 logout = check_after_logout(replayer, logged_out, self.recording.current())
+            # At the end, because this makes accounts and fails to log in on purpose.
+            stranger = visitor.come_back_as_a_stranger()
 
         used = [e for phase, group in recorded.items() if phase.account for e in group]
         report = build_report(
@@ -196,6 +202,8 @@ class _Test:
             changes=preview.changes,
             opened_by=visitor.name,
             canary_seen=any(e.canary_sent or e.canary_received for e in used),
+            stranger=stranger,
+            untested_ports=skipped_ports,
         )
         self.person.show("\n" + to_text(report))
         return report
@@ -230,6 +238,10 @@ class _Test:
         visitor = ByHand(self.person, self.recording, self.port, self.canary)
         visitor.use_the_app()
         return visitor
+
+
+def not_tested(why: str) -> StrangerCheck:
+    return StrangerCheck(no_login=f"not tested: {why}", no_sign_up=f"not tested: {why}")
 
 
 class ByBrowser:
@@ -269,6 +281,13 @@ class ByBrowser:
         self.person.show("Logging out, to test if the session really ends...")
         answer = self.browser.do("leave")
         return None if answer["ok"] else answer["why"]
+
+    def come_back_as_a_stranger(self) -> StrangerCheck:
+        self.person.show("Trying to get in as a stranger...")
+        answer = self.browser.do("stranger")
+        if not answer.pop("ok"):
+            return not_tested(answer["why"])
+        return StrangerCheck(**answer)
 
 
 class ByHand:
@@ -315,6 +334,9 @@ class ByHand:
     def log_out(self) -> str | None:
         self.step(3, "Log out in the browser.", "Press Enter when you are logged out. ")
         return None
+
+    def come_back_as_a_stranger(self) -> StrangerCheck:
+        return not_tested("only the automatic browser does this")
 
     def step(self, number: int, text: str, prompt: str) -> None:
         name = self.recording.phases[-1].name

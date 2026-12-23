@@ -17,6 +17,7 @@ from unlatched.compose import (
     entry_candidates,
     env_file_paths,
     find_real_addresses,
+    untested_ports,
 )
 
 RUN = "0123456789ab"
@@ -498,6 +499,26 @@ def project_with(**services):
 def test_one_published_port_is_the_entry():
     project = project_with(web={"ports": [port(80)]}, db={"expose": ["5432"]})
     assert entry_candidates(project) == [("web", 80)]
+
+
+def test_every_other_published_port_is_listed_as_not_tested():
+    project = project_with(
+        web={"ports": [port(80), port(80), port(9000), port(53), port(53, "udp")]},
+        db={"ports": [port(5432)], "expose": ["8080"]},
+        cache={},
+    )
+    # Also the ones a browser can't open: a database that is open to the network matters too.
+    assert untested_ports(project, ("web", 80)) == [
+        "web on port 9000",
+        "web on port 53",
+        "web on port 53/udp",
+        "db on port 5432",
+    ]
+
+
+def test_the_same_port_of_another_service_is_not_tested():
+    project = project_with(web={"ports": [port(80)]}, admin={"ports": [port(80)]})
+    assert untested_ports(project, ("web", 80)) == ["admin on port 80"]
 
 
 def test_several_ports_are_all_offered():

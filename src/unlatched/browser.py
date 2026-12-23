@@ -7,6 +7,7 @@ most apps share. It only ever talks to the sandbox.
 
 import json
 import re
+import secrets
 import socket
 import sys
 import threading
@@ -134,11 +135,15 @@ def forward(port: int, target: tuple[str, int]) -> None:
 class Visitor:
     def __init__(self, browser, config: dict):
         self.browser = browser
+        self.config = config
         self.base = f"http://127.0.0.1:{config['port']}"
         self.canary = config["canary"]
         self.password = config["password"]
         self.user = "unlatched"
         self.email = "unlatched@example.com"
+        self.full_name = "unlatched test"
+        self.taken = set()  # names that someone before us used
+        self.sign_up_page = self.login_page = None  # where we found them
         self.given_logins = config["given_logins"]  # from --user, or from the compose file
         self.common_logins = config["common_logins"]
         self.only_given = config["only_given"]
@@ -272,6 +277,9 @@ class Visitor:
         fields = self.fields(page)
         return sum(info["kind"] == "password" and info["visible"] for info, _ in fields)
 
+    def here(self) -> str:
+        return self.page.url.removeprefix(self.base) or "/"
+
     def time_left(self) -> bool:
         return time.monotonic() < self.deadline
 
@@ -301,7 +309,11 @@ class Visitor:
                         field.click()
                         self.page.keyboard.type(text)
                         filled += 1
-                elif info["empty"] or (user and kind in ("text", "email", "password")):
+                elif (
+                    info["empty"]
+                    or info["value"] in self.taken
+                    or (user and kind in ("text", "email", "password"))
+                ):
                     value = self.value_for(kind, name, text, user, password)
                     if value is not None:
                         field.fill(value, timeout=1000)
@@ -423,13 +435,8 @@ class Visitor:
             return {"ok": False, "why": "the app did not accept this --user and --password"}
         if self.use_filled_in_login():
             return {"ok": True, "how": "used the login that the app had already filled in"}
-        # The first time can be a setup page, which leads to the sign-up page.
-        if self.sign_up() or (self.tried_sign_up and self.sign_up()):
-            return {"ok": True, "how": "created an account"}
-        for user in dict.fromkeys([*self.names, self.user, self.email]):
-            # Some apps ask to log in after signing up. Without a sign-up this can't work.
-            if self.tried_sign_up and self.log_in(user, self.password):
-                return {"ok": True, "how": "created an account and logged in"}
+        if how := self.create_account():
+            return {"ok": True, "how": how}
         for user, password in self.common_logins:
             if self.time_left() and self.log_in(user, password):
                 return {"ok": True, "how": f"logged in with the well-known login {user}/{password}"}
@@ -438,6 +445,17 @@ class Visitor:
         if not self.passwords() and not self.find(LOG_IN):
             return {"ok": False, "why": "found no login or sign-up page"}
         return {"ok": False, "why": "could not create an account or log in"}
+
+    def create_account(self) -> str | None:
+        """Sign up. Return how that went, or None if we didn't get in."""
+        # The first time can be a setup page, which leads to the sign-up page.
+        if self.sign_up() or (self.tried_sign_up and self.sign_up()):
+            return "created an account"
+        for user in dict.fromkeys([*self.names, self.user, self.email]):
+            # Some apps ask to log in after signing up. Without a sign-up this can't work.
+            if self.tried_sign_up and self.log_in(user, self.password):
+                return "created an account and logged in"
+        return None
 
     def use_filled_in_login(self) -> bool:
         if not self.go_to_login():
@@ -452,6 +470,7 @@ class Visitor:
     def log_in(self, user: str, password: str) -> bool:
         if not self.go_to_login():
             return False
+        self.login_page = self.here()
         root = self.form_with_password()
         if not self.passwords():
             # Some apps ask for the name first and the password on the next page.
@@ -477,6 +496,7 @@ class Visitor:
         if not self.go_to_sign_up():
             return False
         self.tried_sign_up = True
+        self.sign_up_page = self.here()
         for _ in range(8):  # some apps have a setup with several pages
             before = self.look(self.page), self.page.url
             root = self.form_with_password() if self.passwords() else self.page.locator("body")
@@ -494,7 +514,7 @@ class Visitor:
         return self.logged_in()
 
     def fill_and_send(self, root):
-        self.fill(root, "unlatched test")
+        self.fill(root, self.full_name)
         # Some apps choose the account name themselves. We need it to log in later.
         for info, _ in self.fields(root):
             if info["value"] and re.search(r"user|login|nick|name|mail", info["name"], re.I):
@@ -740,6 +760,68 @@ class Visitor:
             }
         return {"ok": True}
 
+    # --- Someone without an account -----------------------------------------
+
+    def someone_else(self):
+        """Return a new visitor, who has none of our cookies and doesn't know our password."""
+        other = Visitor(self.browser, self.config)
+        name = f"guest{secrets.token_hex(3)}"
+        other.user, other.email, other.full_name = name, f"{name}@example.com", f"{name} test"
+        # With our password, it could end up in our account and look like someone new.
+        other.password = f"Unlatched-{secrets.token_hex(6)}-8"
+        other.taken = {self.user, self.email, self.full_name, *self.names}
+        other.endless = self.endless
+        other.deadline = time.monotonic() + 90
+        return other
+
+    def stranger(self) -> dict:
+        """See how far someone without an account gets.
+
+        Do this after the app got its first account. Making that one is how many apps are set up,
+        but if the next visitor can make one too, then anyone can.
+        """
+        answer = {"ok": True, "login": "", "no_login": "", "tried": 0, "sign_up": ""}
+        answer["no_sign_up"] = ""
+        guest = self.someone_else()
+        if guest.create_account():
+            answer["sign_up"] = "a second visitor could create an account"
+        elif guest.sign_up_page:
+            answer["no_sign_up"] = "could not create a second account"
+        else:
+            answer["no_sign_up"] = "found no sign-up page"
+        answer["sign_up_page"] = guest.sign_up_page or "/"
+        guest.context.close()
+
+        # Now with a login that many apps start with.
+        guest = self.someone_else()
+        if not guest.go_to_login():
+            answer["no_login"] = "not tested: found no login page"
+        else:
+            for user, password in self.common_logins:
+                if not guest.time_left():
+                    break
+                answer["tried"] += 1
+                if guest.log_in(user, password):
+                    answer["login"] = f"{user} / {password}"
+                    break
+            if not answer["tried"]:
+                answer["no_login"] = "not tested: it took too long"
+        answer["login_page"] = guest.login_page or "/"
+        guest.context.close()
+
+        if answer["login"]:
+            # Some apps accept every login, or make an account for every new name. Then this login
+            # is nothing special, and the problem is that anyone can make one up.
+            guest = self.someone_else()
+            if guest.log_in(guest.user, guest.password):
+                answer["login"] = ""
+                answer["no_login"] = "every name and password works"
+                answer["sign_up"] = "a made-up name and password got in"
+                answer["no_sign_up"] = ""
+                answer["sign_up_page"] = answer["login_page"]
+            guest.context.close()
+        return answer
+
 
 def main():
     from playwright.sync_api import sync_playwright  # only exists inside the browser container
@@ -754,6 +836,7 @@ def main():
             "enter": visitor.enter,
             "use": visitor.use,
             "leave": visitor.leave,
+            "stranger": visitor.stranger,
         }
         print(json.dumps({"ok": True}), flush=True)
         for line in sys.stdin:
