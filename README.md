@@ -110,13 +110,13 @@ Every finding has a label:
 With [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```bash
-uv tool install git+https://github.com/dutchteaa/unlatched
+uv tool install unlatched
 ```
 
 Or with [pipx](https://pipx.pypa.io/):
 
 ```bash
-pipx install git+https://github.com/dutchteaa/unlatched
+pipx install unlatched
 ```
 
 ### 2. Test an app

@@ -247,7 +247,7 @@ def check_copy(browser, root: str) -> None:
         press(page, ".copy")
         page.wait_for_timeout(100)
         copied = page.evaluate("navigator.clipboard.readText()")
-        wanted = "uv tool install git+https://github.com/dutchteaa/unlatched\n"
+        wanted = "uv tool install unlatched\n"
         expect(
             copied == wanted + "unlatched docker-compose.yml", f"copies the wrong text: {copied}"
         )

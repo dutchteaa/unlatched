@@ -20,13 +20,13 @@ Then run unlatched in a virtual machine. The sandbox is strict, but containers s
 With [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```bash
-uv tool install git+https://github.com/dutchteaa/unlatched
+uv tool install unlatched
 ```
 
 Or with [pipx](https://pipx.pypa.io/):
 
 ```bash
-pipx install git+https://github.com/dutchteaa/unlatched
+pipx install unlatched
 ```
 
 ## 2. Start the test
