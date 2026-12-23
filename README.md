@@ -79,6 +79,7 @@ flowchart LR
 | **Pages and files that answer without a login** | Your notes are behind a login page, but `/api/notes` gives them to anyone |
 | **Open folder listings** | `/files/` shows the name of every upload |
 | **Private pages that other accounts can open** | `/notes/7` asks for a login, but doesn't check whose note it is |
+| **Addresses that scanners try first** | `/.git/config` gives away the source code, and nobody noticed because no page links to it |
 | **Sessions that survive a logout** | Someone with a copied cookie is still logged in after you log out |
 | **Well-known logins** | `admin / admin` works, and the app never asked you to change it |
 | **Sign-up that stays open** | You made your account, and the next stranger can make one too |
@@ -160,7 +161,7 @@ Exit codes: `0` nothing found, `1` something found, `2` the test failed.
 - Requests that change something, such as `POST`. Some apps use those for almost everything, and then the report warns you.
 - Live connections, such as WebSockets.
 - Whether one user can see the data of another user, if the app doesn't let a second person sign up.
-- Pages that the browser didn't open.
+- Pages that the browser didn't open, apart from [13 well-known addresses](https://unlatched.dev/docs/limits/#pages-it-didnt-open) such as `/metrics`.
 - Other ports in the compose file. The report names them, and you can test them one at a time.
 - Known vulnerabilities in the software. Use a scanner such as [Trivy](https://github.com/aquasecurity/trivy) for that.
 

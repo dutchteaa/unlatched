@@ -30,6 +30,10 @@ CONFIRMED: Anyone can list the uploaded files
 | **Anyone can list the uploaded files** | A folder shows the names of all files, so nobody has to guess them |
 | **Other accounts can open your private pages** | The page asks for a login, but doesn't check whose login it is |
 | **Every account can see what the others make** | A second account came across the test text just by looking around, so the app probably shares it on purpose |
+| **Anyone can read the source code or settings** | An address such as `/.git/config` or `/.env` is open. Scanners ask every new server for it |
+| **Anyone can see numbers about the server** | A page for monitoring tools is open, such as `/metrics` |
+| **Anyone can look inside the app** | A page for developers is open, with settings or memory of the app |
+| **Anyone can read the description of the API** | A list of all addresses of the app. Often on purpose |
 | **You stay logged in after logging out** | The old session still works. Someone who copied it stays logged in |
 | **Anyone can log in with a well-known name and password** | The app has a login such as `admin / admin`, and nobody had to change it |
 | **Strangers can create an account** | After the first account was made, a second visitor could make one too |
@@ -82,6 +86,7 @@ Skipped: 8 can change something
 Well-known logins: none of the 4 we tried works
 Sign-up as a stranger: could not create a second account
 Second account: not tested: could not create a second account
+Well-known addresses: none of the 13 answered
 ```
 
 If more was skipped than tested, the report warns you. It also names every other port in your compose file, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.

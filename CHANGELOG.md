@@ -3,6 +3,7 @@
 **Not released yet**
 
 - Makes a second account, and finds private pages that other accounts can open.
+- Finds open addresses that scanners try first, such as `/.git/config` and `/metrics`.
 
 ## 0.1.0 - 2026-12-23
 

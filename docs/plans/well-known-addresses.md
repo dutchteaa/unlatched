@@ -1,6 +1,6 @@
 # Plan: try a few well-known addresses
 
-Status: plan, nothing is built.
+Status: built. `CLAUDE.md` describes how it works now, under check 6.
 
 ## Why
 

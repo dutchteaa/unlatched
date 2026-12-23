@@ -66,6 +66,7 @@ src/unlatched/
   record.py     load recordings, split them by phase
   replay.py     send requests with, without and with old credentials
   classify.py   decide what a response means (pure functions)
+  well_known.py the fixed list of addresses for check 6 (pure functions)
   report.py     terminal, Markdown and JSON output
 tests/
   apps/leaky/   small app with one bug per check
@@ -177,6 +178,23 @@ A page can ask for a login and still not check whose login it is. The second acc
 - First prove that the session of account 2 works, on a private page that it also opened itself. Without that, say "not tested".
 - Test only if account 2 can see things of account 1. The first account is often the administrator, who may see everything.
 - Take new samples for check 3 after this. A page such as "2 members" changes because of the second account.
+
+### 6. Well-known addresses
+
+Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, but scanners ask every new server for them first. This is the only check that doesn't use recorded requests. Right after check 1, send one GET without a login to each of these:
+
+| Kind | Addresses | Result |
+|---|---|---|
+| Source code and settings | `/.git/config`, `/.git/HEAD`, `/.env` | Confirmed |
+| Numbers about the server | `/metrics`, `/debug/vars`, `/server-status` | Review |
+| The inside of the app | `/actuator`, `/actuator/env`, `/debug/pprof/`, `/phpinfo.php` | Review |
+| A description of the API | `/openapi.json`, `/swagger.json`, `/api-docs` | Review |
+
+- A 200 alone is never enough. The answer must contain a text that only the real thing has, and must not be the login page or the page for an address that doesn't exist.
+- If the browser opened the address itself, leave it to check 1, so nothing is reported twice.
+- From `/.env`, report only the names of the settings, never a value.
+- The list is fixed and users can't add to it. An address gets in if it belongs to a tool or framework that many apps use, never because one app has it (rule 8).
+- Show it on its own line, and don't add it to the number of requests we tested. These are easy, and would make a run look more complete than it was.
 
 ## Report
 
