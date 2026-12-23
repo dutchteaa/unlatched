@@ -142,7 +142,7 @@ For each unique GET recorded while logged in, send it once with credentials (the
 7. 2xx and matches the control: **review**.
 8. Anything else: **review**, with the reason.
 
-Two pages are the same only if they are equal after ignoring the parts that change on every request. Never use "looks similar", because that can hide a leak.
+Two pages are the same only if they are equal after ignoring the parts that change on every request. Never use "looks similar", because that can hide a leak. Some login pages contain the requested address in code. Request the login page with two made-up query parameters to find that part, and ignore only what differs.
 
 Don't ignore images and downloads. Private uploads are often the thing that leaks.
 
@@ -157,6 +157,8 @@ Only use URLs that check 1 found to be protected and that look different without
 ## Report
 
 - Confirmed findings first, then review. Each has a plain title, why it matters in one or two sentences, and a `curl` command to reproduce it.
+- If a confirmed address has a long random code in it, say "anyone with the link" instead of "anyone". It stays confirmed.
+- If more was skipped than tested (writing requests and live connections, including Socket.IO polling), say that only a small part of the app was tested.
 - Replace credentials with `<your-session-cookie>` or similar, in every output format.
 - `--keep` leaves the sandbox running so the `curl` commands work. `unlatched clean` removes leftovers.
 - If something is confirmed, tell the user to report it privately to the project and link to its security policy if known. Don't suggest a public issue.
