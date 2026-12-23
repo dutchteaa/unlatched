@@ -312,11 +312,16 @@ class ByBrowser:
     def use_the_app(self) -> None:
         self.person.show("\nOpening the app as a new visitor...")
         self.recording.start(BEFORE_LOGIN)
-        self.do("before")
+        setup = self.do("before")["setup"]
         self.person.show("Trying to get in...")
         # Apart, because these pages are neither public by design nor private.
         self.recording.start(SIGNING_IN)
         self.person.show(f"  {self.do('enter')['how']}")
+        if setup:
+            # Only now the app has a start page and a login page for visitors.
+            self.do("pause")
+            self.recording.start(BEFORE_LOGIN)
+            self.do("before again")
         self.person.show("Saving test data and clicking around. This can take a few minutes...")
         self.recording.start(LOGGED_IN, "account 1")
         done = self.do("use")

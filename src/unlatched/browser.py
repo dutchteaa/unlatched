@@ -307,12 +307,21 @@ class Visitor:
         With a user, this is a login page: also replace what is already in the fields.
         """
         filled = 0
-        for info, field in self.fields(root):
+        fields = self.fields(root)
+        choices = [info for info, _ in fields if info["kind"] == "radio" and info["visible"]]
+        # A setup can ask to choose something, such as a database, before you can go on.
+        first = choices[0] if choices and self.in_setup() else None
+        if any(info["checked"] for info in choices):
+            first = None
+        for info, field in fields:
             kind, name = info["kind"], info["name"].lower()
             if not info["visible"] or info["search"]:
                 continue
             with suppress(Exception):
-                if kind in ("checkbox", "radio"):
+                if info is first:
+                    # Often the label is made to look like a button, on top of the real field.
+                    field.evaluate("e => e.click()")
+                elif kind in ("checkbox", "radio"):
                     terms = re.search(r"agree|terms|accept|privacy|consent", name)
                     if not info["checked"] and (info["required"] or terms):
                         field.check(force=True)
@@ -359,9 +368,10 @@ class Visitor:
             return text
         return None
 
-    def send(self, root) -> bool:
+    def send(self, root, sign_up: bool = False) -> bool:
         """Press the button that sends this form."""
-        button = self.send_button(root) or self.send_button(self.page.locator("body"), outside=True)
+        button = self.send_button(root, sign_up=sign_up)
+        button = button or self.send_button(self.page.locator("body"), outside=True)
         if button:
             return self.click(button)
         with suppress(Exception):
@@ -370,7 +380,7 @@ class Visitor:
             return True
         return False
 
-    def send_button(self, root, outside: bool = False):
+    def send_button(self, root, outside: bool = False, sign_up: bool = False):
         """Find the best button. With `outside`, it is not in the form, so be more careful."""
         options = []
         for info, control in self.controls(root):
@@ -389,8 +399,10 @@ class Visitor:
                 # In a setup, other buttons add something optional and only "Next" moves on.
                 other = self.in_setup() and not NEXT.search(label)
                 rank = (bool(info["href"]), old, other, not info["submit"], not SEND.search(label))
-                options.append((*rank, info["index"], control))
-        return min(options, key=lambda option: option[:6])[6] if options else None
+                # One form can have a button to log in and another one to sign up.
+                login = sign_up and bool(LOG_IN.search(label))
+                options.append((login, *rank, info["index"], control))
+        return min(options, key=lambda option: option[:-1])[-1] if options else None
 
     def form_with_password(self):
         """Return the form around the password field, or the page if there is no form."""
@@ -408,6 +420,7 @@ class Visitor:
         if not self.open("/"):
             return {"ok": False, "why": "the start page did not open"}
         title, start, public = self.page.title(), self.page.url, []
+        setup = self.in_setup()
         for pattern in (LOG_IN, SIGN_UP):
             public += self.links()
             found = self.find(pattern, avoid=OTHER_LOGIN)
@@ -417,7 +430,15 @@ class Visitor:
                 self.open(start)
         # Whatever these pages link to is public too, such as "About" or "Help".
         self.visit_pages(public, create=False, limit=15)
-        return {"ok": True, "title": title}
+        return {"ok": True, "title": title, "setup": setup}
+
+    def before_again(self) -> dict:
+        """Look around as a new visitor, now that the app is ready for use."""
+        other = self.someone_else()
+        try:
+            return other.before()
+        finally:
+            other.context.close()
 
     def logged_in(self) -> bool:
         """Compare what we see with what a new visitor sees."""
@@ -464,14 +485,24 @@ class Visitor:
 
     def create_account(self) -> str | None:
         """Sign up. Return how that went, or None if we didn't get in."""
-        # The first time can be a setup page, which leads to the sign-up page.
-        if self.sign_up() or (self.tried_sign_up and self.sign_up()):
+        if self.sign_up():
             return "created an account"
+        # That can have been a setup page, which leads to the sign-up page.
+        if self.tried_sign_up:
+            self.wait_for_restart()
+            if self.sign_up():
+                return "created an account"
         for user in dict.fromkeys([*self.names, self.user, self.email]):
             # Some apps ask to log in after signing up. Without a sign-up this can't work.
             if self.tried_sign_up and self.log_in(user, self.password):
                 return "created an account and logged in"
         return None
+
+    def wait_for_restart(self):
+        """Some apps start again after their setup, for example because they make a database."""
+        end = min(self.deadline, time.monotonic() + 90)
+        while not self.open("/") and time.monotonic() < end:
+            self.page.wait_for_timeout(1000)
 
     def use_filled_in_login(self) -> bool:
         if not self.go_to_login():
@@ -535,9 +566,9 @@ class Visitor:
         for info, _ in self.fields(root):
             if info["value"] and re.search(r"user|login|nick|name|mail", info["name"], re.I):
                 self.names.append(info["value"])
-        if not self.send(root):
+        if not self.send(root, sign_up=True):
             self.clear_the_way()  # a message can cover the button
-            self.send(root)
+            self.send(root, sign_up=True)
 
     def in_setup(self) -> bool:
         return bool(SETUP.search(f"{self.page.title()} {urlsplit(self.page.url).path}"))
@@ -569,9 +600,11 @@ class Visitor:
     def is_sign_up(self) -> bool:
         if self.passwords() > 1:
             return True
-        # The first page of a setup often only asks for a language.
+        # The first page of a setup often only asks for a language, or to choose something first.
         if self.in_setup():
-            return any(info["submit"] and info["visible"] for info, _ in self.controls())
+            return any(info["submit"] and info["visible"] for info, _ in self.controls()) or any(
+                info["kind"] == "radio" and info["visible"] for info, _ in self.fields()
+            )
         words = self.look(self.page)[1]
         # A button outside the form can switch from logging in to signing up.
         button = self.find(SIGN_UP, self.form_with_password())
@@ -871,6 +904,7 @@ def main():
         commands = {
             "before": visitor.before,
             "enter": visitor.enter,
+            "before again": visitor.before_again,
             "use": visitor.use,
             "pause": visitor.pause,
             "second": visitor.second_account,

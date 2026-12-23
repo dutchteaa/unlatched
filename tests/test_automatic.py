@@ -103,10 +103,13 @@ def test_signing_up_is_tried_again_after_a_setup_page():
     # Some apps first ask for their settings, and only then show a sign-up page.
     visitor = object.__new__(browser.Visitor)
     visitor.given_logins, visitor.only_given, visitor.tried_sign_up = [], False, True
-    results = [False, True]
+    results, steps = [False, True], []
     visitor.use_filled_in_login = lambda: False
-    visitor.sign_up = lambda: results.pop(0)
+    visitor.sign_up = lambda: steps.append("sign up") or results.pop(0)
+    visitor.wait_for_restart = lambda: steps.append("wait")
     assert visitor.enter() == {"ok": True, "how": "created an account"}
+    # Right after its settings, the app can be gone for a moment.
+    assert steps == ["sign up", "wait", "sign up"]
 
 
 # --- Someone without an account ---------------------------------------------
@@ -411,6 +414,16 @@ def test_an_app_that_is_hard_to_use_is_tested_completely():
     report = run_app(APPS / "awkward" / "docker-compose.yml", person)
     assert "created an account" in person.screen
     assert "uploaded 0 files" not in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert report.findings == []
+
+
+@pytest.mark.docker
+def test_an_app_that_needs_a_setup_first_is_tested_completely():
+    person = FakePerson(interactive=False)
+    report = run_app(APPS / "setup" / "docker-compose.yml", person)
+    assert "created an account" in person.screen
     assert report.canary_seen
     assert "the old session stopped working" in report.logout
     assert report.findings == []
