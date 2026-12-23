@@ -1,0 +1,192 @@
+"""A small notes app, to test the checks. `leaky` and `tight` run this same file.
+
+With LEAKY=1 it has one bug per check. Look for `LEAKY` to find them. Without it, the app does the
+same things right, including some that look like a bug but are not.
+"""
+
+import html
+import json
+import os
+import re
+import secrets
+import time
+from email.utils import formatdate
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, unquote
+
+LEAKY = os.environ.get("LEAKY") == "1"
+USERS, SESSIONS, NOTES, FILES = {}, {}, [], {}
+
+STATIC = {
+    "app.css": ("text/css", "body { font-family: sans-serif }"),
+    "app.js": ("text/javascript", "document.title += ' '"),
+    "logo.svg": ("image/svg+xml", '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>'),
+}
+
+# The time and the token change on every request, like in many real apps.
+LOGIN = """<!doctype html><title>Notes</title><h1>Log in</h1>
+<form method="post" action="/login"><input type="hidden" name="csrf" value="{token}">
+<input type="hidden" name="next" value="{path}">
+<label>Name <input name="name"></label> <label>Password <input name="password" type="password"></label>
+<button>Log in</button></form>
+<p><a href="/signup">Sign up</a> <a href="/about">About</a></p><footer>{now}</footer>"""
+
+SIGNUP = """<!doctype html><title>Notes</title><h1>Sign up</h1>
+<form method="post" action="/signup"><label>Name <input name="name" required></label>
+<label>Email <input name="email" type="email" required></label>
+<label>Password <input name="password" type="password" required></label>
+<label>Repeat password <input name="repeat" type="password" required></label>
+<label><input name="terms" type="checkbox" required> I agree</label>
+<button>Create account</button></form>"""
+
+PAGE = """<!doctype html><title>Notes</title><link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script><img src="/static/logo.svg" alt="">
+<nav><a href="/">Home</a> <a href="/notes">Notes</a> <a href="/files">Files</a>
+<a href="/settings">Settings</a> <a href="/about">About</a> <a href="/logout">Log out</a></nav>
+{body}<footer>{now}</footer>"""
+
+NOTES_PAGE = """<h1>Notes</h1><ul id="list"></ul>
+<form method="post" action="/notes"><input name="text" placeholder="New note"> <button>Add</button></form>
+<script>fetch("/api/notes").then(r => r.json()).then(notes => {
+  for (const note of notes) {
+    const item = document.createElement("li"); item.textContent = note; list.append(item);
+  }
+})</script>"""
+
+FILES_PAGE = """<h1>Files</h1><ul>{links}</ul>
+<form method="post" action="/files" enctype="multipart/form-data">
+<input name="file" type="file" required> <button>Upload</button></form>"""
+
+SETTINGS_PAGE = """<h1>Settings</h1><pre id="out"></pre>
+<script>fetch("/api/settings").then(r => r.text()).then(text => { out.textContent = text })</script>
+<button>Delete my account</button>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def session(self):
+        match = re.search(r"session=(\w+)", self.headers.get("Cookie", ""))
+        return match[1] if match else None
+
+    def user(self):
+        return SESSIONS.get(self.session())
+
+    def do_GET(self):
+        path = self.path.partition("?")[0]
+        folder, _, name = path.rpartition("/")
+        name = unquote(name)
+        # These are public on purpose.
+        if path == "/about":
+            self.answer("<title>Notes</title><h1>About</h1><p>A small notes app.</p>")
+        elif path == "/signup":
+            self.answer(SIGNUP)
+        elif folder == "/static" and name in STATIC:
+            # Files that came with the app have an old date. Only logged-in pages load these.
+            kind, text = STATIC[name]
+            self.answer(text, kind=kind, modified=os.path.getmtime(os.__file__))
+        elif path == "/static/" and LEAKY:  # bug: a folder listing
+            self.listing(path, STATIC)
+        elif path == "/files/" and LEAKY:  # bug: a folder listing with private files
+            self.listing(path, FILES)
+        elif path == "/api/notes" and LEAKY:  # bug: the page checks the login, the API does not
+            self.answer(json.dumps(NOTES), kind="application/json")
+        elif path == "/api/settings" and LEAKY:  # bug: the same, but without our own text in it
+            self.answer('{"theme": "dark", "limit": 5}', kind="application/json")
+        elif folder == "/files" and name in FILES and LEAKY:  # bug: anyone can open an upload
+            self.file(name)
+        elif path == "/logout":
+            if not LEAKY:  # bug: only the browser forgets the session
+                SESSIONS.pop(self.session(), None)
+            self.redirect("/", cookie="session=; Path=/; Max-Age=0")
+        elif not self.user():
+            # The same page for everything, also for paths that don't exist, and always with 200.
+            self.answer(
+                LOGIN.format(
+                    token=secrets.token_hex(8), path=html.escape(self.path), now=time.time()
+                )
+            )
+        elif path == "/notes":
+            self.page(NOTES_PAGE)
+        elif path == "/api/notes":
+            self.answer(json.dumps(NOTES), kind="application/json")
+        elif path == "/files":
+            links = "".join(
+                f'<li><a href="/files/{quote(n)}">{html.escape(FILES[n][0])}</a></li>'
+                for n in FILES
+            )
+            self.page(FILES_PAGE.format(links=links))
+        elif folder == "/files" and name in FILES:
+            self.file(name)
+        elif path == "/settings":
+            self.page(SETTINGS_PAGE)
+        elif path == "/api/settings":
+            self.answer('{"theme": "dark", "limit": 5}', kind="application/json")
+        else:
+            self.page(f"<h1>Welcome {html.escape(self.user())}</h1>")
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/files":
+            if self.user():
+                head, _, content = body.partition(b"\r\n\r\n")
+                original = re.search(r'filename="([^"]*)"', head.decode())[1]
+                # The app picks its own name, so the canary is not in the address.
+                stored = secrets.token_hex(6) + os.path.splitext(original)[1]
+                FILES[stored] = (original, content[: content.rindex(b"\r\n--")])
+            self.redirect("/files")
+            return
+        form = {name: values[0] for name, values in parse_qs(body.decode()).items()}
+        name, password = form.get("name", ""), form.get("password", "")
+        if self.path == "/notes":
+            if self.user() and form.get("text"):
+                NOTES.append(form["text"])
+            self.redirect("/notes")
+        elif self.path == "/signup":
+            if form.get("password") != form.get("repeat") or "terms" not in form or name in USERS:
+                self.answer(SIGNUP + "<p>Please check the form.</p>")
+                return
+            USERS[name] = password
+            self.log_in(name)
+        elif self.path == "/login" and password and USERS.get(name) == password:
+            self.log_in(name)
+        else:
+            self.redirect("/")
+
+    def log_in(self, name):
+        session = secrets.token_hex(16)
+        SESSIONS[session] = name
+        self.redirect("/", cookie=f"session={session}; Path=/; HttpOnly")
+
+    def file(self, name):
+        kind = "image/png" if name.endswith(".png") else "text/plain"
+        self.answer(FILES[name][1], kind=kind, modified=time.time())
+
+    def listing(self, path, names):
+        links = "".join(f'<a href="{quote(name)}">{html.escape(name)}</a>\n' for name in names)
+        self.answer(f"<title>Index of {path}</title><h1>Index of {path}</h1><pre>{links}</pre>")
+
+    def page(self, body):
+        self.answer(PAGE.format(body=body, now=time.time()))
+
+    def redirect(self, target, cookie=None):
+        self.send_response(303)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.send_header("Location", target)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def answer(self, content, kind="text/html; charset=utf-8", modified=None):
+        data = content if isinstance(content, bytes) else content.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        if modified:
+            self.send_header("Last-Modified", formatdate(modified, usegmt=True))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+ThreadingHTTPServer(("", 8000), Handler).serve_forever()
