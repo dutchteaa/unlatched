@@ -774,25 +774,37 @@ class Visitor:
         other.deadline = time.monotonic() + 90
         return other
 
-    def stranger(self) -> dict:
-        """See how far someone without an account gets.
+    def second_account(self) -> dict:
+        """Sign up as someone else and look around, while the first account is still logged in.
 
-        Do this after the app got its first account. Making that one is how many apps are set up,
-        but if the next visitor can make one too, then anyone can.
+        Making the first account is how many apps are set up, but if the next visitor can make one
+        too, then anyone can.
         """
-        answer = {"ok": True, "login": "", "no_login": "", "tried": 0, "sign_up": ""}
-        answer["no_sign_up"] = ""
+        answer = {"ok": True, "sign_up": "", "no_sign_up": ""}
         guest = self.someone_else()
         if guest.create_account():
             answer["sign_up"] = "a second visitor could create an account"
+            guest.look_around()
         elif guest.sign_up_page:
             answer["no_sign_up"] = "could not create a second account"
         else:
             answer["no_sign_up"] = "found no sign-up page"
         answer["sign_up_page"] = guest.sign_up_page or "/"
         guest.context.close()
+        return answer
 
-        # Now with a login that many apps start with.
+    def look_around(self):
+        """See what a new account comes across by itself. This only opens pages."""
+        self.deadline = time.monotonic() + 60
+        self.open("/")
+        self.finish_setup()  # some apps show nothing until this is done
+        self.open("/")
+        self.clear_the_way()
+        self.visit_pages([self.page.url], create=False, limit=20)
+
+    def stranger(self) -> dict:
+        """Try to get in with a login that many apps start with."""
+        answer = {"ok": True, "login": "", "no_login": "", "tried": 0}
         guest = self.someone_else()
         if not guest.go_to_login():
             answer["no_login"] = "not tested: found no login page"
@@ -835,6 +847,7 @@ def main():
             "before": visitor.before,
             "enter": visitor.enter,
             "use": visitor.use,
+            "second": visitor.second_account,
             "leave": visitor.leave,
             "stranger": visitor.stranger,
         }

@@ -5,7 +5,7 @@ import getpass
 import os
 import signal
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -34,10 +34,13 @@ from unlatched.record import (
 )
 from unlatched.replay import (
     LogoutCheck,
+    OtherAccountCheck,
     Replayer,
     check_after_logout,
     check_listings,
     check_logged_out,
+    check_other_account,
+    look_again,
 )
 from unlatched.report import Report, build_report, to_text
 from unlatched.sandbox import Parsed, SandboxError
@@ -183,14 +186,25 @@ class _Test:
             logged_out = check_logged_out(replayer, recorded, canary=self.canary, started=started)
             listings = check_listings(replayer, recorded, canary=self.canary)
 
+            # Before the logout, because this check needs both sessions.
+            self.recording.start(LOGGED_IN, "account 2")
+            stranger = visitor.second_account()
+            if stranger.sign_up:
+                second = self.recording.current()
+                others = check_other_account(replayer, logged_out, second, canary=self.canary)
+                look_again(replayer, logged_out)
+            else:
+                why = stranger.no_sign_up.removeprefix(NOT_TESTED)
+                others = OtherAccountCheck(not_tested=why)
+
             self.recording.start(AFTER_LOGOUT)
             problem = visitor.log_out()
             if problem:
                 logout = LogoutCheck(not_tested=problem)
             else:
                 logout = check_after_logout(replayer, logged_out, self.recording.current())
-            # At the end, because this makes accounts and fails to log in on purpose.
-            stranger = visitor.come_back_as_a_stranger()
+            # At the end, because this fails to log in on purpose.
+            stranger = visitor.come_back_as_a_stranger(stranger)
 
         used = [e for phase, group in recorded.items() if phase.account for e in group]
         report = build_report(
@@ -203,6 +217,7 @@ class _Test:
             opened_by=visitor.name,
             canary_seen=any(e.canary_sent or e.canary_received for e in used),
             stranger=stranger,
+            others=others,
             untested_ports=skipped_ports,
         )
         self.person.show("\n" + to_text(report))
@@ -240,8 +255,11 @@ class _Test:
         return visitor
 
 
+NOT_TESTED = "not tested: "
+
+
 def not_tested(why: str) -> StrangerCheck:
-    return StrangerCheck(no_login=f"not tested: {why}", no_sign_up=f"not tested: {why}")
+    return StrangerCheck(no_login=NOT_TESTED + why, no_sign_up=NOT_TESTED + why)
 
 
 class ByBrowser:
@@ -282,12 +300,19 @@ class ByBrowser:
         answer = self.browser.do("leave")
         return None if answer["ok"] else answer["why"]
 
-    def come_back_as_a_stranger(self) -> StrangerCheck:
-        self.person.show("Trying to get in as a stranger...")
-        answer = self.browser.do("stranger")
+    def second_account(self) -> StrangerCheck:
+        self.person.show("Trying to make a second account, to test what that one can see...")
+        answer = self.browser.do("second")
         if not answer.pop("ok"):
             return not_tested(answer["why"])
         return StrangerCheck(**answer)
+
+    def come_back_as_a_stranger(self, so_far: StrangerCheck) -> StrangerCheck:
+        self.person.show("Trying to get in as a stranger...")
+        answer = self.browser.do("stranger")
+        if not answer.pop("ok"):
+            return replace(so_far, no_login=NOT_TESTED + answer["why"])
+        return replace(so_far, **answer)
 
 
 class ByHand:
@@ -335,8 +360,11 @@ class ByHand:
         self.step(3, "Log out in the browser.", "Press Enter when you are logged out. ")
         return None
 
-    def come_back_as_a_stranger(self) -> StrangerCheck:
+    def second_account(self) -> StrangerCheck:
         return not_tested("only the automatic browser does this")
+
+    def come_back_as_a_stranger(self, so_far: StrangerCheck) -> StrangerCheck:
+        return so_far
 
     def step(self, number: int, text: str, prompt: str) -> None:
         name = self.recording.phases[-1].name

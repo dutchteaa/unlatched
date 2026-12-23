@@ -93,6 +93,9 @@ def visitor_with(*others):
     return visitor
 
 
+looked = []  # who looked around in the app, by their sign-up page
+
+
 def other(how=None, sign_up_page="/signup", login_page="/login", logins=(), accepts_all=False):
     return SimpleNamespace(
         user="guest",
@@ -102,40 +105,72 @@ def other(how=None, sign_up_page="/signup", login_page="/login", logins=(), acce
         create_account=lambda: how,
         go_to_login=lambda: bool(login_page),
         log_in=lambda user, password: accepts_all or (user, password) in logins,
+        look_around=lambda: looked.append(sign_up_page),
         time_left=lambda: True,
         context=SimpleNamespace(close=lambda: None),
     )
 
 
+def test_a_second_account_looks_around():
+    looked.clear()
+    answer = visitor_with(other(how="created an account", sign_up_page="/join")).second_account()
+    assert answer["ok"]
+    assert answer["sign_up"] == "a second visitor could create an account"
+    assert answer["sign_up_page"] == "/join"
+    assert not answer["no_sign_up"]
+    assert looked == ["/join"]
+
+
+def test_without_a_second_account_nobody_looks_around():
+    looked.clear()
+    answer = visitor_with(other()).second_account()
+    assert answer["ok"]
+    assert not answer["sign_up"]
+    assert answer["no_sign_up"] == "could not create a second account"
+    assert looked == []
+
+
+def test_the_second_account_only_opens_pages():
+    visitor = object.__new__(browser.Visitor)
+    visitor.page = SimpleNamespace(url="http://127.0.0.1:1/home")
+    visitor.open = lambda address: True
+    visitor.finish_setup = visitor.clear_the_way = lambda: None
+    visits = []
+    visitor.visit_pages = lambda queue, create, limit: visits.append((queue, create))
+    visitor.look_around()
+    assert visits == [(["http://127.0.0.1:1/home"], False)]
+
+
 def test_a_stranger_who_gets_nowhere():
-    answer = visitor_with(other(), other()).stranger()
+    answer = visitor_with(other()).stranger()
     assert answer["ok"]
     assert not answer["login"]
-    assert not answer["sign_up"]
     assert answer["tried"] == 2
-    assert answer["no_sign_up"] == "could not create a second account"
+    # Nothing about signing up, because that was tried before.
+    assert "sign_up" not in answer
 
 
 def test_a_stranger_with_a_well_known_login():
     known = other(logins=[("admin", "changeme")])
-    answer = visitor_with(other(), known, other()).stranger()
+    answer = visitor_with(known, other()).stranger()
     assert answer["login"] == "admin / changeme"
-    assert not answer["sign_up"]
+    assert "sign_up" not in answer
 
 
 def test_an_app_that_accepts_every_login_has_no_well_known_one():
     # Some apps make an account for every new name. Then `admin` is nothing special.
     everyone = [other(accepts_all=True) for _ in range(2)]
-    answer = visitor_with(other(), *everyone).stranger()
+    answer = visitor_with(*everyone).stranger()
     assert not answer["login"]
     assert answer["sign_up"] == "a made-up name and password got in"
     assert answer["no_login"] == "every name and password works"
+    assert answer["no_sign_up"] == ""
 
 
 def test_a_missing_page_is_not_the_same_as_being_refused():
     nothing = other(sign_up_page=None, login_page=None)
-    answer = visitor_with(nothing, nothing).stranger()
-    assert answer["no_sign_up"] == "found no sign-up page"
+    assert visitor_with(nothing).second_account()["no_sign_up"] == "found no sign-up page"
+    answer = visitor_with(nothing).stranger()
     assert answer["no_login"] == "not tested: found no login page"
     assert answer["tried"] == 0
 
@@ -143,7 +178,7 @@ def test_a_missing_page_is_not_the_same_as_being_refused():
 def test_running_out_of_time_is_not_a_result():
     slow = other()
     slow.time_left = lambda: False
-    assert visitor_with(other(), slow).stranger()["no_login"] == "not tested: it took too long"
+    assert visitor_with(slow).stranger()["no_login"] == "not tested: it took too long"
 
 
 def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
@@ -279,6 +314,10 @@ def test_every_bug_in_leaky_is_found(state_dir):
     login = found.pop("Anyone can log in with a well-known name and password")
     assert login == ("CONFIRMED", ["/"])
     assert found.pop("Strangers can create an account") == ("REVIEW", ["/signup"])
+    verdict, paths = found.pop("Other accounts can open your private pages")
+    assert verdict == "CONFIRMED"
+    assert paths
+    assert all(re.fullmatch(r"/notes/\d+", path) for path in paths)
     assert found == {}
     assert list(state_dir.iterdir()) == []
 
@@ -293,6 +332,26 @@ def test_nothing_is_found_in_tight():
     assert "the old session stopped working" in report.logout
     assert report.logins == "none of the 4 we tried works"
     assert report.sign_up == "could not create a second account"
+    assert report.other_accounts == "not tested: could not create a second account"
+
+
+@pytest.mark.docker
+def test_accounts_that_can_not_see_each_other_are_fine():
+    report = run_app(APPS / "tight" / "open-sign-up.yml", FakePerson(interactive=False))
+    assert [f.title for f in report.findings] == ["Strangers can create an account"]
+    # Silence only means something if there were private pages to open.
+    assert re.match(r"could not open any of the [1-9]\d* private pages", report.other_accounts)
+    assert "the old session stopped working" in report.logout
+
+
+@pytest.mark.docker
+def test_an_app_that_shares_on_purpose_is_never_confirmed():
+    report = run_app(APPS / "tight" / "shared.yml", FakePerson(interactive=False))
+    found = {finding.title: finding.verdict.name for finding in report.findings}
+    assert found == {
+        "Strangers can create an account": "REVIEW",
+        "Every account can see what the others make": "REVIEW",
+    }
 
 
 @pytest.mark.docker

@@ -13,7 +13,12 @@ from unlatched.automatic import StrangerCheck
 from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
 from unlatched.record import CHANGES, LIVE
-from unlatched.replay import LoggedOutCheck, LogoutCheck, without_credentials
+from unlatched.replay import (
+    LoggedOutCheck,
+    LogoutCheck,
+    OtherAccountCheck,
+    without_credentials,
+)
 from unlatched.sandbox import printable
 
 SHOWN = 10  # addresses per finding in the terminal
@@ -61,6 +66,24 @@ OPEN_SIGN_UP = (
     "Not only the first visitor can make an account, but everyone who finds the app. That is fine "
     "if it is meant for others. If it is only for you, look for a setting that turns this off.",
 )
+OTHER_ACCOUNT = (
+    "Other accounts can open your private pages",
+    "The app checks if someone is logged in, but not who that is. Everyone with an account can "
+    "read this by trying addresses, also when the app doesn't show them a link.",
+)
+OTHER_ACCOUNT_LINK = (
+    "Other accounts with the link can open your private pages",
+    "The app checks if someone is logged in, but not who that is. The address contains a long "
+    "random code, so it is hard to guess, but links also end up in browser history and chats.",
+)
+SHARED = (
+    "Every account can see what the others make",
+    "A second account came across what the first one saved, just by looking around. That is how a "
+    "wiki or a family photo album should work. If you expected your own things to be private, look "
+    "for a setting before you give others an account.",
+)
+# What we call a problem if the address is too long and random to guess.
+WITH_LINK = {LEAK: SECRET_LINK, OTHER_ACCOUNT: OTHER_ACCOUNT_LINK}
 
 
 @dataclass(frozen=True)
@@ -86,6 +109,7 @@ class Report:
     logout: str
     logins: str
     sign_up: str
+    other_accounts: str
     session_ended: bool
     canary_seen: bool
     untested_ports: list[str] = field(default_factory=list)
@@ -111,11 +135,13 @@ def build_report(
     opened_by: str,
     canary_seen: bool,
     stranger: StrangerCheck,
+    others: OtherAccountCheck,
     untested_ports: list[str],
 ) -> Report:
     findings = [
         *_group(logged_out.results, url, LEAK, OPEN_PAGE),
         *_group(listings, url, OUR_LISTING, LISTING),
+        *_group(others.results, url, OTHER_ACCOUNT, SHARED, _other_login(others.credential)),
     ]
     if logout.still_open:
         reason = f"{len(logout.still_open)} of {logout.tested} private pages still open"
@@ -148,6 +174,7 @@ def build_report(
         logins=(f"{stranger.login} works" if stranger.login else stranger.no_login)
         or f"none of the {stranger.tried} we tried works",
         sign_up=stranger.sign_up or stranger.no_sign_up,
+        other_accounts=_other_accounts(others),
         session_ended=logged_out.session_ended,
         canary_seen=canary_seen,
         untested_ports=untested_ports,
@@ -172,19 +199,39 @@ def _as_a_stranger(stranger: StrangerCheck, url: str) -> list[Finding]:
     return findings
 
 
-def _group(results: list[Result], url: str, confirmed: tuple, review: tuple) -> list[Finding]:
-    """Put pages with the same problem together, so ten pages don't look like ten problems."""
+def _other_login(credential: str) -> str:
+    secret = "login-token" if credential == "Authorization" else "session-cookie"
+    return f" -H '{credential}: <{secret}-of-another-account>'"
+
+
+def _other_accounts(others: OtherAccountCheck) -> str:
+    if others.not_tested:
+        return f"not tested: {others.not_tested}"
+    pages = f"of the {others.tested} private pages with our test text"
+    if others.results:
+        return f"could open {len(others.results)} {pages}"
+    return f"could not open any {pages}"
+
+
+def _group(
+    results: list[Result], url: str, confirmed: tuple, review: tuple, login: str = ""
+) -> list[Finding]:
+    """Put pages with the same problem together, so ten pages don't look like ten problems.
+
+    `login` is what the `curl` command needs to be logged in.
+    """
     groups: dict[tuple[Verdict, tuple, str], list[str]] = {}
     for result in results:
         if result.verdict == Verdict.CONFIRMED:
-            text = SECRET_LINK if confirmed == LEAK and _is_secret(result.path) else confirmed
+            with_link = WITH_LINK.get(confirmed)
+            text = with_link if with_link and _is_secret(result.path) else confirmed
         elif result.verdict == Verdict.REVIEW:
             text = review
         else:
             continue
         groups.setdefault((result.verdict, text, result.reason), []).append(result.path)
     return [
-        Finding(verdict, *text, reason, list(dict.fromkeys(paths)), _curl(url, paths[0]))
+        Finding(verdict, *text, reason, list(dict.fromkeys(paths)), _curl(url, paths[0]) + login)
         for (verdict, text, reason), paths in groups.items()
     ]
 
@@ -237,6 +284,7 @@ def _details(report: Report) -> list[str]:
         f"After logout: {report.logout}",
         f"Well-known logins: {report.logins}",
         f"Sign-up as a stranger: {report.sign_up}",
+        f"Second account: {report.other_accounts}",
     ]
     if report.untested_ports:
         lines.append(
@@ -353,6 +401,7 @@ def to_json(report: Report) -> str:
             "after_logout": report.logout,
             "well_known_logins": report.logins,
             "sign_up": report.sign_up,
+            "other_accounts": report.other_accounts,
             "session_ended": report.session_ended,
             "canary_seen": report.canary_seen,
             "untested_ports": report.untested_ports,
