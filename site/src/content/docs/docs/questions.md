@@ -57,6 +57,10 @@ The browser and proxy images stay in Docker until you remove them with `docker i
 
 Yes, AI wrote most of the code. The maker designed the sandbox and the rules it has to follow, read most of the code, and ran it on apps. The [design and the hard rules](https://github.com/dutchteaa/unlatched/blob/main/CLAUDE.md) are public, and so are [the tests](https://github.com/dutchteaa/unlatched/tree/main/tests).
 
+## Where can I ask something else?
+
+[On Discord](https://discord.gg/INVITE). You can also tell there how a test went, and that helps a lot, also if it didn't work. Leave out findings about real apps, because everyone can join.
+
 ## I found a mistake in unlatched
 
 Please [open an issue](https://github.com/dutchteaa/unlatched/issues). Leave out findings about real apps, because everyone can read it.
