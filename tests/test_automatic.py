@@ -42,6 +42,14 @@ def test_dangerous_buttons_are_recognised(label):
     assert browser.DANGER.search(label)
 
 
+@pytest.mark.parametrize(
+    ("label", "goes_away"),
+    [("Skip", True), ("Skip this step", True), ("Got it!", True), ("Skip to content", False)],
+)
+def test_messages_are_closed_but_a_skip_link_is_not_one(label, goes_away):
+    assert bool(browser.GO_AWAY.search(label)) == goes_away
+
+
 @pytest.mark.parametrize("label", ["Log out", "Sign out", "/logout", "/user/sign_out", "logoff"])
 def test_logout_links_are_recognised(label):
     assert browser.LOG_OUT.search(label)
@@ -67,6 +75,7 @@ def test_signing_up_is_tried_again_after_a_setup_page():
     visitor = object.__new__(browser.Visitor)
     visitor.given_logins, visitor.only_given, visitor.tried_sign_up = [], False, True
     results = [False, True]
+    visitor.use_filled_in_login = lambda: False
     visitor.sign_up = lambda: results.pop(0)
     assert visitor.enter() == {"ok": True, "how": "created an account"}
 
@@ -188,6 +197,7 @@ def test_every_bug_in_leaky_is_found(state_dir):
     assert verdict == "CONFIRMED"
     assert "/notes" in paths
     assert found.pop("Answers without a login") == ("REVIEW", ["/api/settings"])
+    assert found.pop("Shows a list of files") == ("REVIEW", ["/static/"])
     assert found == {}
     assert list(state_dir.iterdir()) == []
 
@@ -200,6 +210,17 @@ def test_nothing_is_found_in_tight():
     assert report.canary_seen
     assert report.verdicts[Verdict.PROTECTED] >= 5
     assert "the old session stopped working" in report.logout
+
+
+@pytest.mark.docker
+def test_an_app_that_is_hard_to_use_is_tested_completely():
+    person = FakePerson(interactive=False)
+    report = run_app(APPS / "awkward" / "docker-compose.yml", person)
+    assert "created an account" in person.screen
+    assert "uploaded 0 files" not in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert report.findings == []
 
 
 @pytest.mark.docker

@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, quote, unquote
 
 LEAKY = os.environ.get("LEAKY") == "1"
 USERS, SESSIONS, NOTES, FILES = {}, {}, [], {}
+READY = set()  # who finished the setup
 
 STATIC = {
     "app.css": ("text/css", "body { font-family: sans-serif }"),
@@ -32,7 +33,7 @@ LOGIN = """<!doctype html><title>Notes</title><h1>Log in</h1>
 <p><a href="/signup">Sign up</a> <a href="/about">About</a></p><footer>{now}</footer>"""
 
 SIGNUP = """<!doctype html><title>Notes</title><h1>Sign up</h1>
-<form method="post" action="/signup"><label>Name <input name="name" required></label>
+<form method="post" action="/signup"><label>Name <input name="name" value="owner" required></label>
 <label>Email <input name="email" type="email" required></label>
 <label>Password <input name="password" type="password" required></label>
 <label>Repeat password <input name="repeat" type="password" required></label>
@@ -46,6 +47,12 @@ document.querySelector("form").onsubmit = async event => {
   location = "/";
 };
 </script>"""
+
+SETUP = """<!doctype html><title>Setup</title><h1>Almost done</h1>
+<button type="button" onclick="extra.hidden = false">Create provider</button>
+<p id="extra" hidden>You don't need this.</p>
+<form method="post" action="/setup"><label>Title <input name="title"></label>
+<button type="button" onclick="this.form.submit()">Next</button></form>"""
 
 PAGE = """<!doctype html><title>Notes</title><link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script><img src="/static/logo.svg" alt="">
@@ -115,6 +122,10 @@ class Handler(BaseHTTPRequestHandler):
                     token=secrets.token_hex(8), path=html.escape(self.path), now=time.time()
                 )
             )
+        elif path == "/setup":
+            self.answer(SETUP)
+        elif path == "/" and self.user() not in READY:
+            self.redirect("/setup")
         elif path == "/notes":
             self.page(NOTES_PAGE)
         elif path == "/api/notes":
@@ -157,7 +168,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             time.sleep(0.5)  # hashing a password properly takes a moment
             USERS[name] = password
-            self.log_in(name)
+            self.redirect("/")  # you still have to log in
+        elif self.path == "/setup":
+            READY.add(self.user())
+            self.redirect("/")
         elif self.path == "/login" and password and USERS.get(name) == password:
             self.log_in(name)
         else:

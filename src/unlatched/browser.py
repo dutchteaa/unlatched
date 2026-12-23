@@ -41,7 +41,7 @@ SEND = re.compile(
 NEXT = re.compile(r"\b(next|continue|proceed|finish|complete)\b", re.I)
 SETUP = re.compile(r"\b(set ?up|install(ation|er)?|wizard|first run|onboarding)\b", re.I)
 GO_AWAY = re.compile(
-    r"^\W*(skip|ignore|got it|not now|maybe later|later|no thanks|close|dismiss)\b", re.I
+    r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close|dismiss)\b", re.I
 )
 NOT_SEND = re.compile(r"cancel|back|show|hide|forgot|help|language|theme", re.I)
 
@@ -69,7 +69,9 @@ READ_CONTROLS = (
     index, visible: visible(e) && !e.disabled, href: e.tagName === 'A' ? e.href : null,
     submit: e.type === 'submit',
     menu: e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]'),
-    label: [e.innerText || e.value, e.getAttribute('aria-label'), e.title]
+    // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
+    label: [...new Set([e.getAttribute('aria-label'), e.title,
+      (e.innerText || e.value || '').replace(/^([a-z_]{3,})(?=[A-Z])/, '$1 ')])]
       .filter(Boolean).join(' ').trim().slice(0, 200),
   }));
 }"""
@@ -81,9 +83,11 @@ READ_FIELDS = (
   return els.map((e, index) => ({
     index, visible: visible(e) && !e.disabled && !e.readOnly,
     kind: e.isContentEditable ? 'editor' : e.tagName === 'INPUT' ? e.type : e.tagName.toLowerCase(),
+    value: e.type === 'password' ? '' : e.value || '',
     empty: e.isContentEditable ? !e.innerText.trim() : !e.value,
     required: !!e.required, checked: !!e.checked, accept: e.accept || '',
-    search: e.type === 'search' || e.getAttribute('role') === 'searchbox' || e.name === 'q',
+    search: e.type === 'search' || e.getAttribute('role') === 'searchbox' || e.name === 'q'
+      || /^(search|filter)/i.test(e.placeholder || ''),
     name: [e.name, e.id, e.placeholder, e.autocomplete, e.getAttribute('aria-label'),
       e.labels && e.labels[0] && e.labels[0].innerText].filter(Boolean).join(' '),
     options: e.tagName === 'SELECT' ? [...e.options].map(o => o.value) : [],
@@ -144,6 +148,8 @@ class Visitor:
         self.last_change = 0.0
         self.context = self.new_context()
         self.page = self.context.new_page()
+        self.old_labels = set()  # buttons that were there before we opened a dialog
+        self.names = []  # account names that we may have signed up with
         self.uploads = 0
         self.made = 0
         self.tried = set()
@@ -272,7 +278,10 @@ class Visitor:
     # --- Forms --------------------------------------------------------------
 
     def fill(self, root, text: str, user: str | None = None, password: str | None = None) -> int:
-        """Fill in every empty field with something that fits. Return how many we filled."""
+        """Fill in every empty field with something that fits. Return how many we filled.
+
+        With a user, this is a login page: also replace what is already in the fields.
+        """
         filled = 0
         for info, field in self.fields(root):
             kind, name = info["kind"], info["name"].lower()
@@ -292,11 +301,15 @@ class Visitor:
                         field.click()
                         self.page.keyboard.type(text)
                         filled += 1
-                elif info["empty"]:
+                elif info["empty"] or (user and kind in ("text", "email", "password")):
                     value = self.value_for(kind, name, text, user, password)
                     if value is not None:
                         field.fill(value, timeout=1000)
                         filled += 1
+        # Some apps only check a field, or enable their button, after you leave it.
+        with suppress(Exception):
+            self.page.evaluate("document.activeElement && document.activeElement.blur()")
+            self.page.wait_for_timeout(100)
         return filled
 
     def value_for(self, kind, name, text, user, password) -> str | None:
@@ -320,6 +333,17 @@ class Visitor:
 
     def send(self, root) -> bool:
         """Press the button that sends this form."""
+        button = self.send_button(root) or self.send_button(self.page.locator("body"), outside=True)
+        if button:
+            return self.click(button)
+        with suppress(Exception):
+            self.page.keyboard.press("Enter")
+            self.settle()
+            return True
+        return False
+
+    def send_button(self, root, outside: bool = False):
+        """Find the best button. With `outside`, it is not in the form, so be more careful."""
         options = []
         for info, control in self.controls(root):
             label = info["label"]
@@ -327,17 +351,18 @@ class Visitor:
                 continue
             if NOT_SEND.search(label) or (info["href"] and not NEXT.search(label)):
                 continue
+            if not info["submit"] and re.search("password", label, re.I):
+                continue  # this shows the password
+            if outside and (LOG_IN.search(label) or label in self.old_labels):
+                continue
             if info["submit"] or SEND.search(label) or NEXT.search(label):
                 # A link such as "Next step" is only used if there is no real button.
-                rank = (bool(info["href"]), not info["submit"], not SEND.search(label))
+                old = label in self.old_labels
+                # In a setup, other buttons add something optional and only "Next" moves on.
+                other = self.in_setup() and not NEXT.search(label)
+                rank = (bool(info["href"]), old, other, not info["submit"], not SEND.search(label))
                 options.append((*rank, info["index"], control))
-        if options:
-            return self.click(min(options, key=lambda option: option[:4])[4])
-        with suppress(Exception):
-            self.page.keyboard.press("Enter")
-            self.settle()
-            return True
-        return False
+        return min(options, key=lambda option: option[:6])[6] if options else None
 
     def form_with_password(self):
         """Return the form around the password field, or the page if there is no form."""
@@ -396,10 +421,12 @@ class Visitor:
                 return {"ok": True, "how": f"logged in as {user}"}
         if self.only_given:
             return {"ok": False, "why": "the app did not accept this --user and --password"}
+        if self.use_filled_in_login():
+            return {"ok": True, "how": "used the login that the app had already filled in"}
         # The first time can be a setup page, which leads to the sign-up page.
         if self.sign_up() or (self.tried_sign_up and self.sign_up()):
             return {"ok": True, "how": "created an account"}
-        for user in (self.user, self.email):
+        for user in dict.fromkeys([*self.names, self.user, self.email]):
             # Some apps ask to log in after signing up. Without a sign-up this can't work.
             if self.tried_sign_up and self.log_in(user, self.password):
                 return {"ok": True, "how": "created an account and logged in"}
@@ -411,6 +438,16 @@ class Visitor:
         if not self.passwords() and not self.find(LOG_IN):
             return {"ok": False, "why": "found no login or sign-up page"}
         return {"ok": False, "why": "could not create an account or log in"}
+
+    def use_filled_in_login(self) -> bool:
+        if not self.go_to_login():
+            return False
+        root = self.form_with_password()
+        secrets = [info for info, _ in self.fields(root) if info["kind"] == "password"]
+        if not secrets or any(info["empty"] for info in secrets):
+            return False
+        self.send(root)
+        return self.logged_in()
 
     def log_in(self, user: str, password: str) -> bool:
         if not self.go_to_login():
@@ -443,19 +480,42 @@ class Visitor:
         for _ in range(8):  # some apps have a setup with several pages
             before = self.look(self.page), self.page.url
             root = self.form_with_password() if self.passwords() else self.page.locator("body")
-            self.fill(root, "unlatched test")
-            if not self.send(root):
-                self.clear_the_way()  # a message can cover the button
-                self.send(root)
+            self.fill_and_send(root)
             now = self.look(self.page), self.page.url
             if now == before or not self.time_left():
                 break
+            if self.passwords() == 1 and not self.is_sign_up():
+                break  # we have an account, and now the app wants us to log in
             more = self.find(SEND, avoid=NOT_SEND) or self.find(NEXT, avoid=NOT_SEND)
             if not self.passwords() and not more:
                 break
             if self.find(LOG_OUT, visible=False):
                 break
         return self.logged_in()
+
+    def fill_and_send(self, root):
+        self.fill(root, "unlatched test")
+        # Some apps choose the account name themselves. We need it to log in later.
+        for info, _ in self.fields(root):
+            if info["value"] and re.search(r"user|login|nick|name|mail", info["name"], re.I):
+                self.names.append(info["value"])
+        if not self.send(root):
+            self.clear_the_way()  # a message can cover the button
+            self.send(root)
+
+    def in_setup(self) -> bool:
+        return bool(SETUP.search(f"{self.page.title()} {urlsplit(self.page.url).path}"))
+
+    def finish_setup(self):
+        """Go through the setup that some apps show after the first login."""
+        for _ in range(8):
+            if not self.in_setup():
+                return
+            before = self.look(self.page), self.page.url
+            root = self.form_with_password() if self.passwords() else self.page.locator("body")
+            self.fill_and_send(root)
+            if (self.look(self.page), self.page.url) == before:
+                return
 
     def go_to_sign_up(self) -> bool:
         self.open("/")
@@ -474,10 +534,11 @@ class Visitor:
         if self.passwords() > 1:
             return True
         # The first page of a setup often only asks for a language.
-        if SETUP.search(f"{self.page.title()} {urlsplit(self.page.url).path}"):
+        if self.in_setup():
             return any(info["submit"] and info["visible"] for info, _ in self.controls())
         words = self.look(self.page)[1]
-        button = self.find(SIGN_UP)
+        # A button outside the form can switch from logging in to signing up.
+        button = self.find(SIGN_UP, self.form_with_password())
         return self.passwords() == 1 and bool(
             button and not button[0]["href"] and SIGN_UP.search(words)
         )
@@ -487,6 +548,8 @@ class Visitor:
     def use(self) -> dict:
         """Click around, save the canary wherever we can, and look at what we made."""
         self.deadline = time.monotonic() + 180
+        self.open("/")
+        self.finish_setup()
         self.open("/")
         self.clear_the_way()
         self.start = self.page.url
@@ -554,6 +617,7 @@ class Visitor:
     def create_things(self, address: str):
         """Fill in the forms on this page, and the ones behind buttons such as "New note"."""
         self.use_forms(address)
+        self.use_loose_files(address)
         for info, _ in self.controls():
             label = info["label"]
             key = (label.lower(), "button")
@@ -564,10 +628,23 @@ class Visitor:
             self.tried.add(key)
             # The page may have changed since we read it, so look the button up again.
             found = self.find(re.compile(rf"^\W*{re.escape(label)}\W*", re.I))
+            self.old_labels = {info["label"] for info, _ in self.controls() if info["visible"]}
             if found and self.click(found[1]):
                 self.use_forms(self.page.url, opened_by=label)
+            self.old_labels = set()
+            if found:
                 if self.page.url != address or self.page.locator("[role=dialog]").count():
                     self.open(address)
+
+    def use_loose_files(self, address: str):
+        """Use a file field that is not in a form. Those often upload as soon as you choose."""
+        if self.page.locator("form").count() or ("files", shape(address)) in self.tried:
+            return
+        if any(info["kind"] == "file" for info, _ in self.fields()):
+            self.tried.add(("files", shape(address)))
+            for picture in (False, True):
+                self.set_files(self.page.locator("body"), picture)
+                self.open(address)
 
     def use_forms(self, address: str, opened_by: str = ""):
         dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
@@ -633,13 +710,19 @@ class Visitor:
         found = self.find(LOG_OUT)
         if not found:
             # It is usually in a menu behind a name or a picture.
+            names = "|".join(map(re.escape, [self.user, self.email, *self.names]))
+            own_name = re.compile(rf"(?<![\w-])({names})(?![\w-])", re.I)
             for info, control in self.controls():
-                opens_menu = info["menu"] or MENU.search(info["label"]) or not info["label"]
-                if info["visible"] and opens_menu and not DANGER.search(info["label"]):
+                label = info["label"]
+                opens_menu = (
+                    info["menu"] or not label or MENU.search(label) or own_name.search(label)
+                )
+                if info["visible"] and opens_menu and not DANGER.search(label):
                     if self.time_left() and self.click(control):
                         found = self.find(LOG_OUT)
                         if found:
                             break
+                        self.page.keyboard.press("Escape")  # this menu can cover the next one
         if found:
             self.click(found[1])
             confirm = self.find(LOG_OUT, self.page.locator("[role=dialog], dialog[open]"))
