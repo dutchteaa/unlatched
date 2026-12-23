@@ -232,9 +232,10 @@ def to_text(report: Report) -> str:
     for finding in report.findings:
         lines += ["", f"{finding.verdict.name}: {finding.title}", _wrap(finding.why, "  "), ""]
         lines.append(f"  What we saw: {finding.reason}")
-        lines += [f"    {path}" for path in finding.paths[:SHOWN]]
-        if len(finding.paths) > SHOWN:
-            lines.append(f"    and {len(finding.paths) - SHOWN} more")
+        paths = _alike(finding.paths)
+        lines += [f"    {path}" for path in paths[:SHOWN]]
+        if len(paths) > SHOWN:
+            lines.append(f"    and {len(paths) - SHOWN} more")
         lines.append(f"  Try it: {finding.curl}")
     lines += ["", *(_wrap(line) for line in _details(report))]
     if report.findings:
@@ -242,6 +243,19 @@ def to_text(report: Report) -> str:
     if report.confirmed:
         lines += ["", _wrap(PRIVATELY)]
     return "\n".join(lines)
+
+
+def _alike(paths: list[str]) -> list[str]:
+    """Show a page once if only the values after the `?` differ. The JSON has all of them."""
+    groups: dict[tuple, list[str]] = {}
+    for path in paths:
+        page, _, query = path.partition("?")
+        names = tuple(sorted(part.partition("=")[0] for part in query.split("&")))
+        groups.setdefault((page, names), []).append(path)
+    return [
+        first + (f" (and {len(others)} more with other values)" if others else "")
+        for first, *others in groups.values()
+    ]
 
 
 def _wrap(text: str, indent: str = "") -> str:

@@ -62,6 +62,16 @@ def test_pages_with_the_same_problem_are_one_finding():
     assert "/p29" in to_markdown(built)
 
 
+def test_the_same_page_with_other_values_is_shown_once():
+    paths = ["/me.png?v=1", "/me.png?v=2", "/b", "/me.png?v=3&w=1"]
+    built = report([result(path, Verdict.REVIEW, "same") for path in paths])
+    text = to_text(built)
+    assert "/me.png?v=1 (and 1 more with other values)" in text
+    assert "/me.png?v=2" not in text
+    assert "/me.png?v=3&w=1" in text
+    assert "/me.png?v=2" in to_json(built)
+
+
 @pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_a_finding_can_be_reproduced(write):
     text = write(report([LEAK]))
