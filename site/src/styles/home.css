@@ -350,9 +350,11 @@ nav a:hover, footer a:hover {
 }
 .leak {
   background: var(--brass);
+  container-type: inline-size;
 }
 .leak .page {
-  font-size: clamp(17px, 1.65vw, 24px);
+  /* The longest line has 29 letters, and has to fit in the window without its edges. */
+  font-size: min(20px, (100cqw - 40px) / 17.6);
 }
 
 /* How it works */

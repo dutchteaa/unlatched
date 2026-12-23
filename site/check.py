@@ -183,6 +183,15 @@ def check_home(browser, root: str, width: int, motion: str, pictures: bool) -> N
             press(page, ".steps button", number)
             lit = page.locator(".term [data-step]:not(.dim)").count()
             expect(lit > 0, f"{name}: step {number + 1} lights up nothing")
+        lines = page.locator(".leak .page").evaluate(
+            """e => {
+                 const text = document.createRange();
+                 text.selectNodeContents(e);
+                 return new Set([...text.getClientRects()].map(line => Math.round(line.top))).size;
+               }"""
+        )
+        written = page.locator(".leak .page").text_content().count("\n") + 1
+        expect(lines == written, f"{name}: the open answer takes {lines} lines, not {written}")
         press(page, "summary", 4)
         expect(page.locator("details[open]").count() == 2, f"{name}: a finding does not open")
         press(page, "summary", 4)
