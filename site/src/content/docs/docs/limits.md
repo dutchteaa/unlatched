@@ -17,7 +17,9 @@ Such as WebSockets, which chat apps and live dashboards use.
 
 ## Other users' data
 
-unlatched uses one account. It tries if a second person can sign up, but doesn't look around with that account. It checks what a stranger can see, not what one user can see of another user.
+unlatched makes a second account, and tests if that one can open the private pages of the first. This only works if the app lets a second person sign up. Many apps don't, and then the report says "not tested". With [`--manual`](../options/#--manual) it isn't tested either.
+
+It can only recognise pages with the test text in them. It also doesn't test if a second account can change or delete something.
 
 ## Pages it didn't open
 

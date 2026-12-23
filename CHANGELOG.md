@@ -1,5 +1,9 @@
 # Changelog
 
+**Not released yet**
+
+- Makes a second account, and finds private pages that other accounts can open.
+
 ## 0.1.0 - 2026-12-23
 
 The first version.

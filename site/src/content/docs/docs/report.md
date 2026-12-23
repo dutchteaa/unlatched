@@ -17,7 +17,7 @@ CONFIRMED: Anyone can list the uploaded files
 
 ## Confirmed or review
 
-**Confirmed** means there is proof. While it was logged in, unlatched saved a random text such as `unlatched-0f8702a8` in the app. If that text comes back without a login, then a stranger can read what you save too.
+**Confirmed** means there is proof. While it was logged in, unlatched saved a random text such as `unlatched-0f8702a8` in the app. If that text comes back without a login, then a stranger can read what you save too. The same goes for a second account that can open it.
 
 **Review** means it looks odd, but unlatched can't be sure. The app gave the same answer with and without a login, for example, or it lets anyone make an account. Only you can decide if that is fine.
 
@@ -28,6 +28,8 @@ CONFIRMED: Anyone can list the uploaded files
 | **Anyone can read this without logging in** | The address gives your data to anyone who knows it |
 | **Anyone with the link can read this without logging in** | The same, but the address has a long random code in it that is hard to guess |
 | **Anyone can list the uploaded files** | A folder shows the names of all files, so nobody has to guess them |
+| **Other accounts can open your private pages** | The page asks for a login, but doesn't check whose login it is |
+| **Every account can see what the others make** | A second account came across the test text just by looking around, so the app probably shares it on purpose |
 | **You stay logged in after logging out** | The old session still works. Someone who copied it stays logged in |
 | **Anyone can log in with a well-known name and password** | The app has a login such as `admin / admin`, and nobody had to change it |
 | **Strangers can create an account** | After the first account was made, a second visitor could make one too |
@@ -59,6 +61,10 @@ Change the password in the app before you open it to others. Is it in your compo
 
 That is normal for an app that is meant for others, such as a forum. If the app is only for you or your family, look in its settings for something like "allow registration" and turn it off after you made the accounts you need. unlatched tests a copy with the settings from your compose file, so a switch that you changed inside your real app doesn't show up.
 
+### Every account can see what the others make
+
+That is how a wiki or a family photo album should work. But if you want to give someone an account and keep your own things private, look for a setting first, or make something and look at it from the other account.
+
 ## You found something real
 
 **Tell the makers of the app privately.** Look for a security policy in their repository, often a file called `SECURITY.md`. Don't open a public issue: that tells everyone before it is fixed.
@@ -75,6 +81,7 @@ confirmed, 1 review
 Skipped: 8 can change something
 Well-known logins: none of the 4 we tried works
 Sign-up as a stranger: could not create a second account
+Second account: not tested: could not create a second account
 ```
 
 If more was skipped than tested, the report warns you. It also names every other port in your compose file, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.

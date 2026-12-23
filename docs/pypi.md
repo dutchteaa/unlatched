@@ -13,6 +13,7 @@ It finds:
 
 - Pages and files that answer without a login.
 - Folders that show a list of every upload.
+- Private pages that other accounts can open.
 - Sessions that still work after you log out.
 - Well-known logins, such as `admin / admin`.
 - Sign-up that stays open to strangers.

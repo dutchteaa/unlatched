@@ -68,8 +68,8 @@ flowchart LR
 
 1. **Start.** unlatched makes a safer version of your compose file and starts it with empty data.
 2. **Use.** The browser looks around as a visitor, then signs up or logs in and uses the app. The proxy records every request.
-3. **Ask again.** unlatched repeats the recorded page requests without a login and compares the answers.
-4. **Log out.** The browser logs out, and unlatched checks if the old session still works. Then it comes back as a stranger, and tries to sign up or to get in with a well-known login.
+3. **Ask again.** unlatched repeats the recorded page requests without a login and compares the answers. Then it makes a second account, and tries to open the private pages of the first one.
+4. **Log out.** The browser logs out, and unlatched checks if the old session still works. Then it comes back as a stranger, and tries to get in with a well-known login.
 5. **Report and clean up.** You get the report, and the sandbox is removed.
 
 ## What it finds
@@ -78,6 +78,7 @@ flowchart LR
 | --- | --- |
 | **Pages and files that answer without a login** | Your notes are behind a login page, but `/api/notes` gives them to anyone |
 | **Open folder listings** | `/files/` shows the name of every upload |
+| **Private pages that other accounts can open** | `/notes/7` asks for a login, but doesn't check whose note it is |
 | **Sessions that survive a logout** | Someone with a copied cookie is still logged in after you log out |
 | **Well-known logins** | `admin / admin` works, and the app never asked you to change it |
 | **Sign-up that stays open** | You made your account, and the next stranger can make one too |
@@ -158,7 +159,7 @@ Exit codes: `0` nothing found, `1` something found, `2` the test failed.
 
 - Requests that change something, such as `POST`. Some apps use those for almost everything, and then the report warns you.
 - Live connections, such as WebSockets.
-- Whether one user can see the data of another user.
+- Whether one user can see the data of another user, if the app doesn't let a second person sign up.
 - Pages that the browser didn't open.
 - Other ports in the compose file. The report names them, and you can test them one at a time.
 - Known vulnerabilities in the software. Use a scanner such as [Trivy](https://github.com/aquasecurity/trivy) for that.

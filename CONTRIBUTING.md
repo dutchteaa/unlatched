@@ -28,7 +28,7 @@ uv sync
 uv run unlatched tests/apps/leaky/docker-compose.yml
 ```
 
-The last command tests an app with mistakes on purpose. It should find seven.
+The last command tests an app with mistakes on purpose. It should find eight.
 
 ## Where things are
 
