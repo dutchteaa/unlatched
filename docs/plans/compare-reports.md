@@ -47,11 +47,11 @@ That list makes a report more personal, because it names every page that was ope
 
 | New | Why |
 | --- | --- |
-| `format: 1` | So a later version can say "this report is too old to compare" and not guess |
+| `format` | So a later version can say "this report is too old to compare" and not guess. Reports have this since 0.1.0 |
 | `pages` | Every address that was tested, with its result |
 | `images` | Which version of the app this was, as an image name and digest |
 
-**Add `format` before the first release.** The others can wait, but a report without a number stays a problem for as long as people keep those files.
+Raise `format` when `pages` and `images` are added, because a report without them can't be compared completely.
 
 ## Test apps
 

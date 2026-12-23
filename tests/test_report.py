@@ -267,6 +267,13 @@ def test_the_saved_report_has_no_control_characters():
     assert "\x1b" not in to_json(report([strange]))
 
 
+def test_json_says_which_format_it_has():
+    # A later version can then tell if it understands an old report, and doesn't have to guess.
+    data = json.loads(to_json(report([FINE])))
+    assert data["format"] == 1
+    assert next(iter(data)) == "format"
+
+
 def test_json_has_everything():
     data = json.loads(to_json(report([LEAK, CHECK, FINE])))
     assert [f["verdict"] for f in data["findings"]] == ["confirmed", "review"]
