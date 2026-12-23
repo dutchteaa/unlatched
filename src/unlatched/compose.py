@@ -5,6 +5,7 @@ may be copied. The input is the output of `docker compose config --format json`,
 writes every `$` as `$$`. We leave that as it is, because our own file is read by Compose again.
 """
 
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -17,7 +18,9 @@ APP_NETWORK = "app"
 OUTSIDE_NETWORK = "outside"
 PROXY_SERVICE = "unlatched-proxy"
 PROXY_PORT = 8080
+DNS_SERVICE = "unlatched-dns"
 RECORDING_NAME = "requests.jsonl"
+LOOKUPS_NAME = "lookups.jsonl"
 # Version 12.3.2. Pinned by digest, so nobody can swap the image under us.
 PROXY_IMAGE = (
     "mitmproxy/mitmproxy@sha256:1287b9c8624fb66542863408db36775f990404ad3963df85557ad430057e7687"
@@ -328,10 +331,14 @@ _IPV4 = re.compile(r"\d{1,3}(\.\d{1,3}){3}")
 _ADDRESS_KEY = re.compile(r"URL|URI|HOST|DOMAIN|ORIGIN|SITE|SERVER|ADDR", re.IGNORECASE)
 
 
-def find_real_addresses(project: dict, public: str) -> list[RealAddress]:
+def find_real_addresses(
+    project: dict, public: str, own_ports: list[int] | None = None
+) -> list[RealAddress]:
     """Find variables that seem to hold the address of the user's live app.
 
-    `public` is the sandbox address (`127.0.0.1:4000`) that we suggest in its place.
+    `public` is the sandbox address (`127.0.0.1:4000`) that we suggest in its place. With
+    `own_ports`, also replace the address of the app on localhost. In the user's own browser, that
+    can be the live app too.
     """
     own_names = set(project["services"])
     for service in project["services"].values():
@@ -343,13 +350,13 @@ def find_real_addresses(project: dict, public: str) -> list[RealAddress]:
             if value is None:
                 continue
             value = _unescape(str(value))
-            suggestion = _suggest(key, value, own_names, public)
+            suggestion = _suggest(key, value, own_names, public, own_ports or [])
             if suggestion != value:
                 found.append(RealAddress(name, key, value, suggestion))
     return found
 
 
-def _suggest(key: str, value: str, own_names: set[str], public: str) -> str:
+def _suggest(key: str, value: str, own_names: set[str], public: str, own_ports: list[int]) -> str:
     def is_local(host: str) -> bool:
         # A name without a dot can only be another container.
         return host in own_names or "." not in host or host.startswith(("127.", "0.0.0.0"))
@@ -357,7 +364,7 @@ def _suggest(key: str, value: str, own_names: set[str], public: str) -> str:
     def replace_url(match: re.Match) -> str:
         scheme, netloc = match["scheme"], match["netloc"]
         host = netloc.rpartition("@")[2].partition(":")[0]
-        if is_local(host):
+        if is_local(host) and not local_address(f"{scheme}://{netloc}", own_ports):
             return match[0]
         if scheme.lower() in ("http", "https"):
             return f"http://{public}"
@@ -372,6 +379,81 @@ def _suggest(key: str, value: str, own_names: set[str], public: str) -> str:
         return public if match["port"] else "127.0.0.1"
 
     return _HOST.sub(replace_host, _URL.sub(replace_url, value))
+
+
+# --- The app's own address on localhost --------------------------------------
+
+_LOCAL = re.compile(
+    # With http, or with only `//`. Not https, because we talk plain HTTP to the app.
+    r"(?:\b(?:http|ws):|(?<![\w:\\]))"
+    # In JSON, a slash can have a backslash in front of it.
+    r"(?:\\?/){2}(?P<host>localhost|127\.0\.0\.1)(?::(?P<port>\d+))?(?![\w:-]|\.\w)",
+    re.IGNORECASE,
+)
+
+
+def own_ports(project: dict, entry: tuple[str, int]) -> list[int]:
+    """List the ports that people use for this service: the published ones, and the one inside."""
+    published = [port for port, container in _published(project) if container == entry]
+    # The same number can be published for another service, and then it leads there.
+    inside = [entry[1]] if entry[1] not in other_ports(project, entry) else []
+    return list(dict.fromkeys([*published, *inside]))
+
+
+def other_ports(project: dict, entry: tuple[str, int]) -> dict[int, tuple[str, int]]:
+    """Return the published ports of the other parts of the app, and the container behind each.
+
+    Some apps have their pages on one port, and an API that those pages use on another one.
+    """
+    mine = {port for port, container in _published(project) if container == entry}
+    return {
+        port: container
+        for port, container in reversed(_published(project))  # the first one wins
+        if port not in mine and container != entry and container[1] not in NOT_A_WEBSITE
+    }
+
+
+def published_ports(project: dict) -> set[int]:
+    return {port for port, _ in _published(project)}
+
+
+def _published(project: dict) -> list[tuple[int, tuple[str, int]]]:
+    """List every published port with a fixed number, and where it leads: a service and a port."""
+    return [
+        (int(port["published"]), (name, int(port["target"])))
+        for name, service in project["services"].items()
+        for port in service.get("ports") or []
+        if port.get("protocol", "tcp") == "tcp" and str(port.get("published", "")).isdigit()
+    ]
+
+
+def local_places(project: dict, entry: tuple[str, int]) -> dict[str, tuple[str, int]]:
+    """Map each address on localhost, such as `localhost:3000`, to the container behind it."""
+    ports = {**dict.fromkeys(own_ports(project, entry), entry), **other_ports(project, entry)}
+    return {
+        local_host(name, port): container
+        for port, container in ports.items()
+        for name in ("localhost", "127.0.0.1")
+    }
+
+
+def local_host(name: str, port: int) -> str:
+    """Write an address the way browsers do, which leave out port 80."""
+    return name if port == 80 else f"{name}:{port}"
+
+
+def local_address(text: str, ports: list[int]) -> str | None:
+    """Find the address that the app uses for itself, such as `localhost:3000`.
+
+    `ports` lists the ports that lead to the app, the best one first. Other ports don't count,
+    because those lead to another part of the app.
+    """
+    found = [
+        (ports.index(port), local_host(match["host"].lower(), port))
+        for match in _LOCAL.finditer(text)
+        if (port := int(match["port"] or 80)) in ports
+    ]
+    return min(found, key=lambda item: item[0])[1] if found else None
 
 
 # --- Which service to open --------------------------------------------------
@@ -398,8 +480,8 @@ def entry_candidates(
     return pages or candidates
 
 
-def untested_ports(project: dict, entry: tuple[str, int]) -> list[str]:
-    """List the published ports that this run doesn't open, such as a page to manage the database.
+def untested_ports(project: dict, *tested: tuple[str, int]) -> list[str]:
+    """List the published ports that this run didn't test, such as a page to manage the database.
 
     Also the ones that are not a website, because the user should know that nobody looked at them.
     """
@@ -411,7 +493,7 @@ def untested_ports(project: dict, entry: tuple[str, int]) -> list[str]:
     return [
         f"{name} on port {number}" + ("" if protocol == "tcp" else f"/{protocol}")
         for name, number, protocol in dict.fromkeys(ports)
-        if (name, number, protocol) != (*entry, "tcp")
+        if protocol != "tcp" or (name, number) not in tested
     ]
 
 
@@ -444,14 +526,17 @@ def add_proxy(
     canary: str,
     entry: tuple[str, int],
     port: int,
+    places: dict[str, tuple[str, int]] | None = None,
 ) -> dict:
     """Return the compose file with our proxy added: the only way in, and no way out.
+
+    `places` maps addresses on localhost to containers. The proxy looks at the `Host` header, so
+    one port on this machine is enough for all parts of the app.
 
     `user` is the "uid:gid" of the person who runs unlatched. The recordings hold working
     sessions, so the proxy writes them as that person into a folder nobody else can open.
     """
-    if PROXY_SERVICE in compose["services"]:
-        raise ComposeError(f"The service name `{PROXY_SERVICE}` is reserved. Rename it first.")
+    _refuse_our_name(compose, PROXY_SERVICE)
     labels = {LABEL: run_id}
     service, service_port = entry
     proxy = {
@@ -477,24 +562,14 @@ def add_proxy(
         ],
         "environment": {
             "UNLATCHED_UPSTREAM": f"{service}:{service_port}",
+            "UNLATCHED_PLACES": _escape(json.dumps(places or {})),
             "UNLATCHED_CANARY": canary,
             "UNLATCHED_RECORDING": f"/unlatched/recordings/{RECORDING_NAME}",
         },
         "ports": [f"127.0.0.1:{port}:{PROXY_PORT}"],
         "volumes": [
-            {
-                "type": "bind",
-                "source": _escape(str(addon)),
-                "target": "/unlatched/addon.py",
-                "read_only": True,
-                "bind": {"create_host_path": False},
-            },
-            {
-                "type": "bind",
-                "source": _escape(str(recordings)),
-                "target": "/unlatched/recordings",
-                "bind": {"create_host_path": False},
-            },
+            {**_our_mount(addon, "/unlatched/addon.py"), "read_only": True},
+            _our_mount(recordings, "/unlatched/recordings"),
         ],
         "networks": {APP_NETWORK: {}, OUTSIDE_NETWORK: {}},
         "cap_drop": DROPPED_CAPABILITIES,
@@ -505,3 +580,68 @@ def add_proxy(
         "services": {**compose["services"], PROXY_SERVICE: proxy},
         "networks": {**compose["networks"], OUTSIDE_NETWORK: {"labels": labels}},
     }
+
+
+def _refuse_our_name(compose: dict, name: str) -> None:
+    if name in compose["services"]:
+        raise ComposeError(f"The service name `{name}` is reserved. Rename it first.")
+
+
+def _our_mount(source: Path, target: str) -> dict:
+    return {
+        "type": "bind",
+        "source": _escape(str(source)),
+        "target": target,
+        "bind": {"create_host_path": False},
+    }
+
+
+# --- DNS server -------------------------------------------------------------
+
+
+def add_dns(compose: dict, *, run_id: str, script: Path, notes: Path, user: str) -> dict:
+    """Return the compose file with our DNS server added, which writes down what the app looks up.
+
+    The proxy could do this too, but that one is also on a normal network. One mistake there would
+    send the names to the internet. A container without a way out can't make that mistake.
+    """
+    _refuse_our_name(compose, DNS_SERVICE)
+    dns = {
+        "image": PROXY_IMAGE,  # it has Python, and it is already downloaded
+        "user": user,
+        "entrypoint": ["python3", "/unlatched/lookups.py"],
+        "environment": {"UNLATCHED_LOOKUPS": f"/unlatched/notes/{LOOKUPS_NAME}"},
+        "volumes": [
+            {**_our_mount(script, "/unlatched/lookups.py"), "read_only": True},
+            _our_mount(notes, "/unlatched/notes"),
+        ],
+        "networks": {APP_NETWORK: {}},
+        "cap_drop": ["ALL"],
+        "labels": {LABEL: run_id},
+    }
+    return {**compose, "services": {**compose["services"], DNS_SERVICE: dns}}
+
+
+def use_dns(compose: dict, address: str) -> dict:
+    """Let the app's containers ask our DNS server. They still find each other through Docker."""
+    ours = (PROXY_SERVICE, DNS_SERVICE)
+    services = {
+        name: service if name in ours else {**service, "dns": [address]}
+        for name, service in compose["services"].items()
+    }
+    return {**compose, "services": services}
+
+
+def all_settings(compose: dict) -> str:
+    """Return the values of all environment variables, to search in."""
+    services = compose["services"].values()
+    values = [v for s in services for v in (s.get("environment") or {}).values()]
+    return _unescape("\n".join(map(str, values)))
+
+
+def own_names(compose: dict) -> set[str]:
+    """List every name that a container in the sandbox has."""
+    names = set(compose["services"])
+    for service in compose["services"].values():
+        names.update(service["networks"][APP_NETWORK].get("aliases") or [])
+    return names

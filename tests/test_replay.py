@@ -5,15 +5,19 @@ import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
-from unlatched.classify import Verdict
+from unlatched.classify import Answer, Verdict
 from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, Phase
 from unlatched.replay import (
     Replayer,
     check_listings,
     check_logged_out,
+    find_own_address,
+    find_way_out,
     is_logout,
     with_login,
     without_credentials,
@@ -96,6 +100,105 @@ def check(web, logged_in, before=(), **options):
 
 def verdicts(report):
     return {r.path: r.verdict for r in report.results}
+
+
+# --- The address of the app itself ------------------------------------------
+
+
+def own(web, settings=""):
+    return find_own_address(Replayer(web.url, pause=0), settings, [3000])
+
+
+def test_most_apps_work_on_every_address(web):
+    web.pages["/"] = '<a href="/login">Log in</a>'
+    assert own(web) is None
+    assert own(web, "https://auth.example.com") is None
+
+
+def test_an_app_that_loads_everything_from_its_own_address(web):
+    web.pages["/"] = 302, {"Location": "/login"}, ""
+    web.pages["/login"] = '<script src="http://localhost:3000/app.js"></script>'
+    assert own(web) == "localhost:3000"
+    # Without the replay header, these requests would end up in the recording.
+    assert all(headers["x-unlatched-replay"] == "1" for _, headers in web.seen)
+
+
+def test_an_app_that_only_has_its_address_in_the_settings(web):
+    # Such an app can refuse forms from another address, without a word about it on the page.
+    web.pages["/"] = "<form>"
+    assert own(web, "http://localhost:3000") == "localhost:3000"
+
+
+def test_pages_that_need_another_part_need_their_own_address_too(web):
+    # The other part often only accepts pages from there, and cookies only work on the same host.
+    replayer = Replayer(web.url, pause=0)
+    web.pages["/"] = '<script src="/app.js"></script>'
+
+    def own(settings="", asked=()):
+        return find_own_address(replayer, settings, [3000], [8000], asked)
+
+    assert own() is None
+    assert own("API_URL=http://localhost:8000") == "localhost:3000"
+    assert own(asked=["127.0.0.1:8000"]) == "127.0.0.1:3000"
+    # Its real address was replaced by ours, so the other part probably expects that one.
+    assert own(web.url, asked=["localhost:8000"]) is None
+    web.pages["/"] = "http://localhost:8000"
+    assert own() == "localhost:3000"
+
+
+def test_every_way_out_is_found_for_someones_own_browser(web):
+    replayer = Replayer(web.url, pause=0)
+    web.pages["/"] = "hello"
+    assert find_way_out(replayer, "", [3000, 8000]) is None
+    assert find_way_out(replayer, "http://localhost:8000", [3000, 8000]) == "localhost:8000"
+
+
+def test_an_app_that_got_our_address_keeps_it(web):
+    # The real address in its settings was replaced, and this one is for something inside.
+    web.pages["/"] = f'<script src="{web.url}/app.js"></script>'
+    assert own(web, "http://localhost:3000/health") is None
+
+
+def test_an_app_that_repeats_the_address_of_the_visitor_is_fine_with_its_own(web):
+    web.pages["/"] = lambda request: f'<base href="http://{request.headers["Host"]}/">'
+    assert own(web) is None
+    assert own(web, "http://localhost:3000") == "localhost:3000"
+
+
+def test_an_address_that_the_app_refuses_is_not_its_own(web):
+    def page(request):
+        ours = request.headers["Host"].startswith("127.0.0.1")
+        return "hello" if ours else (400, {}, "Bad host")
+
+    web.pages["/"] = page
+    assert own(web, "http://localhost:3000") is None
+
+
+def test_an_app_that_does_not_answer_on_an_address_does_not_need_it():
+    # Some servers close the connection if they don't know the name.
+    replayer = SimpleNamespace(url=httpx.URL("http://127.0.0.1:4000"))
+    page = Answer("/", 200, [], b"hello")
+    replayer.get = lambda path, headers: page if headers[0][1] == "127.0.0.1:4000" else None
+    assert find_own_address(replayer, "http://localhost:3000", [3000]) is None
+
+
+def test_the_real_app_on_the_same_address_is_never_asked(web):
+    # On this machine, its own address can be the live app. So never follow a redirect to it.
+    live = App()
+    port = live.server.server_port
+    try:
+        web.pages["/"] = 302, {"Location": f"http://127.0.0.1:{port}/"}, ""
+        found = find_own_address(Replayer(web.url, pause=0), "", [port])
+        assert found == f"127.0.0.1:{port}"
+        assert live.seen == []
+    finally:
+        live.server.shutdown()
+        live.server.server_close()
+
+
+def test_an_app_that_redirects_forever_is_not_a_problem(web):
+    web.pages["/"] = 302, {"Location": "/"}, ""
+    assert own(web) is None
 
 
 # --- Credentials ------------------------------------------------------------
@@ -214,6 +317,21 @@ def test_requests_never_leave_the_sandbox(web):
             Replayer(web.url).get(bad, [])
     with pytest.raises(ValueError):
         Replayer("http://192.0.2.1:80")
+
+
+def test_another_part_of_the_app_is_asked_through_the_same_port(web):
+    web.pages["/x?y=1"] = "part"
+    answer = Replayer(web.url).get("http://localhost:8000/x?y=1", [("host", "localhost:3000")])
+    assert (answer.path, answer.body) == ("http://localhost:8000/x?y=1", b"part")
+    [headers] = web.headers_for("/x?y=1")
+    assert headers["host"] == "localhost:8000"
+    for bad in (
+        "http://localhost.example.com/",
+        "http://localhost:80@192.0.2.1/",
+        "https://localhost/",
+    ):
+        with pytest.raises(ValueError):
+            Replayer(web.url).get(bad, [])
 
 
 @pytest.mark.parametrize("path", ["/a%2Fb?x=%20&y=a+b&z", "/a/../b", "/caf%C3%A9?q=[1]"])
@@ -371,7 +489,14 @@ def folders(web, *paths, canary_in=()):
     logged_in = [get(p, COOKIE, canary_received=p in canary_in) for p in paths]
     replayer = Replayer(web.url, pause=0)
     results = check_listings(replayer, {BEFORE: [], ALICE: logged_in}, canary=CANARY)
-    return {r.path: r.verdict for r in results}
+    return {r.path: r.verdict for r in results.results}
+
+
+def test_a_folder_that_shows_no_list_is_remembered_as_closed(web):
+    web.pages["/media/"] = listing("a.png")
+    files = [get("/media/x/a.png", COOKIE)]
+    check = check_listings(Replayer(web.url, pause=0), {BEFORE: [], ALICE: files}, canary=CANARY)
+    assert check.closed == ["/media/x/"]
 
 
 def test_a_listing_with_the_canary_file_is_confirmed(web):

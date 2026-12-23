@@ -11,6 +11,7 @@ import typer
 from typer.core import TyperGroup
 
 from unlatched import sandbox
+from unlatched.compare import ReportError, load_report
 from unlatched.compose import ComposeError
 from unlatched.report import save_report
 from unlatched.run import STOP_SIGNALS, Options, clean_up, ignore_signals, run_app
@@ -62,7 +63,7 @@ def _exit_codes():
     try:
         with _stoppable():
             yield
-    except (ComposeError, SandboxError) as error:
+    except (ComposeError, SandboxError, ReportError) as error:
         typer.echo(f"\n{error}", err=True)
         raise typer.Exit(2) from None
     except (KeyboardInterrupt, typer.Abort):
@@ -112,6 +113,9 @@ def run(
     ] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask any questions.")] = False,
     output: Annotated[Path, typer.Option(help="Folder to save the report in.")] = Path("."),
+    compare: Annotated[
+        Path | None, typer.Option(help="An earlier unlatched-report.json, to see what is new.")
+    ] = None,
     keep: Annotated[
         bool, typer.Option("--keep", help="Leave the app running after the report.")
     ] = False,
@@ -121,15 +125,17 @@ def run(
         raise typer.BadParameter("--user and --password belong together")
     if manual and yes:
         raise typer.BadParameter("--manual needs you, so it can't be used with --yes")
-    options = Options(
-        service=service,
-        port=port,
-        env_file=env_file,
-        keep=keep,
-        manual=manual,
-        login=(user, password) if user else None,
-    )
     with _exit_codes():
+        options = Options(
+            service=service,
+            port=port,
+            env_file=env_file,
+            keep=keep,
+            manual=manual,
+            login=(user, password) if user else None,
+            # Now, because the new report can have the same name and replace it.
+            compare=load_report(compare) if compare else None,
+        )
         report = run_app(compose_file, Prompts(yes), options)
         try:
             saved = " and ".join(map(str, save_report(report, output)))

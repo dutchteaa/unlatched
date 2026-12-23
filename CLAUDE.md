@@ -23,18 +23,18 @@ The user answers one question and gets a report. By default, a browser in the sa
 
 1. Read the compose file, show what will be removed or changed, and ask to continue (`--yes` skips the question).
 2. Start the app.
-3. **Before login:** open the start page and the login and sign-up pages. Anything loaded here is public by design.
-4. **Logged in:** sign up, finish a setup page, or log in with credentials from the compose file or `--user` and `--password`. Then create something with the canary (see Checks), upload the canary files and click around.
-5. Run the logged-out check while the session is still valid.
+3. **Before login:** open the start page and the login and sign-up pages. Anything loaded here is public by design. If the app starts with a setup, do this once more after the setup, as a new visitor: only then does it have a login page.
+4. **Logged in:** sign up, finish a setup page, or log in with credentials from the compose file, `--env-file`, or `--user` and `--password`. Then create something with the canary (see Checks), upload the canary files and click around.
+5. Run the logged-out check while the session is still valid. Then sign up a second time, let that account look around, and run the check for other accounts. It needs both sessions, so it also comes before the logout.
 6. **After logout:** log out. Run the logout check.
-7. **As a stranger:** come back without the account, and try to sign up and to log in with a few well-known logins.
+7. **As a stranger:** come back without the account, and try to log in with a few well-known logins.
 8. Print the report, save it, and remove everything.
 
-If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. Step 7 is then "not tested". In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies.
+If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. Step 7 and the second account are then "not tested". In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies.
 
 Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result.
 
-Not in v1: comparing two accounts, a web UI, replaying POST requests, linting compose files (other tools do that), CVE lookups. Two accounts comes first in v2, so don't hardcode "one user" into the data model.
+Not included: a web UI, replaying POST requests, linting compose files (other tools do that), CVE lookups.
 
 ## Stack
 
@@ -61,11 +61,14 @@ src/unlatched/
   compose.py    read the compose file, build the sandbox version (pure functions)
   sandbox.py    start, wait until ready, clean up
   addon.py      mitmproxy addon, standalone: it runs inside the proxy container
+  lookups.py    DNS server, standalone: it runs inside its own container
   automatic.py  start the automatic browser and give it commands
   browser.py    automatic browser, standalone: it runs inside the browser container
-  record.py     load recordings, split them by phase
+  record.py     load recordings and DNS lookups, split requests by phase
   replay.py     send requests with, without and with old credentials
   classify.py   decide what a response means (pure functions)
+  well_known.py the fixed list of addresses for check 6 (pure functions)
+  compare.py    read an earlier report and compare with it (pure functions)
   report.py     terminal, Markdown and JSON output
 tests/
   apps/leaky/   small app with one bug per check
@@ -80,9 +83,12 @@ This network setup was tested on Docker 29.10 and works:
 
 - The app's networks are `internal: true` **and** use the driver option `com.docker.network.bridge.gateway_mode_ipv4: isolated`. `internal` alone is not enough: the app can still reach services on the host through the bridge address.
 - The proxy container joins the app's network plus a normal bridge network, and is the only one with a published port. It runs `mitmdump --mode reverse:http://<service>:<port> --set keep_host_header=true`.
-- The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It opens the same `127.0.0.1` address as the user would and goes through the same proxy.
+- The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It opens the same `127.0.0.1` address as the user would and goes through the same proxy. Only an app that needs its own address on localhost gets that one instead (see below).
 - It may fill in and send forms, because it only ever talks to the sandbox. It never clicks on anything that looks like delete, and only logs out in step 6.
 - Replays go through the same proxy with the header `X-Unlatched-Replay: 1`. The addon removes it before forwarding and doesn't record that request.
+
+- A small DNS server runs in its own container, in the proxy image. It writes down every name that the app looks up, and always answers that the name doesn't exist. It is only on the app's network, never on a normal one: the proxy could do DNS too, but one mistake there would send the names to the internet.
+- Docker chooses the address of the DNS server, because a fixed one can be in use on the user's network. So start it first, and then put its address in `dns:` of the app's containers. Don't replace `resolv.conf` in a container: then they can't find each other anymore.
 
 - Every app container gets `cap_drop: [NET_RAW]`. The host always has an IPv6 link-local address (`fe80::`) on the bridge once a container joins, and with Docker's default capabilities a raw packet from the app reaches it, even with IPv6 off in the container.
 
@@ -115,6 +121,25 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 | Any other key | Dropped and listed |
 
 **Addresses of the real app.** `environment` can contain the user's own address, such as `APP_URL=https://cloud.example.com`, and the app may then redirect the browser to the live app. Show these values before starting and ask for a replacement. The addon also blocks redirects to any other host and says so.
+
+**The app's own address on localhost.** Many compose files use an address such as `http://localhost:3000`. Some apps load everything from there, or refuse forms that come from another address. Then the automatic browser opens the app on that address: its container has a localhost of its own, and there the port leads to our proxy.
+
+- Never open that port on the user's machine. The live app can be on it, or a reverse proxy that would send strangers to the sandbox.
+- Look for the address on the start page first, and then in `environment`. Never follow a redirect to it from the host.
+- Replays use our `127.0.0.1` address with the `Host` header that the browser sent, and so do the `curl` commands in the report.
+- In someone's own browser this can't work. With `--manual`, suggest the address of the sandbox instead. If the app still uses its own one, warn and ask before the first step.
+- If the pages need a port that isn't in the compose file, say so in the error.
+
+**Other parts of the app.** Some apps have their pages on one port and an API on another one, and the pages ask for `http://localhost:8000`. All of that goes through the one port of our proxy too: the addon looks at the `Host` header, and sends the request to the container that the compose file has on that port.
+
+- Only ports from the compose file count, and only containers from this run. Never publish a second port on the user's machine.
+- The automatic browser takes one look at the start page before the first phase, to see which parts the pages ask for. Then it waits until those answer. If that is only clear after a failed login, it tries once more.
+- After that look, it starts over as a new visitor. A browser keeps files, and what it doesn't load again before the login would later look like a leak.
+- Pages that use another part have to be on their own address as well. The other part often only accepts requests from there, and browsers only share cookies between ports of the same host.
+- A request to another part is recorded with its full address, such as `http://localhost:8000/notes`, because two parts can have the same path. The part that we open keeps the short one.
+- Don't record the question that a browser asks before some of these requests (`OPTIONS` with `Access-Control-Request-Method`). It isn't a request of the app.
+- A redirect from one part to another is only allowed for the automatic browser. In someone's own browser it stays blocked, because that port can be the live app.
+- The report lists every port that the pages didn't use as not tested.
 
 Some apps won't start like this. Show the container logs and say which removed setting is the likely cause.
 
@@ -157,12 +182,44 @@ Only use URLs that check 1 found to be protected and that look different without
 
 ### 4. Getting in as a stranger
 
-The automatic browser does this at the end, with new cookies. It fills in the forms itself, so nothing is replayed (rule 6).
+The automatic browser does this with new cookies. It signs up before the logout, because check 5 uses that account, and tries the logins at the end. It fills in the forms itself, so nothing is replayed (rule 6).
 
 - **Sign-up:** making the first account is how many apps are set up. Only if a second visitor can make one too, it is a finding. Always **review**, because many apps are meant to work that way.
 - **Well-known logins**, such as `admin` / `admin`: **confirmed** if one still works after the setup.
 
 The stranger never uses our own name or password. With those it could end up in our account and look like someone new. If a login works, also try a made-up one: an app that accepts every login has open sign-up, not a well-known login.
+
+### 5. Another account
+
+A page can ask for a login and still not check whose login it is. The second account signs up and looks around for a moment. It only opens pages and creates nothing. Then, for each page that check 1 found to be protected, send the request of account 1 once more as account 2. First match wins:
+
+1. The page doesn't work for account 1 anymore, or our canary isn't on it: it proves nothing, so it doesn't count as tested.
+2. The answer for account 2 doesn't contain the canary, or only repeats the address: fine.
+3. Account 2 also came across the canary by itself, just by looking around: the app shares things on purpose. One **review** finding for the whole app.
+4. Account 2 could only open it by its address: **confirmed**.
+
+- Start with headers that can't log anyone in, and add only what account 2 sent itself. Never fall back to a cookie or token of account 1: it would open its own page, and that looks like a leak.
+- Let the browser of account 1 leave the app first. An open page can keep asking for news, and those requests would look as if account 2 made them.
+- First prove that the session of account 2 works, on a private page that it also opened itself. Without that, say "not tested".
+- Test only if account 2 can see things of account 1. The first account is often the administrator, who may see everything.
+- Take new samples for check 3 after this. A page such as "2 members" changes because of the second account.
+
+### 6. Well-known addresses
+
+Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, but scanners ask every new server for them first. This is the only check that doesn't use recorded requests. Right after check 1, send one GET without a login to each of these. Do the same for every other part of the app that the pages use:
+
+| Kind | Addresses | Result |
+|---|---|---|
+| Source code and settings | `/.git/config`, `/.git/HEAD`, `/.env` | Confirmed |
+| Numbers about the server | `/metrics`, `/debug/vars`, `/server-status` | Review |
+| The inside of the app | `/actuator`, `/actuator/env`, `/debug/pprof/`, `/phpinfo.php` | Review |
+| A description of the API | `/openapi.json`, `/swagger.json`, `/api-docs` | Review |
+
+- A 200 alone is never enough. The answer must contain a text that only the real thing has, and must not be the login page or the page for an address that doesn't exist.
+- If the browser opened the address itself, leave it to check 1, so nothing is reported twice.
+- From `/.env`, report only the names of the settings, never a value.
+- The list is fixed and users can't add to it. An address gets in if it belongs to a tool or framework that many apps use, never because one app has it (rule 8).
+- Show it on its own line, and don't add it to the number of requests we tested. These are easy, and would make a run look more complete than it was.
 
 ## Report
 
@@ -171,9 +228,20 @@ The stranger never uses our own name or password. With those it could end up in 
 - If more was skipped than tested (writing requests and live connections, including Socket.IO polling), say that only a small part of the app was tested.
 - Replace credentials with `<your-session-cookie>` or similar, in every output format.
 - `--keep` leaves the sandbox running so the `curl` commands work. `unlatched clean` removes leftovers.
+- Show which other servers the app looked up, and which ones its pages load something from. This is information and never a finding: it doesn't change the exit code, and the text doesn't say that it is bad. Say what we can't see: servers with a fixed address, and what the app only does after a while. No lookups means "looked up no names during this test", never "contacts nobody".
 - If something is confirmed, tell the user to report it privately to the project and link to its security policy if known. Don't suggest a public issue.
-- Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed.
+- Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed. With `--compare`, `1` means that something new was found.
 - Recordings contain working sessions. Store them in a `0700` folder and delete them on cleanup.
+
+### Compare with an earlier report
+
+`--compare <report.json>` shows what is new, the same, gone or not tested this time. Read the old report before the run starts, because the new one can replace it.
+
+- Two runs on the same app must show no difference. Every run makes up new ids, file names and canaries, so compare the check and the shape of the address. Never compare the reason, the port or the title.
+- A finding is only **gone** if we asked for that address again and it was closed. Otherwise it is **not tested this time**. Never say that a problem is solved because the browser didn't come across the page.
+- A review that is confirmed now is new. The other way around is the same, because we already knew that the address is open.
+- If the earlier run didn't test the address of a new finding, say so: then it may not come from the update.
+- Raise `format` in the JSON when older reports can't be read the same way anymore. Refuse other formats with a clear message and exit code `2`, before anything starts.
 
 ## Testing
 

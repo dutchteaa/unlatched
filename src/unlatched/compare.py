@@ -1,0 +1,228 @@
+"""Compare with an earlier report: what is new, gone, or just not tested this time.
+
+Nothing here runs the app. The only file it reads is the earlier report.
+"""
+
+import json
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
+from pathlib import Path
+
+from unlatched.browser import shape
+from unlatched.classify import Verdict
+from unlatched.record import split_address
+
+FORMAT = 2  # of the JSON report. Raise it when older reports can't be read the same way anymore
+
+
+class Check(StrEnum):
+    """Which check a finding comes from. Reports are compared by this, so never change a name."""
+
+    LOGGED_OUT = "without a login"
+    LISTING = "folder listing"
+    OTHER_ACCOUNT = "other account"
+    WELL_KNOWN = "well-known address"
+    SHARING = "shared with every account"
+    LOGOUT = "logout"
+    LOGIN = "well-known login"
+    SIGN_UP = "sign-up"
+
+
+# These are one finding for the whole app. The addresses are only examples.
+WHOLE_APP = {Check.SHARING, Check.LOGOUT, Check.LOGIN, Check.SIGN_UP}
+
+
+class ReportError(Exception):
+    """The earlier report can't be used. The message is shown to the user."""
+
+
+@dataclass(frozen=True)
+class Page:
+    """An address that we tested, and what came out."""
+
+    check: Check
+    path: str
+    result: str
+
+
+@dataclass(frozen=True)
+class OldFinding:
+    verdict: Verdict
+    title: str
+    check: Check
+    paths: list[str]
+
+
+@dataclass(frozen=True)
+class OldReport:
+    created: str
+    findings: list[OldFinding]
+    pages: list[Page]
+    images: list[dict[str, str]]
+
+
+@dataclass(frozen=True)
+class Comparison:
+    since: str
+    new: list = field(default_factory=list)
+    same: list = field(default_factory=list)
+    gone: list = field(default_factory=list)
+    not_tested: list = field(default_factory=list)
+    unknown: set[str] = field(default_factory=set)  # new addresses the earlier run did not test
+    updated: list[str] = field(default_factory=list)  # services with another image
+
+
+# --- Reading the earlier report ---------------------------------------------
+
+
+def load_report(path: Path) -> OldReport:
+    """Read a JSON report, or explain why it can't be compared."""
+    wrong = ReportError(
+        f"{path} is not a JSON report of unlatched. Use the file `unlatched-report.json`."
+    )
+    try:
+        data = json.loads(path.read_text())
+    except OSError as error:
+        raise ReportError(f"Can't read {path}: {error}") from error
+    except ValueError:
+        raise wrong from None
+    number = data.get("format") if isinstance(data, dict) else None
+    if not isinstance(number, int):
+        raise wrong
+    if number != FORMAT:
+        age = "an older" if number < FORMAT else "a newer"
+        raise ReportError(
+            f"{path} was made by {age} version of unlatched, so it can't be compared. Run once "
+            "without --compare to make a new one."
+        )
+    try:
+        return OldReport(
+            created=str(data["created"]),
+            findings=[
+                OldFinding(
+                    Verdict(finding["verdict"]),
+                    str(finding["title"]),
+                    Check(finding["check"]),
+                    [str(address) for address in finding["paths"]],
+                )
+                for finding in data["findings"]
+            ],
+            pages=[
+                Page(Check(page["check"]), str(page["path"]), str(page["result"]))
+                for page in data["pages"]
+            ],
+            images=[
+                {key: str(image[key]) for key in ("service", "image", "digest")}
+                for image in data["images"]
+            ],
+        )
+    except (KeyError, TypeError, ValueError):
+        raise wrong from None
+
+
+# --- The same address in two runs -------------------------------------------
+
+
+def place(path: str) -> str:
+    """Return the same text for an address in every run, also if a part of it is made up.
+
+    Each run starts with an empty app, so the ids, file names and our own test text are different.
+    """
+    host, path = split_address(path)
+    path = re.sub(r"[\w-]{8,}", lambda word: "0" if _is_made_up(word[0]) else word[0], path)
+    return host + shape(path)
+
+
+def _is_made_up(word: str) -> bool:
+    """Tell a random code from a normal name such as `getUserByName` or `oauth2callback`."""
+    if re.search("[a-z]", word) and re.search("[A-Z]", word):
+        # A code switches between capitals, small letters and digits all the time.
+        if len(re.sub("[_-]", "", word)) < 2.75 * len(_pieces(word)):
+            return True
+    for part in re.split(r"[_-]", word):
+        pieces = _pieces(part)
+        numbers = sum(piece.isdigit() for piece in pieces)
+        single_letters = any(len(piece) == 1 and piece.isalpha() for piece in pieces)
+        if len(part) >= 8 and (numbers > 1 or (numbers and single_letters)):
+            return True
+    return False
+
+
+def _pieces(word: str) -> list[str]:
+    """Split `getUserByName2` into `get`, `User`, `By`, `Name` and `2`."""
+    return re.findall(r"[A-Z]?[a-z]+|[A-Z]+|\d+", word)
+
+
+# --- Comparing --------------------------------------------------------------
+
+
+def compare(
+    old: OldReport,
+    findings: list,
+    pages: list[Page],
+    closed: set[Check],
+    images: list[dict[str, str]],
+) -> Comparison:
+    """Sort the findings of both reports.
+
+    `closed` has the checks of the whole app that ran and found nothing. Something is only gone if
+    we asked for it again and it was closed. The browser doesn't open the same pages every time.
+    """
+    before = _places(old.findings)
+    now = _places(findings)
+    asked_before = {(page.check, place(page.path)) for page in old.pages}
+    closed_now = {(p.check, place(p.path)) for p in pages if p.result == Verdict.PROTECTED.value}
+    closed_now |= {(check, "") for check in closed}
+
+    def known(finding, path):
+        # If it was confirmed before and is only a review now, we already knew that it is open.
+        verdict = before.get(_key(finding, path))
+        return verdict == Verdict.CONFIRMED or verdict == finding.verdict
+
+    def is_gone(finding, path):
+        return _key(finding, path) in closed_now
+
+    new = _only(findings, lambda f, path: not known(f, path))
+    missing = _only(old.findings, lambda f, path: _key(f, path) not in now)
+    return Comparison(
+        since=old.created,
+        new=new,
+        same=_only(findings, known),
+        gone=_only(missing, is_gone),
+        not_tested=_only(missing, lambda f, path: not is_gone(f, path)),
+        unknown={
+            path
+            for finding in new
+            for path in finding.paths
+            if finding.check not in WHOLE_APP and _key(finding, path) not in asked_before
+        },
+        updated=_updated(old.images, images),
+    )
+
+
+def _key(finding, path: str) -> tuple[Check, str]:
+    return finding.check, "" if finding.check in WHOLE_APP else place(path)
+
+
+def _places(findings: list) -> dict[tuple[Check, str], Verdict]:
+    """Return the worst verdict for each address."""
+    found: dict[tuple[Check, str], Verdict] = {}
+    for finding in findings:
+        for path in finding.paths:
+            if found.get(_key(finding, path)) != Verdict.CONFIRMED:
+                found[_key(finding, path)] = finding.verdict
+    return found
+
+
+def _only(findings: Iterable, wanted) -> list:
+    """Keep the addresses for which `wanted` is true, and the findings that still have one."""
+    kept = [replace(f, paths=[path for path in f.paths if wanted(f, path)]) for f in findings]
+    return [finding for finding in kept if finding.paths]
+
+
+def _updated(old: list[dict[str, str]], new: list[dict[str, str]]) -> list[str]:
+    before = {image["service"]: image for image in old}
+    now = {image["service"]: image for image in new}
+    return sorted(name for name in before.keys() | now.keys() if before.get(name) != now.get(name))

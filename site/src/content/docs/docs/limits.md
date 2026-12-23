@@ -17,15 +17,25 @@ Such as WebSockets, which chat apps and live dashboards use.
 
 ## Other users' data
 
-unlatched uses one account. It tries if a second person can sign up, but doesn't look around with that account. It checks what a stranger can see, not what one user can see of another user.
+unlatched makes a second account, and tests if that one can open the private pages of the first. This only works if the app lets a second person sign up. Many apps don't, and then the report says "not tested". With [`--manual`](../options/#--manual) it isn't tested either.
+
+It can only recognise pages with the test text in them. It also doesn't test if a second account can change or delete something.
 
 ## Pages it didn't open
 
 The browser clicks around, but it can miss a page. It also never clicks on anything that looks like delete. If an important part of the app is missing, use the app yourself with [`--manual`](../options/#--manual).
 
+There is one exception. unlatched also asks for 13 addresses that scanners try on every new server, because no page links to them: `/.git/config`, `/.git/HEAD`, `/.env`, `/metrics`, `/debug/vars`, `/server-status`, `/actuator`, `/actuator/env`, `/debug/pprof/`, `/phpinfo.php`, `/openapi.json`, `/swagger.json` and `/api-docs`. You can't add your own. Many apps have numbers for monitoring on another port, and unlatched only tests one port at a time.
+
 ## Other ports
 
-Some compose files open more than one port, such as a page to manage the database. unlatched tests one of them per run, and the report names the others. Test another web page with [`--service` and `--port`](../options/#--service-and---port).
+Some compose files open more than one port, such as a page to manage the database. unlatched opens one of them per run. If its pages use another port, such as an API, that part is tested too. The report names the ports that were not tested. Test another web page with [`--service` and `--port`](../options/#--service-and---port).
+
+Pages can only use another port if they ask for it on `localhost` or `127.0.0.1`, and if the port is in the compose file. An app in two parts that each have their own real address, such as `app.example.com` and `api.example.com`, can't be tested yet. With [`--manual`](../options/#--manual), the pages can't use another port at all.
+
+## Everything the app contacts
+
+The report shows which names the app looked up during the test. It misses servers with a fixed address, and what an app only does after a while. With [`--manual`](../options/#--manual), it can't see what the pages load from other servers.
 
 ## Weak passwords
 

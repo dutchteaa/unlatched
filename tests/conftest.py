@@ -8,7 +8,7 @@ import pytest
 
 from unlatched import sandbox
 from unlatched.cli import Prompts
-from unlatched.compose import LABEL, add_proxy, build_sandbox
+from unlatched.compose import LABEL, add_dns, add_proxy, build_sandbox
 
 TINY = Path(__file__).parent / "apps" / "tiny" / "docker-compose.yml"
 CANARY = "unlatched-0a1b2c3d"
@@ -93,16 +93,19 @@ def start(run_id, compose_file=TINY, entry=("web", 8000), timeout=60):
         parsed.project, compose_dir=compose_file.parent, run_id=run_id, run_dir=folder
     )
     port = sandbox.free_port()
+    user = f"{os.getuid()}:{os.getgid()}"
     compose = add_proxy(
         built.compose,
         run_id=run_id,
         addon=sandbox.ADDON,
         recordings=sandbox.recording_file(run_id).parent,
-        user=f"{os.getuid()}:{os.getgid()}",
+        user=user,
         canary=CANARY,
         entry=entry,
         port=port,
     )
+    notes = sandbox.lookups_file(run_id).parent
+    compose = add_dns(compose, run_id=run_id, script=sandbox.LOOKUPS, notes=notes, user=user)
     sandbox.pull_images([s["image"] for s in compose["services"].values()])
     sandbox.start(run_id, compose, built.copies)
     url = f"http://127.0.0.1:{port}"

@@ -50,6 +50,7 @@ unlatched is made for people who run apps at home and want to know:
 - What could a stranger see if I open this app to the internet?
 - What does this small project that I found yesterday leave open?
 - Does logging out really log me out?
+- Which other servers does this app talk to?
 
 You don't need an API description, a config file or a security background.
 
@@ -68,8 +69,8 @@ flowchart LR
 
 1. **Start.** unlatched makes a safer version of your compose file and starts it with empty data.
 2. **Use.** The browser looks around as a visitor, then signs up or logs in and uses the app. The proxy records every request.
-3. **Ask again.** unlatched repeats the recorded page requests without a login and compares the answers.
-4. **Log out.** The browser logs out, and unlatched checks if the old session still works. Then it comes back as a stranger, and tries to sign up or to get in with a well-known login.
+3. **Ask again.** unlatched repeats the recorded page requests without a login and compares the answers. Then it makes a second account, and tries to open the private pages of the first one.
+4. **Log out.** The browser logs out, and unlatched checks if the old session still works. Then it comes back as a stranger, and tries to get in with a well-known login.
 5. **Report and clean up.** You get the report, and the sandbox is removed.
 
 ## What it finds
@@ -78,9 +79,13 @@ flowchart LR
 | --- | --- |
 | **Pages and files that answer without a login** | Your notes are behind a login page, but `/api/notes` gives them to anyone |
 | **Open folder listings** | `/files/` shows the name of every upload |
+| **Private pages that other accounts can open** | `/notes/7` asks for a login, but doesn't check whose note it is |
+| **Addresses that scanners try first** | `/.git/config` gives away the source code, and nobody noticed because no page links to it |
 | **Sessions that survive a logout** | Someone with a copied cookie is still logged in after you log out |
 | **Well-known logins** | `admin / admin` works, and the app never asked you to change it |
 | **Sign-up that stays open** | You made your account, and the next stranger can make one too |
+
+It also shows **which other servers the app tried to contact**, such as one for updates or statistics. The sandbox has no internet, so nothing is sent.
 
 Every finding has a label:
 
@@ -147,10 +152,11 @@ It is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
 | `--service`, `--port` | Choose what to open, if unlatched can't tell |
 | `--env-file` | Test values for variables in the compose file. **Never use your real `.env`** |
 | `--keep` | Leave the app running, so you can try the `curl` commands. `unlatched clean` removes it |
+| `--compare` | An earlier `unlatched-report.json`, to see what is new since then. For example after an update |
 | `--output` | Folder for the report |
 | `--yes` | Don't ask any questions, for example in a script |
 
-Exit codes: `0` nothing found, `1` something found, `2` the test failed.
+Exit codes: `0` nothing found, `1` something found, `2` the test failed. With `--compare`, `1` means that something new was found.
 
 ## What it does not test
 
@@ -158,9 +164,9 @@ Exit codes: `0` nothing found, `1` something found, `2` the test failed.
 
 - Requests that change something, such as `POST`. Some apps use those for almost everything, and then the report warns you.
 - Live connections, such as WebSockets.
-- Whether one user can see the data of another user.
-- Pages that the browser didn't open.
-- Other ports in the compose file. The report names them, and you can test them one at a time.
+- Whether one user can see the data of another user, if the app doesn't let a second person sign up.
+- Pages that the browser didn't open, apart from [13 well-known addresses](https://unlatched.dev/docs/limits/#pages-it-didnt-open) such as `/metrics`.
+- Other ports in the compose file, if the pages of the app don't use them. The report names them, and you can test them one at a time.
 - Known vulnerabilities in the software. Use a scanner such as [Trivy](https://github.com/aquasecurity/trivy) for that.
 
 ## How the sandbox protects you

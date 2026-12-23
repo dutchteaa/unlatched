@@ -5,19 +5,29 @@ import re
 import shlex
 import textwrap
 from collections import Counter
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from unlatched.automatic import StrangerCheck
+from unlatched.automatic import COMMON_LOGINS, StrangerCheck
+from unlatched.browser import REFUSED
 from unlatched.classify import Result, Verdict
+from unlatched.compare import FORMAT, Check, Comparison, Page
 from unlatched.compose import Change
-from unlatched.record import CHANGES, LIVE
-from unlatched.replay import LoggedOutCheck, LogoutCheck, without_credentials
+from unlatched.record import CHANGES, LIVE, Contacted, split_address
+from unlatched.replay import (
+    ListingCheck,
+    LoggedOutCheck,
+    LogoutCheck,
+    OtherAccountCheck,
+    WellKnownCheck,
+    without_credentials,
+)
 from unlatched.sandbox import printable
+from unlatched.well_known import KINDS, Kind
 
 SHOWN = 10  # addresses per finding in the terminal
-FORMAT = 1  # of the JSON report. Raise it when older reports can't be read the same way anymore
 
 LEAK = (
     "Anyone can read this without logging in",
@@ -61,6 +71,47 @@ OPEN_SIGN_UP = (
     "Not only the first visitor can make an account, but everyone who finds the app. That is fine "
     "if it is meant for others. If it is only for you, look for a setting that turns this off.",
 )
+OTHER_ACCOUNT = (
+    "Other accounts can open your private pages",
+    "The app checks if someone is logged in, but not who that is. Everyone with an account can "
+    "read this by trying addresses, also when the app doesn't show them a link.",
+)
+OTHER_ACCOUNT_LINK = (
+    "Other accounts with the link can open your private pages",
+    "The app checks if someone is logged in, but not who that is. The address contains a long "
+    "random code, so it is hard to guess, but links also end up in browser history and chats.",
+)
+SHARED = (
+    "Every account can see what the others make",
+    "A second account came across what the first one saved, just by looking around. That is how a "
+    "wiki or a family photo album should work. If you expected your own things to be private, look "
+    "for a setting before you give others an account.",
+)
+WELL_KNOWN = {
+    Kind.SOURCE: (
+        "Anyone can read the source code or settings",
+        "This should never be open. Automatic scanners ask every new server on the internet for "
+        "this address, because the answer often leads to passwords and keys.",
+    ),
+    Kind.NUMBERS: (
+        "Anyone can see numbers about the server",
+        "This is made for monitoring tools. It can show how much the app is used and which "
+        "software it runs. That can be fine at home, but close it before you open the app to the "
+        "internet.",
+    ),
+    Kind.INSIDE: (
+        "Anyone can look inside the app",
+        "This page is made for developers. It can show settings or memory of the app, and "
+        "scanners know the address. Look for a setting that turns it off.",
+    ),
+    Kind.API: (
+        "Anyone can read the description of the API",
+        "It lists the addresses of the app, but not your data. That is often on purpose, so other "
+        "programs can work with the app.",
+    ),
+}
+# What we call a problem if the address is too long and random to guess.
+WITH_LINK = {LEAK: SECRET_LINK, OTHER_ACCOUNT: OTHER_ACCOUNT_LINK}
 
 
 @dataclass(frozen=True)
@@ -70,8 +121,19 @@ class Finding:
     why: str
     reason: str
     paths: list[str]
-    curl: str = ""
+    check: Check
+    url: str
+    login: str = ""  # what the curl command needs to be logged in
     steps: str = ""  # what to do in a browser, for what one curl command can't show
+    own: str = ""  # the address that the app needs, if it doesn't work on every address
+
+    @property
+    def curl(self) -> str:
+        if self.steps:
+            return ""
+        part, path = split_address(self.paths[0])
+        host = f" -H 'Host: {part or self.own}'" if part or self.own else ""
+        return f"curl {shlex.quote(self.url + path)}{host}{self.login}"
 
 
 @dataclass
@@ -86,14 +148,22 @@ class Report:
     logout: str
     logins: str
     sign_up: str
+    other_accounts: str
+    well_known_addresses: str
     session_ended: bool
     canary_seen: bool
+    contacted: Contacted
     untested_ports: list[str] = field(default_factory=list)
     host_power: list[str] = field(default_factory=list)
+    pages: list[Page] = field(default_factory=list)  # every address we tested
+    closed: set[Check] = field(default_factory=set)  # checks of the whole app that found nothing
+    images: list[dict[str, str]] = field(default_factory=list)  # which version of the app this was
+    comparison: Comparison | None = None  # with an earlier report
 
     @property
     def found(self) -> bool:
-        return bool(self.findings)
+        """Tell if there is something to look at. After a comparison, that is only what is new."""
+        return bool(self.comparison.new if self.comparison else self.findings)
 
     @property
     def confirmed(self) -> bool:
@@ -105,26 +175,41 @@ def build_report(
     app: str,
     url: str,
     logged_out: LoggedOutCheck,
-    listings: list[Result],
+    listings: ListingCheck,
     logout: LogoutCheck,
     changes: list[Change],
     opened_by: str,
     canary_seen: bool,
     stranger: StrangerCheck,
+    others: OtherAccountCheck,
+    well_known: WellKnownCheck,
+    contacted: Contacted,
     untested_ports: list[str],
+    images: list[dict[str, str]],
+    own: str = "",
 ) -> Report:
+    login = _other_login(others.credential)
+    by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
+    shared = [r for r in others.results if r.verdict == Verdict.REVIEW]
     findings = [
-        *_group(logged_out.results, url, LEAK, OPEN_PAGE),
-        *_group(listings, url, OUR_LISTING, LISTING),
+        *_group(Check.LOGGED_OUT, logged_out.results, url, LEAK, OPEN_PAGE),
+        *_group(Check.LISTING, listings.results, url, OUR_LISTING, LISTING),
+        *_group(Check.OTHER_ACCOUNT, by_address, url, OTHER_ACCOUNT, OTHER_ACCOUNT, login),
+        *_group(Check.SHARING, shared, url, SHARED, SHARED, login),
     ]
+    for kind, text in WELL_KNOWN.items():
+        open_now = [r for r in well_known.results if KINDS[split_address(r.path)[1]] == kind]
+        findings += _group(Check.WELL_KNOWN, open_now, url, text, text)
     if logout.still_open:
         reason = f"{len(logout.still_open)} of {logout.tested} private pages still open"
         if logout.token_expires:
             reason += f", {_expiry(logout.token_expires)}"
         secret = "login-token" if logout.credential == "Authorization" else "session-cookie"
-        curl = _curl(url, logout.still_open[0]) + f" -H '{logout.credential}: <your-{secret}>'"
-        findings.append(Finding(Verdict.CONFIRMED, *OLD_SESSION, reason, logout.still_open, curl))
-    findings += _as_a_stranger(stranger, url)
+        login = f" -H '{logout.credential}: <your-{secret}>'"
+        old_session = (*OLD_SESSION, reason, logout.still_open, Check.LOGOUT, url, login)
+        findings.append(Finding(Verdict.CONFIRMED, *old_session))
+    findings += _as_a_stranger(stranger, url, own)
+    findings = [replace(finding, own=own) for finding in findings]
     findings.sort(key=lambda f: f.verdict != Verdict.CONFIRMED)
 
     skipped = Counter(logged_out.skipped)
@@ -141,50 +226,115 @@ def build_report(
         created=f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
         opened_by=opened_by,
         findings=findings,
-        tested=verdicts.total() + len(listings),
+        tested=verdicts.total() + len(listings.results),
         verdicts=verdicts,
         skipped=skipped,
         logout=after,
         logins=(f"{stranger.login} works" if stranger.login else stranger.no_login)
         or f"none of the {stranger.tried} we tried works",
         sign_up=stranger.sign_up or stranger.no_sign_up,
+        other_accounts=_other_accounts(others),
+        well_known_addresses=_well_known(well_known),
         session_ended=logged_out.session_ended,
         canary_seen=canary_seen,
+        contacted=contacted,
         untested_ports=untested_ports,
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
+        pages=[
+            *_pages(Check.LOGGED_OUT, logged_out.results),
+            *_pages(Check.LISTING, listings.results, listings.closed),
+            *_pages(Check.OTHER_ACCOUNT, others.results, others.closed),
+            *_pages(Check.WELL_KNOWN, well_known.results, well_known.closed),
+        ],
+        closed=_closed(logout, stranger, others),
+        images=images,
     )
 
 
-def _as_a_stranger(stranger: StrangerCheck, url: str) -> list[Finding]:
+def _pages(check: Check, results: list[Result], closed: Iterable[str] = ()) -> list[Page]:
+    """List what one check tested. Skipped is not tested."""
+    tested = [(r.path, r.verdict) for r in results if r.verdict != Verdict.SKIPPED]
+    tested += [(path, Verdict.PROTECTED) for path in closed]
+    return [Page(check, path, verdict.value) for path, verdict in tested]
+
+
+def _closed(logout: LogoutCheck, stranger: StrangerCheck, others: OtherAccountCheck) -> set[Check]:
+    """List the checks of the whole app that really ran, and found nothing."""
+    closed = {
+        Check.LOGOUT: logout.tested and not logout.still_open,
+        # Only if we tried them all. The one that worked last time can be the last one.
+        Check.LOGIN: not stranger.login and stranger.tried >= len(COMMON_LOGINS),
+        # Only if it was refused. Not finding the page can be our own mistake.
+        Check.SIGN_UP: stranger.no_sign_up == REFUSED,
+        Check.SHARING: others.tested and not others.results,
+    }
+    return {check for check, is_closed in closed.items() if is_closed}
+
+
+def _as_a_stranger(stranger: StrangerCheck, url: str, own: str) -> list[Finding]:
     """A form can't be sent with one curl command, so these say what to do in a browser."""
+
+    def place(page: str) -> str:
+        part, path = split_address(page)
+        if not part and not own:
+            return f"open {url}{path}"
+        # In the user's own browser, the sandbox can't be on the address of the app itself.
+        return f"start the app yourself, open http://{part or own}{path}"
+
     findings = []
     if stranger.login:
         page = without_credentials(stranger.login_page, secrets=set())
-        steps = f"open {url}{page} in a private window and log in with {stranger.login}"
+        steps = f"{place(page)} in a private window and log in with {stranger.login}"
         reason = f"{stranger.login} works"
-        findings.append(Finding(Verdict.CONFIRMED, *KNOWN_LOGIN, reason, [page], steps=steps))
+        known_login = (*KNOWN_LOGIN, reason, [page], Check.LOGIN, url)
+        findings.append(Finding(Verdict.CONFIRMED, *known_login, steps=steps))
     if stranger.sign_up:
         # Never confirmed: it is how many apps are meant to work, and only the user can tell.
         page = without_credentials(stranger.sign_up_page, secrets=set())
-        steps = f"open {url}{page} in a private window and make up a name and password"
-        reason = stranger.sign_up
-        findings.append(Finding(Verdict.REVIEW, *OPEN_SIGN_UP, reason, [page], steps=steps))
+        steps = f"{place(page)} in a private window and make up a name and password"
+        sign_up = (*OPEN_SIGN_UP, stranger.sign_up, [page], Check.SIGN_UP, url)
+        findings.append(Finding(Verdict.REVIEW, *sign_up, steps=steps))
     return findings
 
 
-def _group(results: list[Result], url: str, confirmed: tuple, review: tuple) -> list[Finding]:
+def _other_login(credential: str) -> str:
+    secret = "login-token" if credential == "Authorization" else "session-cookie"
+    return f" -H '{credential}: <{secret}-of-another-account>'"
+
+
+def _other_accounts(others: OtherAccountCheck) -> str:
+    if others.not_tested:
+        return f"not tested: {others.not_tested}"
+    pages = f"of the {others.tested} private pages with our test text"
+    if others.results:
+        return f"could open {len(others.results)} {pages}"
+    return f"could not open any {pages}"
+
+
+def _well_known(check: WellKnownCheck) -> str:
+    if not check.asked:
+        return "not tested"
+    if not check.results:
+        return f"none of the {check.asked} answered"
+    return f"{len(check.results)} of the {check.asked} are open"
+
+
+def _group(
+    check: Check, results: list[Result], url: str, confirmed: tuple, review: tuple, login: str = ""
+) -> list[Finding]:
     """Put pages with the same problem together, so ten pages don't look like ten problems."""
     groups: dict[tuple[Verdict, tuple, str], list[str]] = {}
     for result in results:
         if result.verdict == Verdict.CONFIRMED:
-            text = SECRET_LINK if confirmed == LEAK and _is_secret(result.path) else confirmed
+            with_link = WITH_LINK.get(confirmed)
+            text = with_link if with_link and _is_secret(result.path) else confirmed
         elif result.verdict == Verdict.REVIEW:
             text = review
         else:
             continue
         groups.setdefault((result.verdict, text, result.reason), []).append(result.path)
     return [
-        Finding(verdict, *text, reason, list(dict.fromkeys(paths)), _curl(url, paths[0]))
+        Finding(verdict, *text, reason, list(dict.fromkeys(paths)), check, url, login)
         for (verdict, text, reason), paths in groups.items()
     ]
 
@@ -206,10 +356,6 @@ def _expiry(expires: float) -> str:
         return f"probably until the token expires in {minutes} minutes"
     date = datetime.fromtimestamp(expires, UTC)
     return f"probably until the token expires on {date:%Y-%m-%d %H:%M} UTC"
-
-
-def _curl(url: str, path: str) -> str:
-    return f"curl {shlex.quote(url + path)}"
 
 
 # --- Text that all formats share --------------------------------------------
@@ -237,6 +383,9 @@ def _details(report: Report) -> list[str]:
         f"After logout: {report.logout}",
         f"Well-known logins: {report.logins}",
         f"Sign-up as a stranger: {report.sign_up}",
+        f"Second account: {report.other_accounts}",
+        # Apart from the number of tests. These are easy, and would make a run look more complete.
+        f"Well-known addresses: {report.well_known_addresses}",
     ]
     if report.untested_ports:
         lines.append(
@@ -265,6 +414,69 @@ def _details(report: Report) -> list[str]:
     return lines
 
 
+CONTACTED = "Other servers it tried to contact"
+CONTACTED_WHY = (
+    "The sandbox has no internet, so nothing was sent. This is often normal, such as a check for "
+    "updates. We can't see servers with a fixed address, or what the app only does after a while."
+)
+
+
+def _contacted(report: Report, shown: int | None = None) -> list[str]:
+    """List the servers, one line for each container. This is information and never a finding."""
+
+    def names(servers: list[str]) -> str:
+        more = len(servers) - shown if shown else 0
+        return ", ".join(servers[:shown]) + (f" and {more} more" if more > 0 else "")
+
+    lines = [f"{name}: {names(found)}" for name, found in report.contacted.services.items()]
+    lines = lines or ["The app looked up no names during this test"]
+    if report.contacted.pages is None:
+        lines.append("pages in your browser: not tested, only the automatic browser can see this")
+    else:
+        lines.append(f"pages in your browser: {names(report.contacted.pages) or 'none'}")
+    return lines
+
+
+def _comparison(comparison: Comparison) -> str:
+    counts = f"{len(comparison.same)} the same, {len(comparison.gone)} gone, "
+    counts += f"{len(comparison.not_tested)} not tested this time"
+    if comparison.new:
+        return f"Compared with {comparison.since}: {len(comparison.new)} new, {counts}"
+    return f"Nothing new compared with {comparison.since}: {counts}"
+
+
+def _app_version(comparison: Comparison) -> str:
+    if comparison.updated:
+        return f"Updated since then: {', '.join(comparison.updated)}"
+    return "This is the same version of the app as then"
+
+
+def _short_lists(comparison: Comparison) -> list[tuple[str, list[str]]]:
+    """List everything that is not new, one line for each finding."""
+    lists = (
+        ("The same as before", comparison.same),
+        ("Gone: we asked for these again, and they are closed now", comparison.gone),
+        (
+            "Not tested this time: we didn't come across these, so they can still be there",
+            comparison.not_tested,
+        ),
+    )
+    return [
+        (title, [_one_line(finding) for finding in findings])
+        for title, findings in lists
+        if findings
+    ]
+
+
+def _one_line(finding) -> str:
+    more = len(finding.paths) - 1
+    address = finding.paths[0] + (f" and {more} more" if more else "")
+    return f"{finding.verdict.value}: {finding.title} ({address})"
+
+
+NOT_ASKED_BEFORE = (
+    "The earlier run did not test every address of this finding, so it may not be new in the app."
+)
 PRIVATELY = (
     "Please report a confirmed problem privately to the makers of the app. Look for a security "
     "policy in their repository. A public issue would tell everyone before it is fixed."
@@ -276,9 +488,15 @@ KEEP = "You can only try these while the sandbox runs. Use --keep to leave it on
 
 
 def to_text(report: Report) -> str:
+    comparison = report.comparison
     lines = [f"Result: {_conclusion(report)}"]
-    for finding in report.findings:
-        lines += ["", f"{finding.verdict.name}: {finding.title}", _wrap(finding.why, "  "), ""]
+    if comparison:
+        lines += [_wrap(_comparison(comparison)), _wrap(_app_version(comparison))]
+    for finding in comparison.new if comparison else report.findings:
+        label = f"NEW, {finding.verdict.name}" if comparison else finding.verdict.name
+        lines += ["", f"{label}: {finding.title}", _wrap(finding.why, "  "), ""]
+        if comparison and comparison.unknown.intersection(finding.paths):
+            lines += [_wrap(NOT_ASKED_BEFORE, "  "), ""]
         lines.append(f"  What we saw: {finding.reason}")
         paths = _alike(finding.paths)
         lines += [f"    {path}" for path in paths[:SHOWN]]
@@ -288,8 +506,12 @@ def to_text(report: Report) -> str:
             lines.append(f"  Try it: {finding.curl}")
         else:
             lines.append(_wrap(f"Try it: {finding.steps}", "  "))
+    for title, findings in _short_lists(comparison) if comparison else []:
+        lines += ["", _wrap(f"{title}:"), *(_wrap(line, "  ") for line in findings)]
     lines += ["", *(_wrap(line) for line in _details(report))]
-    if report.findings:
+    lines += ["", f"{CONTACTED}:", *(_wrap(line, "  ") for line in _contacted(report, SHOWN))]
+    lines.append(_wrap(CONTACTED_WHY))
+    if report.found:  # otherwise there is no command on the screen
         lines += ["", KEEP]
     if report.confirmed:
         lines += ["", _wrap(PRIVATELY)]
@@ -318,6 +540,14 @@ def _wrap(text: str, indent: str = "") -> str:
 def to_markdown(report: Report) -> str:
     lines = [f"# unlatched report: {_code(report.app)}", "", f"{report.created}", ""]
     lines += [f"**{_conclusion(report)}**", ""]
+    if report.comparison:
+        lines += [f"{_comparison(report.comparison)}. {_app_version(report.comparison)}.", ""]
+        for title, findings in [
+            ("New", [_one_line(finding) for finding in report.comparison.new]),
+            *_short_lists(report.comparison),
+        ]:
+            if findings:
+                lines += [f"{title}:", "", *(f"- {_code(line)}" for line in findings), ""]
     for finding in report.findings:
         lines += [f"## {finding.verdict.value.capitalize()}: {finding.title}", "", finding.why, ""]
         lines += [f"What we saw: {_code(finding.reason)}", ""]
@@ -327,6 +557,8 @@ def to_markdown(report: Report) -> str:
         else:
             lines += ["", f"Try it: {_code(finding.steps)}", ""]
     lines += ["## Details", "", *(f"- {line}" for line in _details(report)), ""]
+    lines += [f"## {CONTACTED}", "", *(f"- {line}" for line in _contacted(report)), ""]
+    lines += [CONTACTED_WHY, ""]
     if report.findings:
         lines += [KEEP, ""]
     if report.confirmed:
@@ -353,13 +585,19 @@ def to_json(report: Report) -> str:
             "after_logout": report.logout,
             "well_known_logins": report.logins,
             "sign_up": report.sign_up,
+            "other_accounts": report.other_accounts,
+            "well_known_addresses": report.well_known_addresses,
             "session_ended": report.session_ended,
             "canary_seen": report.canary_seen,
+            "contacted": asdict(report.contacted),
+            "images": report.images,
+            "pages": [asdict(page) for page in report.pages],
             "untested_ports": report.untested_ports,
             "host_power": report.host_power,
             "findings": [
                 {
                     "verdict": finding.verdict.value,
+                    "check": finding.check,
                     "title": finding.title,
                     "why": finding.why,
                     "reason": finding.reason,

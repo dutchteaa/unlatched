@@ -9,13 +9,16 @@ import re
 import secrets
 import time
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from urllib.parse import unquote, urlsplit
+from itertools import product
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
 from unlatched.addon import REPLAY_HEADER
 from unlatched.classify import (
+    REDIRECTS,
     Answer,
     Result,
     Verdict,
@@ -24,7 +27,9 @@ from unlatched.classify import (
     is_listing,
     same_page,
 )
-from unlatched.record import BEFORE_LOGIN, Exchange, Phase
+from unlatched.compose import local_address, local_host
+from unlatched.record import BEFORE_LOGIN, Exchange, Phase, split_address
+from unlatched.well_known import ADDRESSES, Kind, what_it_shows
 
 HARMLESS_HEADERS = {
     "accept",
@@ -103,10 +108,14 @@ class Replayer:
         return answer
 
     def _get_once(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
-        if not path.startswith("/"):
-            raise ValueError(f"not a path: {path!r}")
+        # Another part of the app is on the same port of this machine. The proxy looks at `Host`.
+        host, target = split_address(path)
+        if not re.fullmatch(r"((localhost|127\.0\.0\.1)(:\d+)?)?", host) or target[:1] != "/":
+            raise ValueError(f"not an address in the sandbox: {path!r}")
+        if host:
+            headers = [("Host", host), *(h for h in headers if h[0].lower() != "host")]
         # httpx tidies up addresses, such as `/a/../b`. This sends it exactly as the browser did.
-        exact = {"target": path.encode()}
+        exact = {"target": target.encode()}
         body = b""
         page = path.partition("?")[0]
         timeout = self.live_timeout if page in self.live else self.timeout
@@ -138,6 +147,67 @@ class Replayer:
 
 def _is_from_the_proxy(answer: Answer) -> bool:
     return answer.status == 502 and answer.header("Server").startswith("mitmproxy")
+
+
+# --- The address of the app itself ------------------------------------------
+
+
+def find_own_address(
+    replayer: Replayer,
+    settings: str,
+    ports: list[int],
+    others: Iterable[int] = (),
+    asked: Iterable[str] = (),
+) -> str | None:
+    """Return the address on localhost that this app needs, such as `localhost:3000`, if any.
+
+    Some apps load everything from there, or refuse a form that comes from another address. Most
+    apps work on every address, and then the answer is None.
+
+    `others` lists the ports of other parts of the app. If the pages use one of those, they need
+    their own address too: the other part often only accepts requests from there, and cookies are
+    only shared between ports of the same host. `asked` holds the hosts that the pages asked for.
+    """
+    ours = replayer.url.netloc.decode()
+    status, page = _start_page(replayer, ours)
+    page += "".join(f"\nhttp://{host}" for host in asked)
+    own = local_address(page, ports) or local_address(settings, ports)
+    if not own and ports and ours not in settings:
+        other = local_address(page, [*others]) or local_address(settings, [*others])
+        own = local_host(other.partition(":")[0], ports[0]) if other else None
+    if not own:
+        return None
+    # Ask again as if we already use it. If the app still uses ours, we gave it that one in place
+    # of its real address, and the one on localhost is for something else.
+    own_status, own_page = _start_page(replayer, own)
+    if ours in own_page or own_status >= 400 > status:
+        return None
+    return own
+
+
+def find_way_out(replayer: Replayer, settings: str, ports: list[int]) -> str | None:
+    """Return an address on localhost that this app can send its visitors to, if any.
+
+    In someone's own browser that is not the sandbox, but maybe their real app.
+    """
+    page = _start_page(replayer, replayer.url.netloc.decode())[1]
+    return local_address(page, ports) or local_address(settings, ports)
+
+
+def _start_page(replayer: Replayer, host: str) -> tuple[int, str]:
+    """Return the status and the text that a visitor gets who opens the app as `host`."""
+    path, status, text = "/", 599, ""  # an app that doesn't answer refuses this address too
+    for _ in range(5):
+        answer = replayer.get(path, [("Host", host), ("Accept", "text/html")])
+        if answer is None:
+            break
+        status, text = answer.status, text + answer.text
+        # Only follow a redirect inside the app. Another address can be the user's live app.
+        target = urlsplit(urljoin(f"http://{host}{path}", answer.header("Location")))
+        if status not in REDIRECTS or target.netloc != host:
+            break
+        path = (target.path or "/") + (f"?{target.query}" if target.query else "")
+    return status, text
 
 
 # --- Which requests, and with what ------------------------------------------
@@ -226,7 +296,42 @@ def with_login(exchange: Exchange, exchanges: list[Exchange]) -> list[tuple[str,
     return Session(exchanges).headers(exchange)
 
 
+def as_someone_else(
+    page: "Protected", theirs: list[Exchange], session: Session
+) -> list[tuple[str, str]]:
+    """Return the headers for this page, sent by the account that made the requests in `theirs`.
+
+    `session` has the newest cookies and token of that account.
+
+    Start with nothing that belongs to the first account, and never fall back to it. Otherwise that
+    account would open its own page, and we would call it a leak.
+    """
+    headers = list(page.headers)
+    kept = {name.lower() for name, _ in headers}
+    newest = {name.lower(): value for e in theirs for name, value in e.request_headers}
+    for name, _ in page.exchange.request_headers:
+        # This can be an unusual login header, so only use what the other account sent itself.
+        if name.lower() not in kept | NEVER_WITHOUT_LOGIN | NOT_REPEATED and name.lower() in newest:
+            headers.append((name, newest[name.lower()]))
+    if session.cookies:
+        headers.append(("Cookie", "; ".join(f"{n}={v}" for n, v in session.cookies.items())))
+    if session.authorization:
+        headers.append(("Authorization", session.authorization))
+    return headers
+
+
 # --- Check 1: answers without a login ---------------------------------------
+
+
+@dataclass(frozen=True)
+class Protected:
+    """A page that works with a login and not without one."""
+
+    path: str  # without credentials
+    account: str
+    exchange: Exchange
+    session: Session
+    headers: list[tuple[str, str]]  # the ones that can't log anyone in
 
 
 @dataclass(frozen=True)
@@ -242,6 +347,7 @@ class Private:
 @dataclass
 class LoggedOutCheck:
     results: list[Result] = field(default_factory=list)
+    protected: list[Protected] = field(default_factory=list)
     private: list[Private] = field(default_factory=list)
     skipped: Counter = field(default_factory=Counter)
     session_ended: bool = False
@@ -284,17 +390,41 @@ def check_logged_out(
                 echoes=echoes,
             )
             report.results.append(Result(path, result.verdict, result.reason, phase.account))
-            if result.verdict == Verdict.PROTECTED and control.ok and len(private) < 10:
-                private.append((path, exchange, control, anonymous))
+            if result.verdict == Verdict.PROTECTED and control.ok:
+                report.protected.append(Protected(path, phase.account, exchange, session, headers))
+                if len(private) < 10:
+                    private.append((path, exchange, control, anonymous))
         # Ask for these once more. The logout check needs to know which parts always change, and
         # if they don't work anymore, the session ended while we were testing.
         for path, exchange, control, anonymous in private:
             again = replayer.get(exchange.path, session.headers(exchange))
             if again is None or again.status != control.status:
                 report.session_ended = True
-            elif not same_page(anonymous, [control, again]):
+                continue
+            session.learn(again.headers)
+            if not same_page(anonymous, [control, again]):
                 report.private.append(Private(path, exchange, session, [control, again]))
     return report
+
+
+def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
+    """Take new samples of the private pages, because a second account can change them.
+
+    The logout check compares with these. With old samples, a page such as "2 members" would look
+    like a session that ended.
+    """
+    for page in first.private:
+        samples = []
+        for _ in range(2):
+            headers = page.session.headers(page.exchange)
+            sample = replayer.get(page.exchange.path, headers)
+            if sample is None or sample.status != page.samples[0].status:
+                first.session_ended = True
+                break
+            page.session.learn(sample.headers)
+            samples.append(sample)
+        else:
+            page.samples[:] = samples
 
 
 def before_login(recorded: Recorded) -> list[Exchange]:
@@ -366,10 +496,16 @@ class _KnownPages:
 # --- Check 2: open folder listings ------------------------------------------
 
 
-def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> list[Result]:
+@dataclass
+class ListingCheck:
+    results: list[Result] = field(default_factory=list)  # only the folders that show a list
+    closed: list[str] = field(default_factory=list)
+
+
+def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> ListingCheck:
     """Request the folders above every recorded file, without a login."""
     before = before_login(recorded)
-    results = []
+    check = ListingCheck()
     for phase, exchanges in recorded.items():
         if phase.account is None:
             continue
@@ -386,18 +522,23 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> li
         folders = {folder: file for file in files for folder in _folders_above(file.path)}
         for folder, file in sorted(folders.items(), key=lambda item: item[0]):
             answer = replayer.get(folder, without_login(file, before))
-            if answer is None or not is_listing(answer):
+            if answer is None:
+                continue
+            if not is_listing(answer):
+                check.closed.append(folder)
                 continue
             ours = next((name for name in names if contains(answer, name)), None)
             verdict = Verdict.CONFIRMED if ours else Verdict.REVIEW
             reason = f"the list of files contains {ours}" if ours else "shows a list of files"
-            results.append(Result(folder, verdict, reason, phase.account))
-    return results
+            check.results.append(Result(folder, verdict, reason, phase.account))
+    return check
 
 
 def _folders_above(path: str) -> list[str]:
+    host, path = split_address(path)
+    start = f"http://{host}/" if host else "/"
     parts = path.partition("?")[0].split("/")[1:-1]
-    return ["/" + "/".join(parts[: i + 1]) + "/" for i in range(len(parts)) if all(parts)]
+    return [start + "/".join(parts[: i + 1]) + "/" for i in range(len(parts)) if all(parts)]
 
 
 # --- Check 3: the session after logout --------------------------------------
@@ -467,3 +608,127 @@ def token_expiry(session: Session) -> float | None:
         if isinstance(payload, dict) and isinstance(payload.get("exp"), int | float):
             return payload["exp"]
     return None
+
+
+# --- Check 5: another account -----------------------------------------------
+
+
+@dataclass
+class OtherAccountCheck:
+    results: list[Result] = field(default_factory=list)  # only the pages that the other can open
+    tested: int = 0  # private pages with our text in them
+    closed: list[str] = field(default_factory=list)  # the ones that stayed private
+    not_tested: str | None = None  # why
+    credential: str = "Cookie"  # the header that keeps the other account logged in
+
+
+def check_other_account(
+    replayer: Replayer, first: LoggedOutCheck, second: list[Exchange], *, canary: str
+) -> OtherAccountCheck:
+    """Request the private pages of the first account, logged in as the second one.
+
+    `second` is what the second account did by itself: sign up and look around. If it came across
+    our text there, the app shows everyone what the others make, and that can be on purpose.
+    """
+    session = Session(second)
+    if not _gets_in(replayer, first, second, session):
+        why = "could not use the session of the second account"
+        return OtherAccountCheck(not_tested=why)
+
+    shared = any(e.canary_received for e in second)
+    check = OtherAccountCheck()
+    for page in first.protected:
+        control = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+        # A page without our text can look the same for everyone, so it proves nothing.
+        if control is None or not control.ok:
+            continue
+        page.session.learn(control.headers)
+        if not contains(control, canary):
+            continue
+        headers = as_someone_else(page, second, session)
+        answer = replayer.get(page.path, headers)
+        if answer is None or answer.status == 429:
+            continue
+        session.learn(answer.headers)
+        check.tested += 1
+        leaks = contains(answer, canary)
+        if leaks and canary in unquote(page.path):
+            echoes = _echoes(replayer, page.path, headers, canary)
+            leaks = not (echoes and same_page(answer, echoes, also_ignore=[canary]))
+        if not leaks:
+            check.closed.append(page.path)
+            continue
+        if shared:
+            verdict, reason = Verdict.REVIEW, f"the second account also came across {canary} itself"
+        else:
+            verdict, reason = Verdict.CONFIRMED, f"the second account can read {canary}"
+        check.results.append(Result(page.path, verdict, reason, page.account))
+    if not check.tested:
+        check.not_tested = "no private page had our test text in it"
+    if session.authorization:
+        check.credential = "Authorization"
+    return check
+
+
+def _gets_in(
+    replayer: Replayer, first: LoggedOutCheck, second: list[Exchange], session: Session
+) -> bool:
+    """Prove that we can send requests as the second account.
+
+    If its session doesn't work, every page looks closed, and that would be a clean result for
+    nothing. So first open a private page that this account also opened itself.
+    """
+    opened = {e.path for e in second}
+    for page in [p for p in first.protected if p.exchange.path in opened][:5]:
+        answer = replayer.get(page.path, as_someone_else(page, second, session))
+        if answer:
+            session.learn(answer.headers)
+        nobody = [replayer.get(page.path, page.headers) for _ in range(2)]
+        if answer and answer.ok and None not in nobody and not same_page(answer, nobody):
+            return True
+    return False
+
+
+# --- Check 6: well-known addresses ------------------------------------------
+
+
+@dataclass
+class WellKnownCheck:
+    results: list[Result] = field(default_factory=list)  # only the ones that are open
+    asked: int = 0
+    closed: list[str] = field(default_factory=list)
+
+
+def check_well_known(replayer: Replayer, recorded: Recorded) -> WellKnownCheck:
+    """Request a few addresses that nobody clicks on, but that scanners always try.
+
+    Without any session, so this can't end the login. What the browser opened itself is left to
+    check 1, so nothing is reported twice.
+    """
+    opened = {e.path.partition("?")[0] for exchanges in recorded.values() for e in exchanges}
+    before = before_login(recorded)
+    headers = without_login(before[0], []) if before else []
+    # An app can have an API on another port, and that is a server like any other.
+    hosts = sorted({split_address(path)[0] for path in opened} | {""})
+    parts = [f"http://{host}" if host else "" for host in hosts]
+    check, pages = WellKnownCheck(), None
+    for part, address in product(parts, ADDRESSES):
+        path = part + address.path
+        if path in opened:
+            continue
+        answer = replayer.get(path, headers)
+        if answer is None or answer.status == 429:
+            continue
+        check.asked += 1
+        shows = what_it_shows(address, answer)
+        if shows:
+            # An app can show the same page on every address, also one with exactly this text.
+            pages = pages or _KnownPages(replayer, before)
+            if any(same_page(answer, samples) for samples in pages.like(path, headers)):
+                shows = None
+        if not shows:
+            check.closed.append(path)
+            continue
+        verdict = Verdict.CONFIRMED if address.kind == Kind.SOURCE else Verdict.REVIEW
+        check.results.append(Result(path, verdict, shows, account=None))
+    return check

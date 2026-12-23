@@ -1,0 +1,298 @@
+"""Comparing with an earlier report: what is new, gone, or just not tested this time."""
+
+import json
+
+import pytest
+from test_report import FINE, LEAK, others, report, result, well_known
+
+from unlatched.automatic import COMMON_LOGINS, StrangerCheck
+from unlatched.classify import Verdict
+from unlatched.compare import ReportError, compare, load_report, place
+from unlatched.replay import ListingCheck, LogoutCheck
+from unlatched.report import to_json, to_markdown, to_text
+
+CONFIRMED, REVIEW, PROTECTED = Verdict.CONFIRMED, Verdict.REVIEW, Verdict.PROTECTED
+
+
+@pytest.fixture
+def saved(tmp_path):
+    """Save a report and read it again, like the user does."""
+
+    def save(built):
+        path = tmp_path / "unlatched-report.json"
+        path.write_text(to_json(built))
+        return load_report(path)
+
+    return save
+
+
+def difference(old, new):
+    c = compare(old, new.findings, new.pages, new.closed, new.images)
+    return tuple(
+        sorted(path for finding in group for path in finding.paths)
+        for group in (c.new, c.same, c.gone, c.not_tested)
+    )
+
+
+# --- The same address in two runs --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("/files/540360d933b9.txt", "/files/14ed8b4ac271.txt"),
+        ("/files/unlatched-872b3628.txt", "/files/unlatched-0f8702a8.txt"),
+        ("/notes/7", "/notes/12"),
+        ("/a/0b9f3c52-7c1e-4a53-9d5e-3f1f6f0f9a11", "/a/AB9F3C52-7C1E-4A53-9D5E-3F1F6F0F9A11"),
+        ("/s/aB3dE5fG7hJ9kL1mN3pQ", "/s/Zx9wV7uT5sR3qP1oN8mL"),
+        ("/s/V1StGXR8_Z5jdHi6B-myT", "/s/k3Jd92Xa-Lq0PzR7t_wEr"),
+        ("/s/clh3x2k9d0000qzrmn83h", "/s/clh7a9f2b0001vbtyq5x1"),
+        # Short codes, also without a digit or with a hyphen in them.
+        ("/s/ypGnQZqPtC", "/s/LrFxSkbfMv"),
+        ("/s/bQRT-4Z0kN", "/s/x4Bt8Tu9yo"),
+        ("/api/list?page=1&q=one", "/api/list?q=two&page=2"),
+        ("http://localhost:8000/notes/7", "http://localhost:8000/notes/12"),
+    ],
+)
+def test_names_that_the_app_makes_up_do_not_matter(one, other):
+    assert place(one) == place(other)
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("/files/540360d933b9.txt", "/files/540360d933b9.png"),
+        ("/api/getUserByName", "/api/getFilesByTag"),
+        ("/api/getUserById", "/api/getFileById"),
+        ("/api/notifications", "/api/subscriptions"),
+        ("/s/release-notes-2", "/s/known-problems-2"),
+        ("/api/oauth2callback", "/api/oauth2register"),
+        ("/api/list", "/api/list?all=1"),
+        ("/api/list", "http://localhost:8000/api/list"),
+        ("http://localhost:8000/", "http://localhost:9000/"),
+        ("/", "/api"),
+    ],
+)
+def test_other_addresses_are_not_the_same(one, other):
+    assert place(one) != place(other)
+
+
+# --- What changed ------------------------------------------------------------
+
+
+def upload(name, verdict=CONFIRMED, canary="unlatched-1"):
+    reason = f"the answer contains {canary}" if verdict == CONFIRMED else ""
+    return result(f"/files/{name}", verdict, reason)
+
+
+def test_two_runs_on_the_same_app_show_no_difference(saved):
+    old = report([LEAK, upload("540360d933b9.txt"), FINE])
+    new = report([upload("14ed8b4ac271.txt", canary="unlatched-2"), LEAK, FINE])
+    assert difference(saved(old), new) == (
+        [],
+        sorted(["/files/14ed8b4ac271.txt", LEAK.path]),
+        [],
+        [],
+    )
+
+
+def test_a_new_leak_is_new_also_next_to_an_old_one(saved):
+    new = report([LEAK, result("/api/users", CONFIRMED, LEAK.reason)])
+    # Both are in one finding, because they are the same problem.
+    assert len(new.findings) == 1
+    assert difference(saved(report([LEAK])), new) == (["/api/users"], [LEAK.path], [], [])
+
+
+def test_an_address_that_is_closed_now_is_gone(saved):
+    new = report([result(LEAK.path, PROTECTED)])
+    assert difference(saved(report([LEAK])), new) == ([], [], [LEAK.path], [])
+
+
+@pytest.mark.parametrize("verdict", [Verdict.SKIPPED, Verdict.PUBLIC, Verdict.SHIPPED])
+def test_only_a_closed_address_is_gone(saved, verdict):
+    # A page that is public before login is still open, so the problem may not be solved.
+    new = report([result(LEAK.path, verdict)])
+    assert difference(saved(report([LEAK])), new) == ([], [], [], [LEAK.path])
+
+
+def test_a_page_that_the_browser_did_not_open_is_never_gone(saved):
+    assert difference(saved(report([LEAK, FINE])), report([FINE])) == ([], [], [], [LEAK.path])
+
+
+def test_a_problem_that_got_worse_is_new(saved):
+    old = report([result("/a", REVIEW, "looks odd")])
+    new = report([result("/a", CONFIRMED, "has our text")])
+    assert difference(saved(old), new) == (["/a"], [], [], [])
+    # The other way around, we already knew that this address is open.
+    assert difference(saved(new), old) == ([], ["/a"], [], [])
+
+
+def test_the_same_address_in_another_check_is_another_problem(saved):
+    old = report([result("/notes/7", PROTECTED)])
+    new = report([result("/notes/7", PROTECTED)], others=others(result("/notes/7", CONFIRMED)))
+    assert difference(saved(old), new)[0] == ["/notes/7"]
+
+
+def test_findings_about_the_whole_app_do_not_depend_on_the_address(saved):
+    def built(page):
+        return report(
+            [FINE],
+            logout=LogoutCheck(tested=2, still_open=[page]),
+            stranger=StrangerCheck(login="admin / admin", login_page=page, sign_up="yes"),
+            others=others(result(page, REVIEW, "came across it")),
+        )
+
+    new, same, gone, not_tested = difference(saved(built("/a")), built("/b"))
+    assert (new, gone, not_tested) == ([], [], [])
+    assert len(same) == 4
+
+
+CLOSED = StrangerCheck(
+    tried=len(COMMON_LOGINS),
+    sign_up_page="/signup",
+    no_sign_up="could not create a second account",
+)
+
+
+def everything(**options):
+    listing = result("/files/", CONFIRMED, "the list of files contains x")
+    return report(
+        [LEAK],
+        listings=ListingCheck([listing]),
+        logout=LogoutCheck(tested=2, still_open=["/a"]),
+        stranger=StrangerCheck(login="admin / admin", login_page="/", sign_up="yes"),
+        others=others(result("/notes/7", CONFIRMED, "can read it")),
+        well_known=well_known(("/metrics", REVIEW, "numbers")),
+        **options,
+    )
+
+
+def test_every_check_can_say_that_a_problem_is_gone(saved):
+    fixed = report(
+        [result(LEAK.path, PROTECTED)],
+        listings=ListingCheck(closed=["/files/"]),
+        logout=LogoutCheck(tested=2),
+        stranger=CLOSED,
+        others=others(closed=["/notes/9"]),
+        well_known=well_known(closed=["/metrics"]),
+    )
+    new, same, gone, not_tested = difference(saved(everything()), fixed)
+    assert (new, same, not_tested) == ([], [], [])
+    assert len(gone) == 7
+
+
+def test_a_check_that_did_not_run_says_nothing_about_an_old_problem(saved):
+    nothing = report(
+        [FINE],
+        logout=LogoutCheck(not_tested="no logout request was recorded"),
+        stranger=StrangerCheck(tried=1, no_sign_up="found no sign-up page"),
+    )
+    new, same, gone, not_tested = difference(saved(everything()), nothing)
+    assert (new, same, gone) == ([], [], [])
+    assert len(not_tested) == 7
+
+
+def test_everything_is_new_after_a_clean_report(saved):
+    new, *others_ = difference(saved(report([result(LEAK.path, PROTECTED)])), everything())
+    assert len(new) == 7
+    assert others_ == [[], [], []]
+
+
+# --- In the report ----------------------------------------------------------
+
+
+def compared(old, new):
+    new.comparison = compare(old, new.findings, new.pages, new.closed, new.images)
+    return new
+
+
+def test_new_findings_come_first_and_the_rest_is_short(saved):
+    old = report([LEAK, result("/old", CONFIRMED, "x"), result("/lost", CONFIRMED, "x")])
+    new = report(
+        [LEAK, result("/fresh", CONFIRMED, LEAK.reason), result("/old", PROTECTED), FINE],
+    )
+    text = to_text(compared(saved(old), new))
+    assert "1 new, 1 the same, 1 gone, 1 not tested this time" in text
+    assert "NEW, CONFIRMED: Anyone can read this without logging in" in text
+    # The command is for the new address, and not for the first one of the whole finding.
+    assert "/fresh\n" in text.partition("Try it: curl")[2]
+    assert text.count("Try it:") == 1
+    assert text.index("/fresh") < text.index(LEAK.path) < text.index("/old") < text.index("/lost")
+    assert "can still be there" in " ".join(text.split())
+    # The saved report has everything.
+    assert to_markdown(new).count("```bash") == 1
+    assert LEAK.path in to_markdown(new)
+
+
+def test_only_something_new_counts_as_found(saved):
+    assert not compared(saved(report([LEAK])), report([LEAK])).found
+    assert compared(saved(report([FINE])), report([LEAK])).found
+    assert report([LEAK]).found
+
+
+def test_nothing_new_is_not_the_same_as_nothing_found(saved):
+    text = to_text(compared(saved(report([LEAK])), report([LEAK])))
+    assert "Nothing new" in text
+    assert "Nothing found" not in text
+    assert "1 confirmed" in text
+    # There is no command on the screen to try.
+    assert "--keep" not in text
+    assert "--keep" in to_text(report([LEAK]))
+
+
+def test_a_new_finding_on_an_address_that_was_not_tested_before_says_so(saved):
+    fresh = result("/fresh", CONFIRMED, "x")
+    was_closed = compared(saved(report([result("/fresh", PROTECTED)])), report([fresh]))
+    assert "earlier run did not test" not in " ".join(to_text(was_closed).split())
+    unknown = compared(saved(report([FINE])), report([fresh]))
+    assert "earlier run did not test" in " ".join(to_text(unknown).split())
+
+
+IMAGES = [{"service": "web", "image": "app:latest", "digest": "sha256:1"}]
+NEWER = [{"service": "web", "image": "app:latest", "digest": "sha256:2"}]
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_the_report_says_if_the_app_itself_changed(saved, write):
+    old = saved(report([FINE], images=IMAGES))
+    assert "same version of the app" in write(compared(old, report([FINE], images=IMAGES)))
+    text = write(compared(old, report([FINE], images=NEWER)))
+    assert "Updated since then: web" in text
+
+
+# --- Reading an earlier report ----------------------------------------------
+
+
+def test_the_saved_report_has_every_tested_address(saved):
+    built = report([LEAK, FINE, result("/gone", Verdict.SKIPPED, "x")], images=IMAGES)
+    data = json.loads(to_json(built))
+    assert {(p["path"], p["result"]) for p in data["pages"]} == {
+        (LEAK.path, "confirmed"),
+        ("/me", "protected"),
+    }
+    assert data["images"] == IMAGES
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("# unlatched report", "not a JSON report"),
+        ("[]", "not a JSON report"),
+        ('{"some": "file"}', "not a JSON report"),
+        ('{"format": 1, "findings": []}', "older version"),
+        ('{"format": 99, "findings": []}', "newer version"),
+        ('{"format": 2, "findings": [{}]}', "not a JSON report"),
+        ('{"format": 2, "findings": 5, "created": "x", "pages": [], "images": []}', "not a JSON"),
+        ("\x00\x01", "not a JSON report"),
+    ],
+)
+def test_a_file_that_can_not_be_compared_is_refused(tmp_path, content, message):
+    path = tmp_path / "old.json"
+    path.write_text(content)
+    with pytest.raises(ReportError, match=message):
+        load_report(path)
+
+
+def test_a_missing_file_is_refused(tmp_path):
+    with pytest.raises(ReportError, match="Can't read"):
+        load_report(tmp_path / "gone.json")

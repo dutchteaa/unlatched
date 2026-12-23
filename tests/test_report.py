@@ -9,7 +9,14 @@ import pytest
 from unlatched.automatic import StrangerCheck
 from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
-from unlatched.replay import LoggedOutCheck, LogoutCheck
+from unlatched.record import Contacted
+from unlatched.replay import (
+    ListingCheck,
+    LoggedOutCheck,
+    LogoutCheck,
+    OtherAccountCheck,
+    WellKnownCheck,
+)
 from unlatched.report import build_report, save_report, to_json, to_markdown, to_text
 
 URL = "http://127.0.0.1:4000"
@@ -19,14 +26,14 @@ def result(path, verdict, reason=""):
     return Result(path, verdict, reason, "account 1")
 
 
-def report(results=(), listings=(), logout=None, **options):
+def report(results=(), listings=None, logout=None, **options):
     check = LoggedOutCheck(results=list(results), skipped=options.pop("skipped", Counter()))
     check.session_ended = options.pop("session_ended", False)
     return build_report(
         app="docker-compose.yml",
         url=URL,
         logged_out=check,
-        listings=list(listings),
+        listings=listings or ListingCheck(),
         logout=logout or LogoutCheck(tested=1),
         **{
             "changes": [],
@@ -34,6 +41,10 @@ def report(results=(), listings=(), logout=None, **options):
             "canary_seen": True,
             "untested_ports": [],
             "stranger": StrangerCheck(tried=4, no_sign_up="found no sign-up page"),
+            "others": OtherAccountCheck(not_tested="found no sign-up page"),
+            "well_known": WellKnownCheck(asked=13),
+            "contacted": Contacted(services={}, pages=[]),
+            "images": [],
             **options,
         },
     )
@@ -186,6 +197,33 @@ def test_a_well_known_login_is_confirmed_and_says_how_to_try_it(write):
     assert "curl" not in text
 
 
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_an_app_with_its_own_address_can_be_checked_too(write):
+    stranger = StrangerCheck(login="admin / admin", login_page="/login", tried=1)
+    logout = LogoutCheck(tested=1, still_open=["/me"])
+    text = write(report([LEAK], stranger=stranger, logout=logout, own="localhost:3000"))
+    text = " ".join(text.split())
+    assert f"curl {URL}/me -H 'Host: localhost:3000' -H 'Cookie: <your-session-cookie>'" in text
+    # In someone's own browser, the sandbox can't be on that address.
+    assert "start the app yourself, open http://localhost:3000/login in a private window" in text
+
+
+def test_a_finding_in_another_part_of_the_app_can_be_reproduced():
+    leak = result("http://localhost:8000/notes/7", Verdict.CONFIRMED, "the answer contains it")
+    metrics = Result("http://localhost:8000/metrics", Verdict.REVIEW, "numbers", None)
+    stranger = StrangerCheck(sign_up="yes", sign_up_page="http://localhost:8000/signup")
+    found = WellKnownCheck(results=[metrics], asked=26)
+    built = report([leak], own="localhost:3000", well_known=found, stranger=stranger)
+    text = " ".join(to_text(built).split())
+    assert "http://localhost:8000/notes/7 Try it" in text
+    assert f"curl {URL}/notes/7 -H 'Host: localhost:8000'" in text
+    assert f"curl {URL}/metrics -H 'Host: localhost:8000'" in text
+    assert "open http://localhost:8000/signup in a private window" in text
+    # Also if the page itself works on our address.
+    text = " ".join(to_text(report([], stranger=stranger)).split())
+    assert "start the app yourself, open http://localhost:8000/signup in a private" in text
+
+
 @pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
 def test_the_sign_up_address_has_no_credentials(write):
     stranger = StrangerCheck(sign_up="yes", sign_up_page="/signup?token=abc123&lang=en")
@@ -222,9 +260,135 @@ def test_what_a_stranger_could_not_do_is_shown_too(write):
     assert "Sign-up as a stranger: not tested: y" in text
 
 
+def others(*results, **fields):
+    return OtherAccountCheck(results=list(results), tested=3, **fields)
+
+
+NOTE = result("/notes/7", Verdict.CONFIRMED, "the second account can read unlatched-1")
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_page_that_other_accounts_can_open_can_be_reproduced(write):
+    built = report([FINE], others=others(NOTE))
+    [finding] = built.findings
+    assert finding.verdict == Verdict.CONFIRMED
+    assert finding.title == "Other accounts can open your private pages"
+    text = write(built)
+    assert f"curl {URL}/notes/7 -H 'Cookie: <session-cookie-of-another-account>'" in text
+    assert "could open 1 of the 3 private pages" in " ".join(text.split())
+    # The page was already counted when we asked for it without a login.
+    assert built.tested == 1
+
+
+def test_the_command_for_another_account_uses_the_kind_of_login_the_app_uses():
+    text = to_text(report([FINE], others=others(NOTE, credential="Authorization")))
+    assert "-H 'Authorization: <login-token-of-another-account>'" in text
+
+
+def test_a_secret_link_is_not_called_open_to_every_account():
+    path = "/notes/0b9f3c52-7c1e-4a53-9d5e-3f1f6f0f9a11"
+    built = report([FINE], others=others(result(path, Verdict.CONFIRMED, "x")))
+    [finding] = built.findings
+    assert finding.title == "Other accounts with the link can open your private pages"
+    assert finding.verdict == Verdict.CONFIRMED
+
+
+def test_sharing_on_purpose_is_one_finding_to_review():
+    pages = [result(f"/notes/{n}", Verdict.REVIEW, "came across it") for n in range(3)]
+    [finding] = report([FINE], others=others(*pages)).findings
+    assert finding.verdict == Verdict.REVIEW
+    assert finding.title == "Every account can see what the others make"
+    assert "privately" not in to_text(report([FINE], others=others(*pages)))
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_what_another_account_could_not_do_is_shown_too(write):
+    text = " ".join(write(report([FINE], others=others())).split())
+    assert "Second account: could not open any of the 3 private pages" in text
+    text = " ".join(write(report([FINE])).split())
+    assert "Second account: not tested: found no sign-up page" in text
+
+
+def well_known(*pages, closed=()):
+    found = [Result(*page, account=None) for page in pages]
+    return WellKnownCheck(found, asked=13, closed=list(closed))
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_open_well_known_addresses_say_why_that_matters(write):
+    git = "it is a git folder"
+    pages = [
+        ("/.git/config", Verdict.CONFIRMED, git),
+        ("/.git/HEAD", Verdict.CONFIRMED, git),
+        ("/metrics", Verdict.REVIEW, "numbers"),
+        ("/actuator", Verdict.REVIEW, "links"),
+        ("/openapi.json", Verdict.REVIEW, "a description"),
+    ]
+    built = report([FINE], well_known=well_known(*pages))
+    assert [(f.title, f.paths) for f in built.findings] == [
+        ("Anyone can read the source code or settings", ["/.git/config", "/.git/HEAD"]),
+        ("Anyone can see numbers about the server", ["/metrics"]),
+        ("Anyone can look inside the app", ["/actuator"]),
+        ("Anyone can read the description of the API", ["/openapi.json"]),
+    ]
+    text = write(built)
+    assert f"curl {URL}/.git/config" in text
+    assert "Well-known addresses: 5 of the 13 are open" in " ".join(text.split())
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_well_known_addresses_do_not_make_a_run_look_more_complete(write):
+    built = report([FINE])
+    assert built.tested == 1
+    text = " ".join(write(built).split())
+    assert "in the 1 requests we tested" in text
+    assert "Well-known addresses: none of the 13 answered" in text
+    nothing = " ".join(write(report([FINE], well_known=WellKnownCheck())).split())
+    assert "Well-known addresses: not tested" in nothing
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_servers_that_the_app_tried_to_contact_are_not_a_finding(write):
+    contacted = Contacted(
+        services={"notes": ["telemetry.example.com", "updates.example.com"]},
+        pages=["fonts.example.com"],
+    )
+    built = report([FINE], contacted=contacted)
+    assert not built.found
+    text = write(built)
+    assert "notes: telemetry.example.com, updates.example.com" in text
+    assert "pages in your browser: fonts.example.com" in text
+    # Most of these are normal, so the text must not sound like an accusation.
+    assert "check for updates" in " ".join(text.split())
+    data = json.loads(to_json(built))["contacted"]
+    assert data == {"services": contacted.services, "pages": contacted.pages}
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_no_lookups_does_not_mean_that_the_app_contacts_nobody(write):
+    text = " ".join(write(report([FINE])).split())
+    assert "The app looked up no names during this test" in text
+    assert "contacts nobody" not in text
+    assert "fixed address" in text
+
+
+def test_pages_in_someones_own_browser_are_not_called_clean():
+    built = report([FINE], contacted=Contacted(services={}, pages=None))
+    assert "pages in your browser: not tested" in to_text(built)
+    assert json.loads(to_json(built))["contacted"]["pages"] is None
+
+
+def test_a_long_list_of_servers_is_cut_off_on_the_screen():
+    names = [f"s{number:02}.example.com" for number in range(30)]
+    built = report([FINE], contacted=Contacted(services={"web": names}, pages=[]))
+    assert "s29.example.com" not in to_text(built)
+    assert "and 20 more" in " ".join(to_text(built).split())
+    assert "s29.example.com" in to_markdown(built)
+
+
 def test_listings_are_findings_too():
     listing = result("/files/", Verdict.CONFIRMED, "the list of files contains unlatched-1.txt")
-    built = report([FINE], [listing])
+    built = report([FINE], ListingCheck([listing]))
     assert built.found
     assert built.tested == 2
     assert "list" in built.findings[0].title.lower()
@@ -270,7 +434,7 @@ def test_the_saved_report_has_no_control_characters():
 def test_json_says_which_format_it_has():
     # A later version can then tell if it understands an old report, and doesn't have to guess.
     data = json.loads(to_json(report([FINE])))
-    assert data["format"] == 1
+    assert data["format"] == 2
     assert next(iter(data)) == "format"
 
 
@@ -282,6 +446,8 @@ def test_json_has_everything():
     assert data["verdicts"]["protected"] == 1
     assert data["well_known_logins"]
     assert data["sign_up"]
+    assert data["other_accounts"]
+    assert data["well_known_addresses"]
 
 
 def test_markdown_can_not_be_broken_by_an_address():

@@ -17,7 +17,7 @@ CONFIRMED: Anyone can list the uploaded files
 
 ## Confirmed or review
 
-**Confirmed** means there is proof. While it was logged in, unlatched saved a random text such as `unlatched-0f8702a8` in the app. If that text comes back without a login, then a stranger can read what you save too.
+**Confirmed** means there is proof. While it was logged in, unlatched saved a random text such as `unlatched-0f8702a8` in the app. If that text comes back without a login, then a stranger can read what you save too. The same goes for a second account that can open it.
 
 **Review** means it looks odd, but unlatched can't be sure. The app gave the same answer with and without a login, for example, or it lets anyone make an account. Only you can decide if that is fine.
 
@@ -28,6 +28,12 @@ CONFIRMED: Anyone can list the uploaded files
 | **Anyone can read this without logging in** | The address gives your data to anyone who knows it |
 | **Anyone with the link can read this without logging in** | The same, but the address has a long random code in it that is hard to guess |
 | **Anyone can list the uploaded files** | A folder shows the names of all files, so nobody has to guess them |
+| **Other accounts can open your private pages** | The page asks for a login, but doesn't check whose login it is |
+| **Every account can see what the others make** | A second account came across the test text just by looking around, so the app probably shares it on purpose |
+| **Anyone can read the source code or settings** | An address such as `/.git/config` or `/.env` is open. Scanners ask every new server for it |
+| **Anyone can see numbers about the server** | A page for monitoring tools is open, such as `/metrics` |
+| **Anyone can look inside the app** | A page for developers is open, with settings or memory of the app |
+| **Anyone can read the description of the API** | A list of all addresses of the app. Often on purpose |
 | **You stay logged in after logging out** | The old session still works. Someone who copied it stays logged in |
 | **Anyone can log in with a well-known name and password** | The app has a login such as `admin / admin`, and nobody had to change it |
 | **Strangers can create an account** | After the first account was made, a second visitor could make one too |
@@ -45,7 +51,11 @@ You can look for yourself. The commands in the report only work while the app is
 unlatched docker-compose.yml --keep
 ```
 
-Then run the `curl` command from the report, or open the address in a private window. For a login or a sign-up page, the report says what to fill in. Remove the app when you are done:
+Then run the `curl` command from the report, or open the address in a private window. For a login or a sign-up page, the report says what to fill in.
+
+Does the command have something like `Host: localhost:3000` in it? Then only use the command. That app has an address of its own, and it can send your browser to your real app instead of the test.
+
+Remove the app when you are done:
 
 ```bash
 unlatched clean
@@ -58,6 +68,10 @@ Change the password in the app before you open it to others. Is it in your compo
 ### Strangers can create an account
 
 That is normal for an app that is meant for others, such as a forum. If the app is only for you or your family, look in its settings for something like "allow registration" and turn it off after you made the accounts you need. unlatched tests a copy with the settings from your compose file, so a switch that you changed inside your real app doesn't show up.
+
+### Every account can see what the others make
+
+That is how a wiki or a family photo album should work. But if you want to give someone an account and keep your own things private, look for a setting first, or make something and look at it from the other account.
 
 ## You found something real
 
@@ -75,10 +89,44 @@ confirmed, 1 review
 Skipped: 8 can change something
 Well-known logins: none of the 4 we tried works
 Sign-up as a stranger: could not create a second account
+Second account: not tested: could not create a second account
+Well-known addresses: none of the 13 answered
 ```
 
-If more was skipped than tested, the report warns you. It also names every other port in your compose file, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
+If more was skipped than tested, the report warns you. It also names the ports in your compose file that were not tested, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
+
+## Compare with an earlier report
+
+After an update of an app, you want to know what that update opened up. Keep `unlatched-report.json`, and give it to the next run with [`--compare`](../options/#--compare):
+
+```text
+Compared with 2026-12-23 14:02 UTC: 1 new, 5 the same, 1 gone, 1 not tested this time
+Updated since then: notes
+```
+
+- **New:** the earlier run didn't find this. If it also didn't test that address, the report says so, because then the problem can be older than the update.
+- **The same:** it was in the earlier report too. It is still a problem.
+- **Gone:** unlatched asked for the same address again, and now it is closed.
+- **Not tested this time:** the browser didn't come across it. It can still be there, so don't count on it being solved.
+
+Ids and file names are different in every run. unlatched ignores those, so `/notes/7` and `/notes/12` count as the same address.
+
+A report from version 0.1.0 is too old to compare. Run the test once without `--compare` to make a new one.
+
+## Other servers it tried to contact
+
+```text
+Other servers it tried to contact:
+  notes: telemetry.example.com, updates.example.com
+  pages in your browser: fonts.example.com
+```
+
+The first line is what the app itself looked up. The last one is what its pages load, so that server would see the browser of everyone who opens the app. The sandbox has no internet, so nothing was sent.
+
+This is not a finding, and most of it is normal, such as a check for updates. If you don't expect a name, look in the settings or the documentation of the app.
+
+An empty list doesn't mean that the app contacts nobody. unlatched can't see servers with a fixed address, or what an app only does after a day or after you change a setting.
 
 ## Before you share a report
 
-Your session is replaced with `<your-session-cookie>`. The names and addresses inside the app are still in the report, so read it before you send it to someone.
+Your session is replaced with `<your-session-cookie>`. The names and addresses inside the app are still in the report, so read it before you send it to someone. The JSON file even has every address that was opened, also the ones without a problem.

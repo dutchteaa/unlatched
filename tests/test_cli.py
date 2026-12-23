@@ -12,11 +12,13 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from conftest import TINY, FakePerson, address, docker_objects, eventually
+from test_report import FINE, LEAK, report
 from typer.testing import CliRunner
 
-from unlatched import cli, sandbox
+from unlatched import cli, run, sandbox
 from unlatched.cli import app
 from unlatched.compose import ComposeError
+from unlatched.report import to_json
 from unlatched.run import Options, run_app, tunnel_command
 
 UNLATCHED = [sys.executable, "-m", "unlatched.cli", "--manual"]
@@ -45,6 +47,23 @@ def test_saying_no_starts_nothing(compose_file, state_dir):
     assert "privileged" in person.screen
     assert "restart" in person.screen
     assert not state_dir.exists() or not list(state_dir.iterdir())
+
+
+@pytest.mark.docker
+def test_a_login_from_the_test_values_is_tried(tmp_path, compose_file, monkeypatch):
+    # Without this, the app has the account from --env-file, and the browser doesn't use it.
+    path = compose_file({"web": {"image": "a", "env_file": ".env", "expose": ["80"]}})
+    (tmp_path / ".env").write_text("ADMIN_USER=real\nADMIN_PASSWORD=real")
+    (tmp_path / "test.env").write_text("ADMIN_USER=boss\nADMIN_PASSWORD='a$b'")
+    monkeypatch.setattr(run, "_get_ready", lambda *args: None)
+    for step in ("check_isolation", "start", "wait_until_ready"):
+        monkeypatch.setattr(sandbox, step, lambda *args: None)
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "")
+    seen = []
+    monkeypatch.setattr(run, "_Test", lambda *args: seen.append(args[5]) or 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        run_app(path, FakePerson(), Options(env_file=tmp_path / "test.env"))
+    assert seen == [[("boss", "a$b")]]
 
 
 @pytest.mark.docker
@@ -78,6 +97,34 @@ def test_a_report_that_can_not_be_saved_does_not_hide_the_result(monkeypatch, tm
     result = CliRunner().invoke(app, ["a.yml", "--yes", "--output", str(tmp_path / "file")])
     assert "Could not save the report" in result.output
     assert result.exit_code == 1
+
+
+def test_a_wrong_report_to_compare_with_stops_before_anything_starts(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "run_app", lambda *args: pytest.fail("the app was started"))
+    for name in ("gone.json", "docker-compose.yml"):
+        (tmp_path / "docker-compose.yml").write_text("services: {}")
+        result = CliRunner().invoke(app, ["a.yml", "--yes", "--compare", str(tmp_path / name)])
+        assert result.exit_code == 2
+        assert name in result.output
+
+
+def test_the_old_report_is_read_before_the_new_one_replaces_it(monkeypatch, tmp_path):
+    # Both have the same name, unless the user chooses another folder.
+    old = tmp_path / "unlatched-report.json"
+    old.write_text(to_json(report([LEAK])))
+    seen = []
+
+    def run(file, person, options):
+        seen.append(options.compare)
+        return report([FINE])
+
+    monkeypatch.setattr(cli, "run_app", run)
+    result = CliRunner().invoke(
+        app, ["a.yml", "--yes", "--compare", str(old), "--output", str(tmp_path)]
+    )
+    assert result.exit_code == 0
+    assert [f.paths for f in seen[0].findings] == [[LEAK.path]]
+    assert json.loads(old.read_text())["findings"] == []
 
 
 def test_options_work_before_the_file_name():
@@ -150,9 +197,47 @@ def test_the_whole_flow(state_dir, monkeypatch):
     assert finding.title == "You stay logged in after logging out"
     assert report.untested_ports == ["web on port 5353/udp"]
     assert report.sign_up.startswith("not tested")
+    # In someone's own browser, we can't see what the pages contact.
+    assert report.contacted.services == {"web": ["updates.example.com"]}
+    assert report.contacted.pages is None
+    assert "web: updates.example.com" in ready
     assert "/notes" in finding.paths
     assert docker_objects(seen["run"]) == []
     assert list(state_dir.iterdir()) == []
+
+
+def test_people_are_warned_if_the_app_can_send_them_to_their_real_one():
+    # Before the first step, because opening the app is already enough.
+    person = FakePerson(agree=False, steps=["not reached"])
+    visitor = run.ByHand(person, None, 4000, "unlatched-0a1b2c3d", way_out="localhost:3000")
+    with pytest.raises(KeyboardInterrupt):
+        visitor.use_the_app()
+    assert "http://localhost:3000" in person.screen
+    assert "your real app" in person.screen
+    assert person.steps == ["not reached"]
+
+
+@pytest.mark.docker
+def test_in_your_own_browser_the_app_gets_the_address_of_the_sandbox(compose_file):
+    # With its own one, it would send your browser to port 3000, where the real app can be.
+    server = (TINY.parent / "server.py").read_text()
+    web = {
+        "image": "python:3-alpine",
+        "command": ["python3", "-u", "-c", server.replace("$", "$$")],
+        "environment": {"APP_URL": "http://localhost:3000"},
+        "ports": ["3000:8000"],
+    }
+
+    def look(url):
+        assert httpx.get(f"{url}/away").headers["location"] == f"{url}/login"
+        visits.append(url)
+
+    visits = []
+    person = FakePerson(steps=[look])
+    run_app(compose_file({"web": web}), person, MANUAL)
+    assert visits
+    assert "APP_URL = http://localhost:3000" in person.screen
+    assert "can be your real app" not in person.screen
 
 
 @pytest.mark.docker

@@ -11,6 +11,7 @@ from conftest import TINY, container, docker, start
 
 from unlatched import sandbox
 from unlatched.compose import LABEL, Change
+from unlatched.record import load_lookups
 from unlatched.sandbox import SandboxError
 
 pytestmark = pytest.mark.docker
@@ -110,6 +111,28 @@ def test_the_app_can_not_reach_the_internet_or_dns(tiny, service):
     assert python_in(app, CONNECT, "1.1.1.1", "53").startswith("blocked")
     lookup = "import socket; print('found', socket.gethostbyname('example.com'))"
     assert "found" not in python_in(app, lookup)
+
+
+def test_the_names_that_the_app_looks_up_are_written_down(tiny):
+    run_id, url = tiny
+    # Our own names still work, and are not in the list. The cache is asked for by its old name.
+    assert httpx.get(f"{url}/cache").text == "cache says 200"
+    lookup = "import socket; print('found', socket.gethostbyname('late.example.com'))"
+    assert "found" not in python_in(container(run_id, "cache"), lookup)
+    own_names = {"web", "cache", "tiny_web", "tiny_cache"}
+    found = load_lookups(sandbox.lookups_file(run_id), run_id, own_names)
+    # The first one was at the start of the app, before anyone opened it.
+    assert found["web"] == ["updates.example.com"]
+    assert "late.example.com" in found["cache"]
+
+
+def test_the_dns_server_can_not_reach_the_internet_or_the_host(tiny):
+    dns = container(tiny[0], "unlatched-dns")
+    assert python_in(dns, CONNECT, "1.1.1.1", "443").startswith("blocked")
+    assert python_in(dns, CONNECT, "1.1.1.1", "53").startswith("blocked")
+    bridge = docker("network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}")
+    with host_service(bridge) as port:
+        assert python_in(dns, CONNECT, bridge, str(port)).startswith("blocked")
 
 
 def test_the_app_can_not_reach_a_service_on_the_host(tiny):

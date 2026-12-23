@@ -55,6 +55,8 @@ CONTROLS = (
 )
 FIELDS = "input, textarea, select, [contenteditable=true], [contenteditable='']"
 
+REFUSED = "could not create a second account"
+
 VISIBLE = """
 const visible = e => {
   const box = e.getBoundingClientRect();
@@ -101,11 +103,12 @@ def shape(address: str) -> str:
     """Return the same text for pages that only differ in a number or a search word."""
     url = urlsplit(address)
     names = sorted(part.partition("=")[0] for part in url.query.split("&"))
-    return re.sub(r"[0-9a-f-]{8,}|\d+", "N", f"{url.path}#{url.fragment}") + "?" + "&".join(names)
+    page = re.sub(r"[0-9a-f-]{8,}|\d+", "N", f"{url.path}#{url.fragment}")
+    return f"{url.netloc}{page}?{'&'.join(names)}"
 
 
 def forward(port: int, target: tuple[str, int]) -> None:
-    """Make 127.0.0.1:port in this container lead to our proxy.
+    """Make this port on localhost, in this container, lead to our proxy.
 
     The app then sees the same address as when a person opens it, so redirects and cookies work.
     """
@@ -132,11 +135,24 @@ def forward(port: int, target: tuple[str, int]) -> None:
     threading.Thread(target=serve, daemon=True).start()
 
 
+def forward_all(address: str, places: list[str], proxy: tuple[str, int]) -> None:
+    """Do that for the address that we open, and for the other parts of the app."""
+
+    def port(host: str) -> int:
+        return urlsplit(f"http://{host}").port or 80
+
+    forward(port(address), proxy)
+    for other in {port(host) for host in places} - {port(address)}:
+        with suppress(OSError):  # most apps never use these
+            forward(other, proxy)
+
+
 class Visitor:
     def __init__(self, browser, config: dict):
         self.browser = browser
         self.config = config
-        self.base = f"http://127.0.0.1:{config['port']}"
+        self.base = f"http://{config['address']}"
+        self.places = {self.base, *(f"http://{host}" for host in config["places"])}
         self.canary = config["canary"]
         self.password = config["password"]
         self.user = "unlatched"
@@ -150,6 +166,9 @@ class Visitor:
         self.patience = 45  # seconds in the whole run to wait for an app that restarts
         self.waiting = set()  # requests without an answer yet
         self.endless = set()  # addresses that never finish, such as live updates
+        self.contacted = set()  # other servers that the pages load something from
+        self.asked = set()  # other addresses of the app that the pages ask for
+        self.missing = set()  # the same, but these are not in the compose file
         self.last_change = 0.0
         self.context = self.new_context()
         self.page = self.context.new_page()
@@ -177,7 +196,8 @@ class Visitor:
         page.on("request", self.on_request)
         page.on("response", self.on_response)
         page.on("requestfinished", self.on_answer)
-        page.on("requestfailed", self.on_answer)
+        page.on("requestfailed", self.on_failure)
+        page.on("websocket", lambda socket: self.remember_server(socket.url))
         page.on("dialog", self.on_dialog)
         page.on("filechooser", lambda chooser: self.choose_files(chooser))
 
@@ -189,14 +209,45 @@ class Visitor:
             dialog.dismiss()
 
     def on_request(self, request):
+        self.remember_part(request.url)
         if shape(request.url) not in self.endless:
             self.waiting.add(request)
             self.last_change = time.monotonic()
 
     def on_response(self, response):
+        if blocked := response.headers.get("x-unlatched-blocked"):
+            self.remember_part(blocked)
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
             self.on_answer(response.request)
+
+    def on_failure(self, request):
+        self.on_answer(request)
+        # "csp" means that the app itself doesn't allow this, so no browser would send it.
+        if "csp" not in (request.failure or "").lower():
+            self.remember_server(request.url)
+
+    def remember_server(self, address: str):
+        url = urlsplit(address)
+        if url.scheme in ("http", "https", "ws", "wss"):
+            if url.hostname not in (None, "127.0.0.1", "localhost"):
+                self.contacted.add(url.hostname)
+            elif url.hostname and not self.is_ours(address):
+                # Without a name and password.
+                self.missing.add(f"{url.scheme}://{url.netloc.rpartition('@')[2]}")
+
+    def remember_part(self, address: str):
+        if self.is_ours(address) and not (address + "/").startswith(self.base + "/"):
+            self.asked.add(urlsplit(address).netloc.rpartition("@")[2].lower())
+
+    def is_ours(self, address: str) -> bool:
+        """Tell if this address leads to the app. It can have more than one part."""
+        try:
+            url = urlsplit(address)
+        except ValueError:  # an app can have broken links
+            return False
+        host = url.netloc.rpartition("@")[2].lower()
+        return url.scheme in ("http", "ws") and f"http://{host}" in self.places
 
     def on_answer(self, request):
         if request in self.waiting:
@@ -258,7 +309,7 @@ class Visitor:
     def find(self, pattern, root=None, visible=True, avoid=None):
         for info, control in self.controls(root):
             href = info["href"] or self.base
-            if not href.startswith((self.base, "javascript:")):
+            if not href.startswith("javascript:") and not self.is_ours(href):
                 continue  # another website, and the sandbox can't reach that
             text = info["label"] + " " + unquote(urlsplit(href).path)
             if (info["visible"] or not visible) and pattern.search(text):
@@ -278,7 +329,11 @@ class Visitor:
         return sum(info["kind"] == "password" and info["visible"] for info, _ in fields)
 
     def here(self) -> str:
-        return self.page.url.removeprefix(self.base) or "/"
+        """Return the address of this page, without the host if it is in the part that we open."""
+        url = self.page.url
+        return (
+            url.removeprefix(self.base) or "/" if (url + "/").startswith(self.base + "/") else url
+        )
 
     def time_left(self) -> bool:
         return time.monotonic() < self.deadline
@@ -291,12 +346,21 @@ class Visitor:
         With a user, this is a login page: also replace what is already in the fields.
         """
         filled = 0
-        for info, field in self.fields(root):
+        fields = self.fields(root)
+        choices = [info for info, _ in fields if info["kind"] == "radio" and info["visible"]]
+        # A setup can ask to choose something, such as a database, before you can go on.
+        first = choices[0] if choices and self.in_setup() else None
+        if any(info["checked"] for info in choices):
+            first = None
+        for info, field in fields:
             kind, name = info["kind"], info["name"].lower()
             if not info["visible"] or info["search"]:
                 continue
             with suppress(Exception):
-                if kind in ("checkbox", "radio"):
+                if info is first:
+                    # Often the label is made to look like a button, on top of the real field.
+                    field.evaluate("e => e.click()")
+                elif kind in ("checkbox", "radio"):
                     terms = re.search(r"agree|terms|accept|privacy|consent", name)
                     if not info["checked"] and (info["required"] or terms):
                         field.check(force=True)
@@ -343,9 +407,10 @@ class Visitor:
             return text
         return None
 
-    def send(self, root) -> bool:
+    def send(self, root, sign_up: bool = False) -> bool:
         """Press the button that sends this form."""
-        button = self.send_button(root) or self.send_button(self.page.locator("body"), outside=True)
+        button = self.send_button(root, sign_up=sign_up)
+        button = button or self.send_button(self.page.locator("body"), outside=True)
         if button:
             return self.click(button)
         with suppress(Exception):
@@ -354,7 +419,7 @@ class Visitor:
             return True
         return False
 
-    def send_button(self, root, outside: bool = False):
+    def send_button(self, root, outside: bool = False, sign_up: bool = False):
         """Find the best button. With `outside`, it is not in the form, so be more careful."""
         options = []
         for info, control in self.controls(root):
@@ -373,8 +438,10 @@ class Visitor:
                 # In a setup, other buttons add something optional and only "Next" moves on.
                 other = self.in_setup() and not NEXT.search(label)
                 rank = (bool(info["href"]), old, other, not info["submit"], not SEND.search(label))
-                options.append((*rank, info["index"], control))
-        return min(options, key=lambda option: option[:6])[6] if options else None
+                # One form can have a button to log in and another one to sign up.
+                login = sign_up and bool(LOG_IN.search(label))
+                options.append((login, *rank, info["index"], control))
+        return min(options, key=lambda option: option[:-1])[-1] if options else None
 
     def form_with_password(self):
         """Return the form around the password field, or the page if there is no form."""
@@ -386,12 +453,33 @@ class Visitor:
 
     # --- Getting in ---------------------------------------------------------
 
+    def first_look(self) -> dict:
+        """Open the start page, only to see which addresses the app uses."""
+        self.open("/")
+        return {"ok": True}
+
+    def start_over(self, address: str | None) -> dict:
+        """Become a new visitor, and open the app on this address from now on, if there is one.
+
+        A browser keeps files, and then only asks if they are still the same. After the first look
+        it would not really load them anymore, and then they don't count as public.
+        """
+        self.context.close()
+        if address:
+            self.config["address"] = address
+            self.base = f"http://{address}"
+        self.context = self.new_context()
+        self.page = self.context.new_page()
+        self.waiting.clear()
+        return {"ok": True}
+
     def before(self) -> dict:
         """Open everything that is meant for people without an account."""
         self.deadline = time.monotonic() + 60
         if not self.open("/"):
             return {"ok": False, "why": "the start page did not open"}
         title, start, public = self.page.title(), self.page.url, []
+        setup = self.in_setup()
         for pattern in (LOG_IN, SIGN_UP):
             public += self.links()
             found = self.find(pattern, avoid=OTHER_LOGIN)
@@ -401,7 +489,15 @@ class Visitor:
                 self.open(start)
         # Whatever these pages link to is public too, such as "About" or "Help".
         self.visit_pages(public, create=False, limit=15)
-        return {"ok": True, "title": title}
+        return {"ok": True, "title": title, "setup": setup}
+
+    def before_again(self) -> dict:
+        """Look around as a new visitor, now that the app is ready for use."""
+        other = self.someone_else()
+        try:
+            return other.before()
+        finally:
+            other.context.close()
 
     def logged_in(self) -> bool:
         """Compare what we see with what a new visitor sees."""
@@ -416,7 +512,11 @@ class Visitor:
             if self.find(LOG_OUT, visible=False) and not self.find(LOG_OUT, page, visible=False):
                 return True
             theirs = self.look(page)
-            return mine != theirs and (self.passwords(page) > 0 or mine[0] != theirs[0])
+            if mine == theirs:
+                return False
+            # On some start pages, only a button to log in shows that you are a visitor.
+            asks = self.find(LOG_IN, page) and not self.find(LOG_IN)
+            return bool(self.passwords(page) or mine[0] != theirs[0] or asks)
         finally:
             stranger.close()
 
@@ -427,6 +527,13 @@ class Visitor:
         return "", ""
 
     def enter(self) -> dict:
+        answer = self.find_a_way_in()
+        if not answer["ok"] and self.missing:
+            needs = ", ".join(sorted(self.missing))
+            answer["why"] += f". Its pages also need {needs}, which is not in the compose file"
+        return answer
+
+    def find_a_way_in(self) -> dict:
         self.deadline = time.monotonic() + 180
         for user, password in self.given_logins:
             if self.log_in(user, password):
@@ -448,14 +555,24 @@ class Visitor:
 
     def create_account(self) -> str | None:
         """Sign up. Return how that went, or None if we didn't get in."""
-        # The first time can be a setup page, which leads to the sign-up page.
-        if self.sign_up() or (self.tried_sign_up and self.sign_up()):
+        if self.sign_up():
             return "created an account"
+        # That can have been a setup page, which leads to the sign-up page.
+        if self.tried_sign_up:
+            self.wait_for_restart()
+            if self.sign_up():
+                return "created an account"
         for user in dict.fromkeys([*self.names, self.user, self.email]):
             # Some apps ask to log in after signing up. Without a sign-up this can't work.
             if self.tried_sign_up and self.log_in(user, self.password):
                 return "created an account and logged in"
         return None
+
+    def wait_for_restart(self):
+        """Some apps start again after their setup, for example because they make a database."""
+        end = min(self.deadline, time.monotonic() + 90)
+        while not self.open("/") and time.monotonic() < end:
+            self.page.wait_for_timeout(1000)
 
     def use_filled_in_login(self) -> bool:
         if not self.go_to_login():
@@ -519,9 +636,9 @@ class Visitor:
         for info, _ in self.fields(root):
             if info["value"] and re.search(r"user|login|nick|name|mail", info["name"], re.I):
                 self.names.append(info["value"])
-        if not self.send(root):
+        if not self.send(root, sign_up=True):
             self.clear_the_way()  # a message can cover the button
-            self.send(root)
+            self.send(root, sign_up=True)
 
     def in_setup(self) -> bool:
         return bool(SETUP.search(f"{self.page.title()} {urlsplit(self.page.url).path}"))
@@ -553,9 +670,11 @@ class Visitor:
     def is_sign_up(self) -> bool:
         if self.passwords() > 1:
             return True
-        # The first page of a setup often only asks for a language.
+        # The first page of a setup often only asks for a language, or to choose something first.
         if self.in_setup():
-            return any(info["submit"] and info["visible"] for info, _ in self.controls())
+            return any(info["submit"] and info["visible"] for info, _ in self.controls()) or any(
+                info["kind"] == "radio" and info["visible"] for info, _ in self.fields()
+            )
         words = self.look(self.page)[1]
         # A button outside the form can switch from logging in to signing up.
         button = self.find(SIGN_UP, self.form_with_password())
@@ -612,7 +731,7 @@ class Visitor:
         links = {}
         for info, _ in self.controls():
             href, label = info["href"], info["label"]
-            if not href or not href.startswith(self.base + "/"):
+            if not href or not self.is_ours(href):
                 continue
             if "#" in href and "#/" not in href and "#!" not in href:
                 href = href.partition("#")[0]
@@ -629,9 +748,13 @@ class Visitor:
 
     def fetch(self, address: str):
         """Open a file the way a page would, so it doesn't become a download."""
+        # On another port, the page may not read the answer, but the proxy still sees everything.
+        other = not address.startswith(self.base + "/")
+        options = {"credentials": "include", "mode": "no-cors"} if other else {}
         with suppress(Exception):
             self.page.evaluate(
-                "url => fetch(url).then(r => r.arrayBuffer()).then(() => 1)", address
+                "([url, options]) => fetch(url, options).then(r => r.arrayBuffer()).then(() => 1)",
+                [address, options],
             )
 
     def create_things(self, address: str):
@@ -770,29 +893,50 @@ class Visitor:
         # With our password, it could end up in our account and look like someone new.
         other.password = f"Unlatched-{secrets.token_hex(6)}-8"
         other.taken = {self.user, self.email, self.full_name, *self.names}
-        other.endless = self.endless
+        other.endless, other.contacted = self.endless, self.contacted
         other.deadline = time.monotonic() + 90
         return other
 
-    def stranger(self) -> dict:
-        """See how far someone without an account gets.
+    def pause(self) -> dict:
+        """Leave the app, but stay logged in.
 
-        Do this after the app got its first account. Making that one is how many apps are set up,
-        but if the next visitor can make one too, then anyone can.
+        An open page can keep asking for news. While someone else looks around, that would look as
+        if they did it, with our login.
         """
-        answer = {"ok": True, "login": "", "no_login": "", "tried": 0, "sign_up": ""}
-        answer["no_sign_up"] = ""
+        self.page.goto("about:blank")
+        return {"ok": True}
+
+    def second_account(self) -> dict:
+        """Sign up as someone else and look around, while the first account is still logged in.
+
+        Making the first account is how many apps are set up, but if the next visitor can make one
+        too, then anyone can.
+        """
+        answer = {"ok": True, "sign_up": "", "no_sign_up": ""}
         guest = self.someone_else()
         if guest.create_account():
             answer["sign_up"] = "a second visitor could create an account"
+            guest.look_around()
         elif guest.sign_up_page:
-            answer["no_sign_up"] = "could not create a second account"
+            answer["no_sign_up"] = REFUSED
         else:
             answer["no_sign_up"] = "found no sign-up page"
         answer["sign_up_page"] = guest.sign_up_page or "/"
         guest.context.close()
+        return answer
 
-        # Now with a login that many apps start with.
+    def look_around(self):
+        """See what a new account comes across by itself. This only opens pages."""
+        self.deadline = time.monotonic() + 60
+        self.open("/")
+        self.finish_setup()  # some apps show nothing until this is done
+        self.open("/")
+        self.clear_the_way()
+        self.visit_pages([self.page.url], create=False, limit=20)
+
+    def stranger(self) -> dict:
+        """Try to get in with a login that many apps start with."""
+        answer = {"ok": True, "login": "", "no_login": "", "tried": 0}
         guest = self.someone_else()
         if not guest.go_to_login():
             answer["no_login"] = "not tested: found no login page"
@@ -827,24 +971,31 @@ def main():
     from playwright.sync_api import sync_playwright  # only exists inside the browser container
 
     config = json.loads(sys.stdin.readline())
-    forward(config["port"], (config["proxy"], config["proxy_port"]))
+    forward_all(config["address"], config["places"], (config["proxy"], config["proxy_port"]))
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(args=["--disable-dev-shm-usage"])
         visitor = Visitor(browser, config)
         commands = {
+            "first look": visitor.first_look,
+            "start over": visitor.start_over,
             "before": visitor.before,
             "enter": visitor.enter,
+            "before again": visitor.before_again,
             "use": visitor.use,
+            "pause": visitor.pause,
+            "second": visitor.second_account,
             "leave": visitor.leave,
             "stranger": visitor.stranger,
         }
         print(json.dumps({"ok": True}), flush=True)
         for line in sys.stdin:
-            command = json.loads(line)["do"]
+            values = json.loads(line)
             try:
-                answer = commands[command]()
+                answer = commands[values.pop("do")](**values)
             except Exception as error:
                 answer = {"ok": False, "why": f"the automatic browser failed: {error}"}
+            answer["contacted"] = sorted(visitor.contacted)
+            answer["asked"] = sorted(visitor.asked)
             print(json.dumps(answer), flush=True)
 
 

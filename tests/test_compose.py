@@ -11,13 +11,20 @@ import pytest
 from unlatched.compose import (
     LABEL,
     ComposeError,
+    add_dns,
     add_proxy,
     build_sandbox,
     check_raw,
     entry_candidates,
     env_file_paths,
     find_real_addresses,
+    local_address,
+    local_places,
+    other_ports,
+    own_ports,
+    published_ports,
     untested_ports,
+    use_dns,
 )
 
 RUN = "0123456789ab"
@@ -485,6 +492,88 @@ def test_values_that_are_not_real_addresses_are_ignored(key, value):
     assert addresses({key: value}) == {}
 
 
+def test_in_your_own_browser_the_address_on_localhost_is_replaced_too():
+    # There it can be the real app. Another port can be another part of the app.
+    environment = {
+        "APP_URL": "http://localhost:3000/sub",
+        "PLAIN": "http://127.0.0.1",
+        "API": "http://localhost:9000",
+        "DB": "postgres://localhost:3000/app",
+    }
+    project = {"services": {"web": {"image": "a", "environment": environment}}}
+    found = find_real_addresses(project, "127.0.0.1:4000", own_ports=[3000, 80])
+    assert {a.key: a.suggestion for a in found} == {
+        "APP_URL": "http://127.0.0.1:4000/sub",
+        "PLAIN": "http://127.0.0.1:4000",
+    }
+
+
+def test_an_app_can_use_its_published_port_or_the_one_inside():
+    ports = [
+        {"target": 8000, "protocol": "tcp", "published": "3000"},
+        {"target": 8000, "protocol": "tcp", "published": "3001"},
+        {"target": 8000, "protocol": "udp", "published": "3002"},
+        {"target": 9000, "protocol": "tcp", "published": "9000"},
+        {"target": 8000, "protocol": "tcp"},
+    ]
+    project = {"services": {"web": {"image": "a", "ports": ports}, "db": {"image": "b"}}}
+    assert own_ports(project, ("web", 8000)) == [3000, 3001, 8000]
+    assert own_ports(project, ("db", 80)) == [80]
+
+
+def test_every_published_port_leads_to_its_own_container():
+    def ports(*pairs):
+        return [{"published": out, "target": inside, "protocol": "tcp"} for out, inside in pairs]
+
+    project = {
+        "services": {
+            "web": {"image": "a", "ports": ports(("3000", 8000), ("3001", 9000))},
+            "api": {"image": "b", "ports": ports(("8000", 8000), ("80", 8001))},
+            "db": {"image": "c", "ports": ports(("5000", 5432))},
+            "other": {"image": "d", "ports": [*ports(("8000", 1)), {"target": 7000}]},
+        }
+    }
+    entry = ("web", 8000)
+    # Port 8000 inside `web` is another one than port 8000 on the computer.
+    assert own_ports(project, entry) == [3000]
+    # A database is not for a browser.
+    parts = {80: ("api", 8001), 3001: ("web", 9000), 8000: ("api", 8000)}
+    assert other_ports(project, entry) == parts
+    places = local_places(project, entry)
+    assert places["localhost:3000"] == places["127.0.0.1:3000"] == entry
+    assert places["localhost:8000"] == ("api", 8000)
+    assert places["localhost"] == ("api", 8001)
+    assert published_ports(project) == {80, 3000, 3001, 5000, 8000}
+    assert len(places) == 8
+
+
+@pytest.mark.parametrize(
+    ("text", "address"),
+    [
+        ('<script src="http://localhost:3000/app.js">', "localhost:3000"),
+        ("http://127.0.0.1:3000", "127.0.0.1:3000"),
+        ('<img src="//localhost:3000/logo.png">', "localhost:3000"),
+        ('{"url":"http:\\/\\/localhost:3000\\/"}', "localhost:3000"),
+        ("WS_URL=ws://LOCALHOST:3000/ws", "localhost:3000"),
+        ("http://localhost/", "localhost"),
+        # The port in front is the one that people open.
+        ("http://localhost:8000 http://localhost:3000", "localhost:3000"),
+        # Another part of the app, or something else.
+        ("http://localhost:5000", None),
+        ("http://localhost:30001", None),
+        ("http://localhost:3000.example.com", None),
+        ("http://localhost.example.com:3000", None),
+        ("http://my-localhost:3000", None),
+        ("listening on localhost:3000", None),
+        # The sandbox only speaks plain HTTP.
+        ("https://localhost:3000", None),
+        ("https:\\/\\/localhost:3000", None),
+    ],
+)
+def test_the_address_that_an_app_uses_for_itself_is_found(text, address):
+    assert local_address(text, [3000, 80, 8000]) == address
+
+
 # --- Which service to open --------------------------------------------------
 
 
@@ -514,6 +603,8 @@ def test_every_other_published_port_is_listed_as_not_tested():
         "web on port 53/udp",
         "db on port 5432",
     ]
+    # Another part that the pages used is tested too.
+    assert "web on port 9000" not in untested_ports(project, ("web", 80), ("web", 9000))
 
 
 def test_the_same_port_of_another_service_is_not_tested():
@@ -606,6 +697,47 @@ def test_only_the_proxy_can_see_the_recordings(build, tmp_path):
     assert "recordings" not in json.dumps(compose["services"]["web"])
 
 
-def test_a_service_with_the_name_of_our_proxy_is_refused(build, tmp_path):
-    with pytest.raises(ComposeError, match="unlatched-proxy"):
-        with_proxy(build(others={"unlatched-proxy": {"image": "x"}}), tmp_path)
+@pytest.mark.parametrize("name", ["unlatched-proxy", "unlatched-dns"])
+def test_a_service_with_the_name_of_one_of_ours_is_refused(build, tmp_path, name):
+    with pytest.raises(ComposeError, match=name):
+        with_dns(with_proxy(build(others={name: {"image": "x"}}), tmp_path), tmp_path)
+
+
+# --- DNS server -------------------------------------------------------------
+
+
+def with_dns(compose, tmp_path):
+    return add_dns(
+        compose,
+        run_id=RUN,
+        script=tmp_path / "lookups.py",
+        notes=tmp_path / "lookups",
+        user="1234:1234",
+    )
+
+
+def test_the_dns_server_has_no_way_out(build, tmp_path):
+    dns = with_dns(with_proxy(build(), tmp_path), tmp_path)["services"]["unlatched-dns"]
+    # The proxy is also on a normal network. This one never is, or names could reach the internet.
+    assert set(dns["networks"]) == {"app"}
+    assert "ports" not in dns
+    assert dns["cap_drop"] == ["ALL"]
+    assert dns["labels"] == {LABEL: RUN}
+    assert dns["user"] == "1234:1234"
+    assert "@sha256:" in dns["image"]
+    assert {v["source"]: v.get("read_only", False) for v in dns["volumes"]} == {
+        str(tmp_path / "lookups.py"): True,
+        str(tmp_path / "lookups"): False,
+    }
+
+
+def test_only_the_app_uses_the_dns_server(build, tmp_path):
+    compose = with_dns(with_proxy(build(others={"db": {"image": "x"}}), tmp_path), tmp_path)
+    services = use_dns(compose, "172.18.0.2")["services"]
+    asks = {name: service.get("dns") for name, service in services.items()}
+    assert asks == {
+        "web": ["172.18.0.2"],
+        "db": ["172.18.0.2"],
+        "unlatched-proxy": None,
+        "unlatched-dns": None,
+    }

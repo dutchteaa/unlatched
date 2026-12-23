@@ -1,0 +1,9 @@
+services:
+  plans:
+    image: python:3-alpine
+    command: ["python3", "-u", "/app/server.py"]
+    environment:
+      APP_DOMAIN: localhost
+      APP_PORT: "3000"
+    volumes: ["./server.py:/app/server.py:ro"]
+    ports: ["3000:8000"]

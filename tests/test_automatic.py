@@ -3,7 +3,9 @@
 import hashlib
 import io
 import re
+import shlex
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -25,12 +27,18 @@ from unlatched.automatic import (
     logins_from_logs,
 )
 from unlatched.classify import Verdict
-from unlatched.run import Options, run_app
+from unlatched.compare import compare, load_report
+from unlatched.compose import LABEL
+from unlatched.record import Contacted
+from unlatched.run import ByBrowser, CannotEnter, Options, Parts, run_app
 from unlatched.sandbox import SandboxError
 
 APPS = Path(__file__).parent / "apps"
 LEAKY = APPS / "leaky" / "docker-compose.yml"
 TIGHT = APPS / "tight" / "docker-compose.yml"
+# From an earlier run on `leaky`. If you add a bug to that app, make a new one:
+# uv run unlatched tests/apps/leaky/docker-compose.yml --output <folder>
+EARLIER = Path(__file__).parent / "data" / "leaky-report.json"
 
 
 # --- The words it looks for -------------------------------------------------
@@ -69,16 +77,157 @@ def test_pages_that_are_all_alike_have_the_same_shape():
     assert shape("http://a/notes") != shape("http://a/notes?q=one")
     assert shape("http://a/#/notes/1") == shape("http://a/#/notes/2")
     assert shape("http://a/#/notes") != shape("http://a/#/files")
+    # Another part of the app is on another port.
+    assert shape("http://localhost:3000/") != shape("http://localhost:8000/")
+
+
+@pytest.mark.parametrize(
+    ("address", "failure", "contacted"),
+    [
+        ("https://cdn.example.org/a.js", "net::ERR_NAME_NOT_RESOLVED", {"cdn.example.org"}),
+        ("http://127.0.0.1:4000/a.js", "net::ERR_ABORTED", set()),
+        # This computer itself is not another server.
+        ("http://127.0.0.1:9999/a.js", "net::ERR_CONNECTION_REFUSED", set()),
+        ("http://localhost:9999/a.js", "net::ERR_CONNECTION_REFUSED", set()),
+        ("data:text/plain,x", "net::ERR_ABORTED", set()),
+        # The app itself doesn't allow this one, so no browser would send it.
+        ("https://blocked.example.org/a.js", "csp", set()),
+        ("https://blocked.example.org/a.js", "net::ERR_BLOCKED_BY_CSP", set()),
+        ("wss://live.example.org/feed", None, {"live.example.org"}),
+        ("http:///nowhere", None, set()),
+    ],
+)
+def test_requests_to_other_servers_are_remembered(address, failure, contacted):
+    visitor = object.__new__(browser.Visitor)
+    visitor.contacted, visitor.on_answer = set(), lambda request: None
+    visitor.base, visitor.missing = "http://127.0.0.1:4000", set()
+    visitor.places = {visitor.base}
+    visitor.on_failure(SimpleNamespace(url=address, failure=failure))
+    assert visitor.contacted == contacted
+
+
+def test_an_app_that_needs_another_port_says_so_when_nobody_gets_in(monkeypatch):
+    # For example a page that gets everything from an API in another container.
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.missing, visitor.contacted = "http://localhost:3000", set(), set()
+    visitor.places = {visitor.base, "http://localhost:8000"}
+    visitor.on_answer = lambda request: None
+    monkeypatch.setattr(browser.Visitor, "find_a_way_in", lambda self: {"ok": False, "why": "no"})
+    assert visitor.enter() == {"ok": False, "why": "no"}
+    ours = ["http://localhost:3000/a", "http://localhost:8000/a"]
+    for url in (*ours, "http://me:secret@localhost:9000/b?token=1"):
+        visitor.on_failure(SimpleNamespace(url=url, failure="net::ERR_CONNECTION_REFUSED"))
+    why = visitor.enter()["why"]
+    assert "http://localhost:9000" in why
+    assert "3000" not in why
+    assert "8000" not in why
+    assert "token" not in why
+    assert "secret" not in why
+
+
+def test_the_parts_that_a_page_asks_for_are_remembered():
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.asked = "http://localhost", set()
+    visitor.places = {"http://localhost", "http://localhost:8000", "http://localhost:9000"}
+    for url in (
+        "http://localhost/a",
+        "http://LOCALHOST:8000",
+        "ws://localhost:9000/live",
+        "https://localhost:8000/a",
+        "http://localhost:80001/a",
+        "http://localhost:8000.example.com/a",
+        "data:text/plain,x",
+        "http://[not-an-address",
+    ):
+        visitor.remember_part(url)
+    assert visitor.asked == {"localhost:8000", "localhost:9000"}
+
+
+def test_a_page_in_another_part_is_remembered_with_its_address():
+    visitor = object.__new__(browser.Visitor)
+    visitor.base = "http://localhost"
+    visitor.page = SimpleNamespace(url="http://localhost/login?next=/")
+    assert visitor.here() == "/login?next=/"
+    visitor.page.url = "http://localhost:8000/login"
+    assert visitor.here() == "http://localhost:8000/login"
+
+
+def test_a_port_that_is_taken_in_the_browser_container_is_not_the_end():
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        taken = server.getsockname()[1]
+        main, proxy = f"localhost:{sandbox.free_port()}", ("127.0.0.1", 1)
+        browser.forward_all(main, [f"localhost:{taken}", f"127.0.0.1:{taken}"], proxy)
+        # Without the address that we open, nothing works.
+        with pytest.raises(OSError):
+            browser.forward_all(f"localhost:{taken}", [], proxy)
+
+
+def test_waiting_for_the_parts_that_the_pages_ask_for(monkeypatch):
+    asked = []
+    monkeypatch.setattr(sandbox, "wait_until_ready", lambda *a, host, **_: asked.append(host))
+    parts = object.__new__(Parts)
+    parts.run_id, parts.url, parts.entry, parts.ready = "r", "http://a", ("web", 80), set()
+    parts.places = {"localhost:3000": ("web", 80), "localhost:8000": ("api", 80)}
+    # A page can also mention the address of the sandbox itself.
+    hosts = {"localhost:3000", "localhost:8000", "127.0.0.1:4000"}
+    assert parts.wait_for(hosts) == asked == ["localhost:8000"]
+    assert parts.wait_for(hosts) == []
+
+
+class LateBrowser:
+    """An app that only shows after you try to log in that it needs another part."""
+
+    def __init__(self, works):
+        self.asked, self.done, self.works, self.address = set(), [], works, None
+
+    def do(self, command, **values):
+        self.done.append(command)
+        ok = command != "enter" or (self.works and self.address == "localhost:3000")
+        self.address = values.get("address", self.address)
+        if command == "enter":
+            self.asked.add("localhost:8000")
+        return {"ok": ok, "why": "no login", "how": "", "setup": False} | dict.fromkeys(
+            ("pages", "made", "uploads"), 1
+        )
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_a_login_that_needs_another_part_is_tried_once_more(monkeypatch, works):
+    parts = object.__new__(Parts)
+    parts.own, parts.wait_for = None, lambda asked: sorted(asked)
+
+    def find_own(asked):
+        first = parts.own is None
+        parts.own = "localhost:3000"
+        return first
+
+    parts.find_own = find_own
+    recording = SimpleNamespace(phases=[], start=lambda *phase: recording.phases.append(phase))
+    late = LateBrowser(works)
+    visitor = ByBrowser(FakePerson(), recording, late, parts)
+    if works:
+        visitor.use_the_app()
+        # What the first try recorded doesn't count.
+        assert [phase[0] for phase in recording.phases].count("before login") == 1
+    else:
+        with pytest.raises(CannotEnter):
+            visitor.use_the_app()
+    # Each time as a new visitor: a browser doesn't load everything twice.
+    one_try = ["start over", "before", "enter"]
+    assert late.done == ["first look", *one_try, *one_try, *(["use"] if works else [])]
 
 
 def test_signing_up_is_tried_again_after_a_setup_page():
     # Some apps first ask for their settings, and only then show a sign-up page.
     visitor = object.__new__(browser.Visitor)
     visitor.given_logins, visitor.only_given, visitor.tried_sign_up = [], False, True
-    results = [False, True]
+    results, steps = [False, True], []
     visitor.use_filled_in_login = lambda: False
-    visitor.sign_up = lambda: results.pop(0)
+    visitor.sign_up = lambda: steps.append("sign up") or results.pop(0)
+    visitor.wait_for_restart = lambda: steps.append("wait")
     assert visitor.enter() == {"ok": True, "how": "created an account"}
+    # Right after its settings, the app can be gone for a moment.
+    assert steps == ["sign up", "wait", "sign up"]
 
 
 # --- Someone without an account ---------------------------------------------
@@ -93,6 +242,9 @@ def visitor_with(*others):
     return visitor
 
 
+looked = []  # who looked around in the app, by their sign-up page
+
+
 def other(how=None, sign_up_page="/signup", login_page="/login", logins=(), accepts_all=False):
     return SimpleNamespace(
         user="guest",
@@ -102,40 +254,72 @@ def other(how=None, sign_up_page="/signup", login_page="/login", logins=(), acce
         create_account=lambda: how,
         go_to_login=lambda: bool(login_page),
         log_in=lambda user, password: accepts_all or (user, password) in logins,
+        look_around=lambda: looked.append(sign_up_page),
         time_left=lambda: True,
         context=SimpleNamespace(close=lambda: None),
     )
 
 
+def test_a_second_account_looks_around():
+    looked.clear()
+    answer = visitor_with(other(how="created an account", sign_up_page="/join")).second_account()
+    assert answer["ok"]
+    assert answer["sign_up"] == "a second visitor could create an account"
+    assert answer["sign_up_page"] == "/join"
+    assert not answer["no_sign_up"]
+    assert looked == ["/join"]
+
+
+def test_without_a_second_account_nobody_looks_around():
+    looked.clear()
+    answer = visitor_with(other()).second_account()
+    assert answer["ok"]
+    assert not answer["sign_up"]
+    assert answer["no_sign_up"] == "could not create a second account"
+    assert looked == []
+
+
+def test_the_second_account_only_opens_pages():
+    visitor = object.__new__(browser.Visitor)
+    visitor.page = SimpleNamespace(url="http://127.0.0.1:1/home")
+    visitor.open = lambda address: True
+    visitor.finish_setup = visitor.clear_the_way = lambda: None
+    visits = []
+    visitor.visit_pages = lambda queue, create, limit: visits.append((queue, create))
+    visitor.look_around()
+    assert visits == [(["http://127.0.0.1:1/home"], False)]
+
+
 def test_a_stranger_who_gets_nowhere():
-    answer = visitor_with(other(), other()).stranger()
+    answer = visitor_with(other()).stranger()
     assert answer["ok"]
     assert not answer["login"]
-    assert not answer["sign_up"]
     assert answer["tried"] == 2
-    assert answer["no_sign_up"] == "could not create a second account"
+    # Nothing about signing up, because that was tried before.
+    assert "sign_up" not in answer
 
 
 def test_a_stranger_with_a_well_known_login():
     known = other(logins=[("admin", "changeme")])
-    answer = visitor_with(other(), known, other()).stranger()
+    answer = visitor_with(known, other()).stranger()
     assert answer["login"] == "admin / changeme"
-    assert not answer["sign_up"]
+    assert "sign_up" not in answer
 
 
 def test_an_app_that_accepts_every_login_has_no_well_known_one():
     # Some apps make an account for every new name. Then `admin` is nothing special.
     everyone = [other(accepts_all=True) for _ in range(2)]
-    answer = visitor_with(other(), *everyone).stranger()
+    answer = visitor_with(*everyone).stranger()
     assert not answer["login"]
     assert answer["sign_up"] == "a made-up name and password got in"
     assert answer["no_login"] == "every name and password works"
+    assert answer["no_sign_up"] == ""
 
 
 def test_a_missing_page_is_not_the_same_as_being_refused():
     nothing = other(sign_up_page=None, login_page=None)
-    answer = visitor_with(nothing, nothing).stranger()
-    assert answer["no_sign_up"] == "found no sign-up page"
+    assert visitor_with(nothing).second_account()["no_sign_up"] == "found no sign-up page"
+    answer = visitor_with(nothing).stranger()
     assert answer["no_login"] == "not tested: found no login page"
     assert answer["tried"] == 0
 
@@ -143,13 +327,14 @@ def test_a_missing_page_is_not_the_same_as_being_refused():
 def test_running_out_of_time_is_not_a_result():
     slow = other()
     slow.time_left = lambda: False
-    assert visitor_with(other(), slow).stranger()["no_login"] == "not tested: it took too long"
+    assert visitor_with(slow).stranger()["no_login"] == "not tested: it took too long"
 
 
 def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
     # With our password, it could end up in our account and look like someone new.
     monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))
-    config = {"port": 1, "canary": "c", "password": "ours", "only_given": False}
+    config = {"address": "a", "canary": "c", "password": "ours", "only_given": False}
+    config["places"] = []
     first = browser.Visitor(None, {**config, "given_logins": [], "common_logins": []})
     first.names = ["owner"]
     guest = first.someone_else()
@@ -259,6 +444,11 @@ def test_both_apps_are_the_same_apart_from_the_switch():
     assert leaky == tight
 
 
+def compared_with_earlier(report):
+    old = load_report(EARLIER)
+    return compare(old, report.findings, report.pages, report.closed, report.images)
+
+
 @pytest.mark.docker
 def test_every_bug_in_leaky_is_found(state_dir):
     person = FakePerson(interactive=False)
@@ -279,8 +469,20 @@ def test_every_bug_in_leaky_is_found(state_dir):
     login = found.pop("Anyone can log in with a well-known name and password")
     assert login == ("CONFIRMED", ["/"])
     assert found.pop("Strangers can create an account") == ("REVIEW", ["/signup"])
+    verdict, paths = found.pop("Other accounts can open your private pages")
+    assert verdict == "CONFIRMED"
+    assert paths
+    assert all(re.fullmatch(r"/notes/\d+", path) for path in paths)
+    source = found.pop("Anyone can read the source code or settings")
+    assert source == ("CONFIRMED", ["/.git/config"])
+    assert found.pop("Anyone can see numbers about the server") == ("REVIEW", ["/metrics"])
     assert found == {}
     assert list(state_dir.iterdir()) == []
+
+    # Another run made up other ids, names and canaries, and that is not a difference.
+    compared = compared_with_earlier(report)
+    assert (compared.new, compared.gone, compared.not_tested) == ([], [], [])
+    assert len(compared.same) == len(report.findings)
 
 
 @pytest.mark.docker
@@ -293,6 +495,36 @@ def test_nothing_is_found_in_tight():
     assert "the old session stopped working" in report.logout
     assert report.logins == "none of the 4 we tried works"
     assert report.sign_up == "could not create a second account"
+    assert report.other_accounts == "not tested: could not create a second account"
+    assert report.well_known_addresses == "none of the 13 answered"
+    assert report.contacted == Contacted(services={}, pages=[])
+
+    # Compared with the app with bugs, everything that we could test is solved.
+    compared = compared_with_earlier(report)
+    assert (compared.new, compared.same) == ([], [])
+    assert len(compared.gone) == 9
+    # Nobody could make a second account here, so this one is not called solved.
+    [left] = compared.not_tested
+    assert left.title == "Other accounts can open your private pages"
+
+
+@pytest.mark.docker
+def test_accounts_that_can_not_see_each_other_are_fine():
+    report = run_app(APPS / "tight" / "open-sign-up.yml", FakePerson(interactive=False))
+    assert [f.title for f in report.findings] == ["Strangers can create an account"]
+    # Silence only means something if there were private pages to open.
+    assert re.match(r"could not open any of the [1-9]\d* private pages", report.other_accounts)
+    assert "the old session stopped working" in report.logout
+
+
+@pytest.mark.docker
+def test_an_app_that_shares_on_purpose_is_never_confirmed():
+    report = run_app(APPS / "tight" / "shared.yml", FakePerson(interactive=False))
+    found = {finding.title: finding.verdict.name for finding in report.findings}
+    assert found == {
+        "Strangers can create an account": "REVIEW",
+        "Every account can see what the others make": "REVIEW",
+    }
 
 
 @pytest.mark.docker
@@ -304,6 +536,74 @@ def test_an_app_that_is_hard_to_use_is_tested_completely():
     assert report.canary_seen
     assert "the old session stopped working" in report.logout
     assert report.findings == []
+
+
+@pytest.mark.docker
+def test_an_app_that_needs_a_setup_first_is_tested_completely():
+    person = FakePerson(interactive=False)
+    report = run_app(APPS / "setup" / "docker-compose.yml", person)
+    assert "created an account" in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert report.findings == []
+
+
+@pytest.mark.docker
+def test_an_app_that_only_works_on_its_own_address_is_tested_completely(state_dir):
+    person = FakePerson(interactive=False)
+    try:
+        report = run_app(APPS / "homebound" / "docker-compose.yml", person, Options(keep=True))
+        assert "uses http://localhost:3000 as its own address" in person.screen
+        assert "Only use the commands" in person.screen
+        assert "created an account" in person.screen
+        assert report.canary_seen
+        assert "the old session stopped working" in report.logout
+        assert ("/account", "protected") in {(p.path, p.result) for p in report.pages}
+        [finding] = report.findings
+        assert finding.verdict == Verdict.CONFIRMED
+        assert all(path.startswith("/plans/") for path in finding.paths)
+        # The command must work here, where nothing of ours is on port 3000.
+        answer = subprocess.run(
+            shlex.split(finding.curl), capture_output=True, text=True, timeout=30, check=True
+        )
+        assert re.search(r"<h1>unlatched-[0-9a-f]{8}</h1>", answer.stdout)
+    finally:
+        for run in state_dir.iterdir():
+            sandbox.cleanup(run.name)
+
+
+@pytest.mark.docker
+def test_an_app_with_an_api_on_another_port_is_tested_completely(state_dir):
+    person = FakePerson(interactive=False)
+    try:
+        options = Options(service="web", keep=True)
+        report = run_app(APPS / "apart" / "docker-compose.yml", person, options)
+        assert "pages also use http://localhost:8000" in person.screen
+        assert "uses http://localhost:3000 as its own address" in person.screen
+        assert "created an account" in person.screen
+        assert report.canary_seen
+        assert "the old session stopped working" in report.logout
+        # Everything that matters is in the other part.
+        api = "http://localhost:8000"
+        results = {(p.path, p.result) for p in report.pages}
+        assert {(f"{api}/me", "protected"), (f"{api}/recipes/0", "protected")} <= results
+        assert report.untested_ports == []
+        [finding] = report.findings
+        assert finding.verdict == Verdict.CONFIRMED
+        assert all(path.startswith(f"{api}/print/") for path in finding.paths)
+        answer = subprocess.run(
+            shlex.split(finding.curl), capture_output=True, text=True, timeout=30, check=True
+        )
+        assert re.search(r"<h1>unlatched-[0-9a-f]{8}</h1>", answer.stdout)
+        # On this machine, port 8000 can be the live app. We only open one port, and not that one.
+        [folder] = state_dir.iterdir()
+        ports = docker("ps", "--filter", f"label={LABEL}={folder.name}", "--format", "{{.Ports}}")
+        [ours] = re.findall(r"\S+->", ports)
+        assert re.fullmatch(r"127\.0\.0\.1:\d+->", ours)
+        assert ours not in ("127.0.0.1:3000->", "127.0.0.1:8000->")
+    finally:
+        for run in state_dir.iterdir():
+            sandbox.cleanup(run.name)
 
 
 @pytest.mark.docker
@@ -348,6 +648,14 @@ def test_the_browser_only_reaches_the_app(run_id):
     with AutomaticBrowser(run_id, port, CANARY) as visitor:
         output = docker("exec", visitor.name, "python3", "-c", script, gateway, "22")
     assert output == "proxy"
+
+
+@pytest.mark.docker
+def test_servers_that_a_page_loads_something_from_are_noticed(run_id):
+    port = int(start(run_id).rpartition(":")[2])
+    with AutomaticBrowser(run_id, port, CANARY) as visitor:
+        assert visitor.do("before")["ok"]
+        assert visitor.contacted == {"cdn.example.com"}
 
 
 @pytest.mark.docker

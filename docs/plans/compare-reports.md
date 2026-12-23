@@ -1,6 +1,12 @@
 # Plan: compare with an earlier report
 
-Status: plan, nothing is built.
+Status: built, except the GitHub Action. `CLAUDE.md` describes how it works now, under Report.
+
+Different from this plan:
+
+- Findings are compared by the name of their check, and not by their title. Then a better title doesn't make every finding look new. The JSON has this name as `check`.
+- `tight` against a report of `leaky` has one finding that is "not tested": a second account can't sign up there, so nobody could check if it can open private pages. Saying "gone" would be a guess.
+- A new finding says so if the earlier run never tested that address. That is what the list of pages in the old report is for.
 
 ## Why
 

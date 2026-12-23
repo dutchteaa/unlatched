@@ -13,9 +13,13 @@ It finds:
 
 - Pages and files that answer without a login.
 - Folders that show a list of every upload.
+- Private pages that other accounts can open.
+- Addresses that scanners try first, such as `/.git/config` and `/metrics`.
 - Sessions that still work after you log out.
 - Well-known logins, such as `admin / admin`.
 - Sign-up that stays open to strangers.
+
+It also shows which other servers the app tried to contact.
 
 You need Linux, Python 3.12 or newer, a recent [Docker Engine](https://docs.docker.com/engine/install/) and about 3 GB of disk space.
 
