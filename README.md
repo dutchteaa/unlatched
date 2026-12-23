@@ -96,9 +96,11 @@ Every finding has a label:
 
 - Signs up, logs in, finishes setup pages and logs out by itself.
 - Finds the login in your compose file, or the password that some apps print in their log.
+- Works with apps that need their own address on `localhost`, or that have their pages and their API on different ports.
 - Lets you take over in your own browser if the automatic one can't get in.
 - Says how to check every finding yourself, mostly with one `curl` command.
 - Writes the report to your screen, to Markdown and to JSON.
+- Shows what is new since an earlier report, for example after an update of the app.
 - Always says how much was tested and what was skipped.
 - Has exit codes for use in scripts.
 
