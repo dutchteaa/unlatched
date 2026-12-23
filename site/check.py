@@ -112,9 +112,9 @@ def serve() -> str:
 
 
 @contextlib.contextmanager
-def visit(browser, root: str, path: str, width: int, **options):
+def visit(browser, root: str, path: str, width: int, height: int = 900, **options):
     """Open a page, and complain about errors, missing files and anything from another website."""
-    context = browser.new_context(viewport={"width": width, "height": 900}, **options)
+    context = browser.new_context(viewport={"width": width, "height": height}, **options)
     page = context.new_page()
     name = f"/{path} at {width}"
     page.on("pageerror", lambda error: expect(False, f"{name}: {error}"))
@@ -252,14 +252,27 @@ def check_without_javascript(browser, root: str, pictures: bool) -> None:
             page.screenshot(path=PICTURES / "home-without-javascript.png")
 
 
-def check_demo(browser, root: str, width: int, pictures: bool) -> None:
+def in_view(page, selector: str) -> bool:
+    """If you can see all of it, below the bar and without scrolling."""
+    return page.locator(selector).evaluate(
+        """e => {
+             const { top, bottom } = e.getBoundingClientRect();
+             const bar = document.querySelector('header').getBoundingClientRect().bottom;
+             return top >= bar && bottom <= innerHeight;
+           }"""
+    )
+
+
+def check_demo(browser, root: str, width: int, height: int, pictures: bool) -> None:
     """Save a note, log out, and open every address. It must say the same as the real run."""
     name = f"/demo/ at {width}"
     report = json.loads((SITE / "src/data/report.json").read_text())
     checks = ("without a login", "folder listing", "well-known address")
     results = {p["path"]: p["result"] for p in report["pages"] if p["check"] in checks}
     secret = 'my <b>"secret"</b> & more'
-    with visit(browser, root, "demo/", width, reduced_motion="reduce") as page:
+    # The answer and why it is open. On the smallest phones, what unlatched does can be too long.
+    together = [".window .page", ".screen .say"] + ([".tool"] if width > 320 else [])
+    with visit(browser, root, "demo/", width, height, reduced_motion="reduce") as page:
         sent = []
         page.on("request", lambda request: sent.append(request.url))
         shown = page.locator(".window .page")
@@ -277,9 +290,9 @@ def check_demo(browser, root: str, width: int, pictures: bool) -> None:
         if pictures:
             page.wait_for_timeout(300)
             page.screenshot(path=PICTURES / f"demo-{width}.png")
-        buttons = page.locator(".addresses button")
+        buttons = page.locator(".addresses li > button")
         for number in range(buttons.count()):
-            press(page, ".addresses button", number)
+            press(page, ".addresses li > button", number)
             path = buttons.nth(number).get_attribute("data-path")
             is_open = results[path] in ("confirmed", "review")
             expect(page.locator(".address").inner_text() == path, f"{name}: opens not {path}")
@@ -290,14 +303,18 @@ def check_demo(browser, root: str, width: int, pictures: bool) -> None:
             expect(confirmed == (results[path] == "confirmed"), f"{name}: {path} explained wrong")
             leaks = json.dumps(secret) in shown.inner_text()
             expect(leaks == (path == "/api/notes"), f"{name}: the note is wrong on {path}")
+            for part in together:
+                expect(in_view(page, part), f"{name}: {path}: you have to scroll to {part}")
+            if pictures and path == "/api/notes":
+                page.screenshot(path=PICTURES / f"demo-{width}-open.png")
         expect(len({*explained}) == 3 and all(explained), f"{name}: a step is not explained")
         expect("4 of the 6" in page.locator(".result").inner_text(), f"{name}: no result")
-        press(page, ".addresses button", 3)
+        press(page, ".addresses li > button", 3)
         press(page, ".window .page .link")
         focus = page.evaluate("document.activeElement.className")
         expect("Dear diary" in shown.inner_text(), f"{name}: no file")
         expect(focus == "page", f"{name}: the focus is lost after opening the file")
-        press(page, ".addresses button", 0)
+        press(page, ".addresses li > button", 0)
         press(page, ".window .page .button")
         expect(secret in shown.inner_text(), f"{name}: you can't log in again")
         expect(not sent, f"{name}: sends something: {sent}")
@@ -374,8 +391,9 @@ def in_container(pictures: bool) -> None:
         check_bar(browser, root, 1440)
         check_bar(browser, root, 390)
         check_without_javascript(browser, root, pictures)
-        for width in (1440, 390, 320):
-            check_demo(browser, root, width, pictures)
+        # What is left of the screen of a laptop and a phone, below the bars of the browser.
+        for width, height in ((1440, 780), (1366, 650), (390, 664), (320, 568)):
+            check_demo(browser, root, width, height, pictures)
         check_copy(browser, root)
         check_docs(browser, root, 1440, "dark", pictures)
         check_docs(browser, root, 390, "light", pictures)
