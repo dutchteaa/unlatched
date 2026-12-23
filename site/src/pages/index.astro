@@ -1,16 +1,11 @@
 ---
-import '@fontsource-variable/figtree';
-import '../styles/tokens.css';
-import '../styles/home.css';
 import type { ImageMetadata } from 'astro';
-import logo from '../assets/logo-dark.svg?raw';
+import Page from '../layouts/Page.astro';
 import report from '../data/report.json';
 import output from '../data/output.txt?raw';
 
-const github = 'https://github.com/dutchteaa/unlatched';
 const home = import.meta.env.BASE_URL.replace(/\/*$/, '/');
 const docs = `${home}docs/`;
-const here = new URL(home, Astro.site);
 const title = 'unlatched: see which doors your apps leave open';
 const description =
   'unlatched signs up to a copy of your self-hosted app, looks around, and then tries every page again without a login.';
@@ -89,36 +84,7 @@ const untested = [
 ];
 ---
 
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width" />
-    <title>{title}</title>
-    <meta name="description" content={description} />
-    <link rel="canonical" href={here} />
-    <link rel="icon" href={`${home}favicon.svg`} type="image/svg+xml" />
-    <meta name="theme-color" content="#0e121a" />
-    <meta property="og:type" content="website" />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
-    <meta property="og:url" content={here} />
-    <meta property="og:image" content={new URL('share.png', here)} />
-    <meta name="twitter:card" content="summary_large_image" />
-    <script is:inline>
-      document.documentElement.classList.add('js');
-    </script>
-  </head>
-  <body>
-    <a class="skip" href="#main">Skip to the content</a>
-    <header>
-      <a class="logo" href={home}><Fragment set:html={logo} /></a>
-      <nav aria-label="Main">
-        <a href="#how" class="wide">How it works</a>
-        <a href={docs}>Docs</a>
-        <a href={github}>GitHub</a>
-      </nav>
-    </header>
+<Page title={title} description={description}>
     <div class="hero out">
       <main id="main" class="top">
         <div>
@@ -341,13 +307,5 @@ unlatched docker-compose.yml</pre>
       </div>
       <img src={picture('big').src} alt="Light falls through an open door into a dark hallway" loading="lazy" />
     </section>
-
-    <footer>
-      <a class="logo" href={home}><Fragment set:html={logo} /></a>
-      <span>Free and open source, MIT license</span>
-      <a href={docs}>Docs</a>
-      <a href={github}>GitHub</a>
-    </footer>
     <script src="../scripts/home.ts"></script>
-  </body>
-</html>
+</Page>
