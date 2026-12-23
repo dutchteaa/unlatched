@@ -75,6 +75,8 @@ That is how a wiki or a family photo album should work. But if you want to give 
 
 ## You found something real
 
+**First check that it isn't meant to be this way.** Confirmed means that unlatched saw it happen, not that it is a mistake. Many apps make new things public unless you choose otherwise. Look in the settings and the documentation of the app, or search its issues for words such as "public" or "guest".
+
 **Tell the makers of the app privately.** Look for a security policy in their repository, often a file called `SECURITY.md`. Don't open a public issue: that tells everyone before it is fixed.
 
 Send them the address, the `curl` command and the version of the app. Until there is a fix, keep the app off the internet, or put another login in front of it.
@@ -92,6 +94,8 @@ Sign-up as a stranger: could not create a second account
 Second account: not tested: could not create a second account
 Well-known addresses: none of the 13 answered
 ```
+
+Does it say **Too little was tested**? Then the browser got no further than the start page, for example because the app keeps everything in your browser. Use the app yourself with [`--manual`](../options/#--manual).
 
 If more was skipped than tested, the report warns you. It also names the ports in your compose file that were not tested, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 

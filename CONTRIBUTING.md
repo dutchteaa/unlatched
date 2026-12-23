@@ -9,11 +9,11 @@ Found a way around the sandbox, or another security problem in unlatched itself?
 
 ## Report a bug
 
-[Open an issue](https://github.com/dutchteaa/unlatched/issues) with:
+[Fill in the form](https://github.com/dutchteaa/unlatched/issues/new?template=bug.yml). It asks for:
 
 - What you did, and what you expected.
 - The message on your screen, without names and addresses from the app.
-- Your version of unlatched (`uv tool list`) and of Docker (`docker version`).
+- Your version of unlatched (`unlatched --version`) and of Docker (`docker version`).
 
 Is an app hard to get into? Then describe its login page in general words, such as "the password field is on a second page".
 

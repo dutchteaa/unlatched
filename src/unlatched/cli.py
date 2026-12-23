@@ -4,6 +4,7 @@ import contextlib
 import signal
 import sys
 import traceback
+from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated
 
@@ -83,12 +84,28 @@ class _RunByDefault(TyperGroup):
     """Make `unlatched docker-compose.yml` mean `unlatched run docker-compose.yml`."""
 
     def parse_args(self, ctx, args):
-        if args and args[0] not in self.commands and args[0] != "--help":
+        if args and args[0] not in [*self.commands, "--help", "--version"]:
             args = ["run", *args]
         return super().parse_args(ctx, args)
 
 
 app = typer.Typer(cls=_RunByDefault, add_completion=False, no_args_is_help=True)
+
+
+def _show_version(wanted: bool) -> None:
+    if wanted:
+        typer.echo(f"unlatched {version('unlatched')}")
+        raise typer.Exit
+
+
+@app.callback()
+def main(
+    _: Annotated[
+        bool,
+        typer.Option("--version", callback=_show_version, is_eager=True, help="Show the version."),
+    ] = False,
+) -> None:
+    """Find out what your self-hosted apps leave open, before someone else does."""
 
 
 @app.command()
@@ -144,6 +161,8 @@ def run(
             typer.echo(f"\nCould not save the report: {error}", err=True)
         if report.found:
             raise typer.Exit(1)
+        if report.too_little:
+            raise typer.Exit(2)  # or a script would take it for a clean result
 
 
 @app.command()

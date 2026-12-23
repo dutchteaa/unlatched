@@ -1,0 +1,12 @@
+# Ideas and questions don't need a form.
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem in unlatched
+    url: https://github.com/dutchteaa/unlatched/security/advisories/new
+    about: Please don't open a public issue. Only the maintainer sees this.
+  - name: A problem in an app that you tested
+    url: https://unlatched.dev/docs/report/#you-found-something-real
+    about: Tell the makers of that app, not us. This explains how.
+  - name: Something was not tested
+    url: https://unlatched.dev/docs/limits/
+    about: See what unlatched skips on purpose, and why.
