@@ -6,8 +6,10 @@ const all = <T extends Element>(selector: string) => [...document.querySelectorA
 
 const page = find<HTMLElement>('.window .page');
 const said = find<HTMLElement>('.screen .say');
+const screen = find<HTMLElement>('.screen');
+const phone = matchMedia('(max-width: 900px)');
 const steps = all<HTMLElement>('.todo li');
-const addresses = all<HTMLButtonElement>('.addresses button').map((button) => ({
+const addresses = all<HTMLButtonElement>('.addresses li > button').map((button) => ({
   button,
   path: button.dataset.path!,
   open: button.dataset.open === 'true',
@@ -46,7 +48,7 @@ const plain: Record<string, () => (Node | string)[]> = {
     '\n\n',
     action(UPLOAD.replace('/files/', ''), () => {
       visit(UPLOAD);
-      page.focus();
+      page.focus({ preventScroll: true });
     }),
   ],
   [UPLOAD]: () => ['Dear diary, today I ate the last cookie and blamed the dog.'],
@@ -66,6 +68,7 @@ const pages: Record<string, () => Node[]> = {
       guide(1);
       say('Saved. Only you can see this note, because you are logged in. Or so it seems. Now log out.');
       find<HTMLElement>('.window .out').focus();
+      if (!phone.matches) screen.scrollIntoView({ block: 'nearest' });
     };
     return [
       make('h2', {}, 'Your notes'),
@@ -83,7 +86,7 @@ const pages: Record<string, () => Node[]> = {
 
 /** The fields are only a drawing, so nobody types a real password in them. */
 function loginPage() {
-  const drawing = make('div', { ariaHidden: 'true' });
+  const drawing = make('div', { className: 'fields', ariaHidden: 'true' });
   drawing.append(
     make('span', { className: 'field' }, 'Name'),
     make('span', { className: 'field' }, 'Password'),
@@ -142,6 +145,13 @@ function say(text: string) {
   said.textContent = text;
 }
 
+/** On a phone there is no room next to the addresses, so the app opens below the chosen one. */
+function place() {
+  const chosen = addresses.find(({ button }) => button.getAttribute('aria-pressed') === 'true');
+  if (phone.matches && chosen) chosen.button.after(screen);
+  else find('.demo').append(screen);
+}
+
 function logOut() {
   if (!notes.length) {
     say('Add a note first, so there is something to find.');
@@ -152,8 +162,9 @@ function logOut() {
   show('/', false);
   guide(2);
   say('You are logged out. The app looks closed now. Try the addresses.');
-  // On a phone the app is below the addresses, so scroll until both are in view.
-  if (matchMedia('(max-width: 900px)').matches) find('.guide').scrollIntoView();
+  // On a phone, the first addresses have to be in view. Next to them, the whole app has to be.
+  if (phone.matches) find('.guide').scrollIntoView();
+  else screen.scrollIntoView({ block: 'nearest' });
   addresses[0].button.focus({ preventScroll: true });
 }
 
@@ -163,6 +174,7 @@ function logIn() {
   guide(1);
   say('You are logged in again.');
   addresses.forEach(({ button }) => button.removeAttribute('aria-pressed'));
+  place();
   page.focus();
 }
 
@@ -174,6 +186,7 @@ function visit(path: string) {
   for (const { button } of addresses) {
     button.setAttribute('aria-pressed', String(button === address.button));
   }
+  place();
   label(address);
   say(`${address.open ? 'Open.' : 'Closed.'} ${address.about}`);
   explain(address.unlatched);
@@ -183,6 +196,8 @@ function visit(path: string) {
     result.textContent = `${open} of the ${addresses.length} addresses opened, and nobody had to log in.`;
     result.hidden = false;
   }
+  if (phone.matches) address.button.scrollIntoView();
+  else screen.scrollIntoView({ block: 'nearest' });
 }
 
 function label({ button, tried, open }: (typeof addresses)[number]) {
@@ -195,6 +210,7 @@ for (const address of addresses) {
   address.button.addEventListener('click', () => visit(address.path));
   label(address);
 }
+phone.addEventListener('change', place);
 show('/notes');
 guide(0);
 say('You have an account in this app. Change the text if you like, and add the note.');

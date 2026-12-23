@@ -62,6 +62,7 @@ The visitor plays the stranger: save something private in a small app, log out, 
 - Next to every step and address, it says what unlatched does at that moment. This has to fit what the program does.
 - The app is a copy of a part of `leaky`, and only exists in the page. Nothing is sent or saved.
 - If an address is open comes from the same JSON report as the main page. The build fails if that report doesn't have the address.
+- The answer, the reason and what unlatched does are in view together, without scrolling. On a phone, they open right below the address.
 - It has no field for an address, because that looks like a scanner. It also has no fields for a name and password, so nobody types a real one.
 - Without JavaScript, the page lists the addresses with what a stranger finds there.
 - It never runs unlatched itself. That needs a server that starts apps from strangers.
@@ -88,7 +89,7 @@ Done by the maintainer: turning on GitHub Pages, and buying and connecting the d
 - The build fails on a broken link.
 - A test compares the options in the docs with those of the program, so the docs can't fall behind.
 - The main page is opened at 1440, 768 and 390 pixels: nothing is wider than the screen, headlines take two lines at most (three on a phone for the first one), and the latch, doors, steps and findings work with only a keyboard.
-- The demo works with only a keyboard at 1440, 390 and 320 pixels, says the same as the report, and sends nothing.
+- The demo works with only a keyboard at 1440, 1366, 390 and 320 pixels, says the same as the report, and sends nothing. After opening an address, the explanation is in view, also on a small laptop and a phone.
 - The site has no requests to other websites.
 
 ## Not now

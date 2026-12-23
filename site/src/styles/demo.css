@@ -2,18 +2,23 @@
 .demo {
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  gap: clamp(28px, 3.4vw, 52px) clamp(32px, 5vw, 84px);
+  gap: clamp(24px, 2.4vw, 36px) clamp(32px, 5vw, 84px);
   align-items: start;
-  padding: clamp(24px, 3.6vw, 56px) var(--side) clamp(56px, 6vw, 96px);
+  padding: clamp(16px, 1.8vw, 28px) var(--side) clamp(56px, 6vw, 96px);
   background: linear-gradient(var(--deep), #1f2533 70%);
   color: #fff;
 }
 .intro {
   grid-column: 1 / -1;
 }
+/* Small, so the app and the explanation fit below it on a laptop. */
+.demo h1 {
+  font-size: clamp(40px, 4.4vw, 64px);
+}
 .demo .lead {
   color: #c5cdd8;
-  max-width: 64ch;
+  max-width: 78ch;
+  margin-top: 14px;
 }
 
 /* What to do */
@@ -58,12 +63,15 @@ html:not(.js) .todo {
 .todo .done::before {
   content: '✓';
 }
+.todo .done span {
+  display: none;
+}
 
 /* The addresses */
 .addresses li + li {
   margin-top: 6px;
 }
-.addresses button {
+.addresses li > button {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -85,20 +93,20 @@ html:not(.js) .todo {
 .addresses .open {
   color: var(--brass);
 }
-.addresses p {
+.addresses li > p {
   padding: 6px 16px 12px;
   color: var(--soft);
 }
-.addresses p + p {
+.addresses li > p + p {
   padding-top: 0;
 }
-.js .addresses p {
+.js .addresses li > p {
   display: none;
 }
 .js .demo:not(.stranger) .addresses, .js .demo:not(.stranger) .result {
   display: none;
 }
-.addresses button:hover, .addresses [aria-pressed='true'] {
+.addresses li > button:hover, .addresses [aria-pressed='true'] {
   background: #414e63;
 }
 .result {
@@ -122,8 +130,9 @@ html:not(.js) .todo {
   font-size: 16px;
   margin-bottom: 10px;
 }
+/* Every address gets the same height, so the explanation stays in its place. */
 .screen .page {
-  min-height: 260px;
+  min-height: 200px;
 }
 .screen .page:focus {
   outline: none;
@@ -189,16 +198,20 @@ html:not(.js) .todo {
   border-radius: 0;
   background: #fff;
 }
+.screen .fields {
+  display: flex;
+  gap: 8px;
+}
 .screen .field {
-  max-width: 380px;
+  flex: 1;
 }
 .screen .page .button {
   background: var(--ink);
   color: #fff;
   padding: 12px 20px;
 }
-.screen .field + .field {
-  margin-bottom: 14px;
+.screen .page .fields + .button {
+  margin-top: 14px;
 }
 .screen .say {
   display: block;
@@ -241,11 +254,22 @@ html:not(.js) .todo {
   .js .addresses {
     margin-top: 16px;
   }
-  .addresses button {
+  .addresses li > button {
     padding: 9px 14px;
   }
+  /* The app is right below its address here, so it doesn't have to say it again. */
+  .addresses .who, .addresses .address {
+    display: none;
+  }
   .screen .page {
-    min-height: 220px;
+    min-height: 0;
+    padding: 18px 16px;
+  }
+  .screen .say, .tool {
+    padding: 14px 16px;
+  }
+  .tool {
+    margin-top: 6px;
   }
   .screen form {
     flex-direction: column;
