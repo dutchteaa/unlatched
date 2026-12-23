@@ -47,6 +47,9 @@ def difference(old, new):
         ("/s/aB3dE5fG7hJ9kL1mN3pQ", "/s/Zx9wV7uT5sR3qP1oN8mL"),
         ("/s/V1StGXR8_Z5jdHi6B-myT", "/s/k3Jd92Xa-Lq0PzR7t_wEr"),
         ("/s/clh3x2k9d0000qzrmn83h", "/s/clh7a9f2b0001vbtyq5x1"),
+        # Short codes, also without a digit or with a hyphen in them.
+        ("/s/ypGnQZqPtC", "/s/LrFxSkbfMv"),
+        ("/s/bQRT-4Z0kN", "/s/x4Bt8Tu9yo"),
         ("/api/list?page=1&q=one", "/api/list?q=two&page=2"),
     ],
 )
@@ -59,7 +62,9 @@ def test_names_that_the_app_makes_up_do_not_matter(one, other):
     [
         ("/files/540360d933b9.txt", "/files/540360d933b9.png"),
         ("/api/getUserByName", "/api/getFilesByTag"),
+        ("/api/getUserById", "/api/getFileById"),
         ("/api/notifications", "/api/subscriptions"),
+        ("/s/release-notes-2", "/s/known-problems-2"),
         ("/api/oauth2callback", "/api/oauth2register"),
         ("/api/list", "/api/list?all=1"),
         ("/", "/api"),

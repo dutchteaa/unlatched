@@ -134,13 +134,22 @@ def place(path: str) -> str:
 
 def _is_made_up(word: str) -> bool:
     """Tell a random code from a normal name such as `getUserByName` or `oauth2callback`."""
+    if re.search("[a-z]", word) and re.search("[A-Z]", word):
+        # A code switches between capitals, small letters and digits all the time.
+        if len(re.sub("[_-]", "", word)) < 2.75 * len(_pieces(word)):
+            return True
     for part in re.split(r"[_-]", word):
-        pieces = re.findall(r"[A-Z]?[a-z]+|[A-Z]+|\d+", part)
+        pieces = _pieces(part)
         numbers = sum(piece.isdigit() for piece in pieces)
         single_letters = any(len(piece) == 1 and piece.isalpha() for piece in pieces)
         if len(part) >= 8 and (numbers > 1 or (numbers and single_letters)):
             return True
     return False
+
+
+def _pieces(word: str) -> list[str]:
+    """Split `getUserByName2` into `get`, `User`, `By`, `Name` and `2`."""
+    return re.findall(r"[A-Z]?[a-z]+|[A-Z]+|\d+", word)
 
 
 # --- Comparing --------------------------------------------------------------
