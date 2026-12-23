@@ -45,6 +45,7 @@ def report(results=(), listings=None, logout=None, **options):
             "well_known": WellKnownCheck(asked=13),
             "contacted": Contacted(services={}, pages=[]),
             "images": [],
+            "crashed": [],
             **options,
         },
     )
@@ -124,6 +125,22 @@ def test_seeing_only_the_start_page_is_not_a_result(write):
     # One private page is enough. Some apps have all of their pages on one address.
     for path in ("/me", "/?page=notes", "http://localhost:8000/notes"):
         assert not report([start, *files, result(path, Verdict.PROTECTED)]).too_little
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
+def test_a_part_that_stopped_is_not_a_clean_result(write):
+    # Such as a database without a password. The app then often still shows a login page.
+    text = " ".join(write(report([FINE], crashed=["db", "worker"])).split())
+    assert "Nothing found" not in text
+    assert "A part of the app stopped with an error, so this says nothing about the app" in text
+    assert "db" in text
+    assert "worker" in text
+
+
+def test_a_finding_is_not_hidden_if_a_part_stopped():
+    text = " ".join(to_text(report([LEAK], crashed=["db"])).split())
+    assert "Result: 1 confirmed" in text
+    assert "Careful: db stopped with an error" in text
 
 
 def test_a_finding_is_not_hidden_if_little_was_tested():

@@ -117,4 +117,4 @@ For use in scripts:
 | --- | --- |
 | `0` | Nothing found in the requests that were tested. With `--compare`: nothing new |
 | `1` | Something was found, confirmed or review. With `--compare`: something new |
-| `2` | The test failed, or got no further than the start page. It says nothing about the app |
+| `2` | The test failed, got no further than the start page, or a part of the app stopped with an error. It says nothing about the app |

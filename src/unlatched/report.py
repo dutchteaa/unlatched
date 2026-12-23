@@ -154,6 +154,7 @@ class Report:
     canary_seen: bool
     contacted: Contacted
     untested_ports: list[str] = field(default_factory=list)
+    crashed: list[str] = field(default_factory=list)  # parts that stopped with an error
     host_power: list[str] = field(default_factory=list)
     pages: list[Page] = field(default_factory=list)  # every address we tested
     closed: set[Check] = field(default_factory=set)  # checks of the whole app that found nothing
@@ -195,6 +196,7 @@ def build_report(
     contacted: Contacted,
     untested_ports: list[str],
     images: list[dict[str, str]],
+    crashed: list[str],
     own: str = "",
 ) -> Report:
     login = _other_login(others.credential)
@@ -248,6 +250,7 @@ def build_report(
         canary_seen=canary_seen,
         contacted=contacted,
         untested_ports=untested_ports,
+        crashed=crashed,
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
         pages=[
             *_pages(Check.LOGGED_OUT, logged_out.results),
@@ -373,6 +376,8 @@ def _expiry(expires: float) -> str:
 def _conclusion(report: Report) -> str:
     if report.tested == 0 and not report.findings:
         return "Nothing was tested, so this says nothing about the app."
+    if report.crashed and not report.findings:
+        return "A part of the app stopped with an error, so this says nothing about the app."
     if report.too_little and not report.findings:
         return "Too little was tested, so this says nothing about the app."
     if report.findings:
@@ -398,6 +403,11 @@ def _details(report: Report) -> list[str]:
         # Apart from the number of tests. These are easy, and would make a run look more complete.
         f"Well-known addresses: {report.well_known_addresses}",
     ]
+    if report.crashed:
+        lines.append(
+            f"Careful: {', '.join(report.crashed)} stopped with an error, so pages that need it "
+            "may not be tested"
+        )
     if report.untested_ports:
         lines.append(
             f"Careful: the compose file also opens {', '.join(report.untested_ports)}, and we did "
@@ -611,6 +621,7 @@ def to_json(report: Report) -> str:
             "images": report.images,
             "pages": [asdict(page) for page in report.pages],
             "untested_ports": report.untested_ports,
+            "crashed": report.crashed,
             "host_power": report.host_power,
             "findings": [
                 {

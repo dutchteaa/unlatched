@@ -139,6 +139,13 @@ def test_seeing_only_the_start_page_is_a_failure(monkeypatch, tmp_path):
         assert (tmp_path / "unlatched-report.json").exists()
 
 
+def test_a_part_that_stopped_is_a_failure(monkeypatch, tmp_path):
+    for results, code in (([FINE], 2), ([LEAK], 1)):
+        monkeypatch.setattr(cli, "run_app", lambda *args, r=results: report(r, crashed=["db"]))
+        args = ["a.yml", "--yes", "--output", str(tmp_path)]
+        assert CliRunner().invoke(app, args).exit_code == code
+
+
 def test_people_can_see_their_version():
     # Bug reports ask for it. This must not be taken for the name of a compose file.
     result = CliRunner().invoke(app, ["--version"])
@@ -319,6 +326,34 @@ def test_a_failed_start_shows_logs_and_a_cause_and_cleans_up(compose_file, state
     assert "mount: Operation not permitted" in person.screen
     assert "cap_add" in person.screen.split("Likely cause")[1]
     assert list(state_dir.iterdir()) == []
+
+
+@pytest.mark.docker
+def test_a_part_that_stops_is_in_the_report_with_its_logs(compose_file):
+    path = compose_file(
+        {
+            "web": {
+                "image": "python:3-alpine",
+                "command": ["python3", "-m", "http.server", "80"],
+                "expose": ["80"],
+                "cap_add": ["SYS_ADMIN"],
+            },
+            "db": {
+                "image": "python:3-alpine",
+                "command": ["sh", "-c", "echo no password was given; exit 1"],
+            },
+            # Many apps have a part that only prepares something, and then stops.
+            "prepare": {"image": "python:3-alpine", "command": ["true"]},
+        }
+    )
+    person = FakePerson()
+    report = run_app(path, person, Options(manual=True))
+    assert report.crashed == ["db"]
+    explained = person.screen.partition("The last messages from the app:")[2]
+    assert "no password was given" in explained
+    assert "--- web ---" not in explained
+    # A removed setting of another part didn't cause this.
+    assert "Likely cause" not in explained
 
 
 @pytest.mark.docker

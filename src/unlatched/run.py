@@ -15,6 +15,7 @@ from unlatched.automatic import AutomaticBrowser, StrangerCheck
 from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
 from unlatched.compose import (
+    Change,
     ComposeError,
     RealAddress,
     Sandbox,
@@ -142,7 +143,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             sandbox.start(run_id, compose, built.copies)
             sandbox.wait_until_ready(run_id, f"http://{public}", entry[0])
         except SandboxError:
-            _explain_failure(person, run_id, built)
+            _explain_failure(person, run_id, built.changes)
             raise
         logins = [
             # The sandbox version also has the test values from --env-file.
@@ -260,9 +261,12 @@ class _Test:
         self.names = names  # of the containers in the sandbox
         self.images = images  # by service
         self.parts = parts
+        self.changes: list[Change] = []  # what is different from the compose file
+        self.explained: list[str] = []  # parts that stopped, and the user knows it
         self.recording = Recording(run_id)
 
     def run(self, compose_file: Path, preview: Sandbox, started: float) -> Report:
+        self.changes = preview.changes
         with contextlib.ExitStack() as stack:
             visitor = self.get_in(stack)
             replayer = Replayer(f"http://127.0.0.1:{self.port}")
@@ -292,6 +296,7 @@ class _Test:
             stranger = visitor.come_back_as_a_stranger(stranger)
             looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
             contacted = Contacted(looked_up, visitor.contacted)
+            crashed = self.explain_crashes()
 
         used = [e for phase, group in recorded.items() if phase.account for e in group]
         report = build_report(
@@ -312,6 +317,7 @@ class _Test:
                 for name, image in self.images.items()
             ],
             untested_ports=self.parts.untested(logged_out.results),
+            crashed=crashed,
             own=visitor.own or "",
         )
         if old := self.options.compare:
@@ -320,6 +326,19 @@ class _Test:
             )
         self.person.show("\n" + to_text(report))
         return report
+
+    def explain_crashes(self) -> list[str]:
+        """Show why a part of the app stopped with an error, if that happened. Return the parts.
+
+        The app can go on without its database, and then a clean result means nothing.
+        """
+        crashed = sandbox.crashed_services(self.run_id)
+        if new := [name for name in crashed if name not in self.explained]:
+            self.person.show(f"\nCareful: {', '.join(new)} stopped with an error.")
+            changes = [c for c in self.changes if c.service in new]
+            _explain_failure(self.person, self.run_id, changes, new)
+            self.explained += new
+        return crashed
 
     def get_in(self, stack: contextlib.ExitStack):
         """Get to the point where someone is logged in and has used the app."""
@@ -339,6 +358,7 @@ class _Test:
                 visitor.use_the_app()
                 return visitor
             except CannotEnter as problem:
+                self.explain_crashes()
                 if not self.person.interactive:
                     raise SandboxError(
                         f"The automatic browser could not get in: {problem}. Nothing was tested. "
@@ -634,10 +654,12 @@ def _show_other_place(person: Person, own: str) -> None:
     person.show("the sandbox, and it can be your real app.")
 
 
-def _explain_failure(person: Person, run_id: str, built: Sandbox) -> None:
-    logs = sandbox.app_logs(run_id)
+def _explain_failure(
+    person: Person, run_id: str, changes: list[Change], only: list[str] | None = None
+) -> None:
+    logs = sandbox.app_logs(run_id, only=only)
     person.show(f"\nThe last messages from the app:\n{logs}")
-    if cause := sandbox.likely_cause(logs, built.changes):
+    if cause := sandbox.likely_cause(logs, changes):
         person.show(f"\nLikely cause: {cause.service}  {cause.key}: {cause.what}")
 
 

@@ -406,19 +406,39 @@ def _states(run_id: str, service: str) -> list[str]:
     ).split()
 
 
+def crashed_services(run_id: str) -> list[str]:
+    """List the parts of the app that stopped with an error.
+
+    Without an error it is normal: some parts only prepare something, such as the database.
+    """
+    containers = docker(
+        *("ps", "--all", "--quiet", "--filter", f"label={LABEL}={run_id}"),
+        *("--filter", "label=com.docker.compose.service"),  # so not the automatic browser
+        *("--filter", "status=exited", "--filter", "status=dead"),
+    ).split()
+    if not containers:
+        return []
+    services = {
+        container["Config"]["Labels"]["com.docker.compose.service"]
+        for container in json.loads(docker("inspect", *containers))
+        if container["State"]["ExitCode"] != 0
+    }
+    return sorted(services - {PROXY_SERVICE, DNS_SERVICE})
+
+
 def printable(text: str) -> str:
     """Leave out control characters. In text from an app, they could change the user's terminal."""
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
 
 
-def app_logs(run_id: str, lines: int = 20) -> str:
-    """Return the last log lines of every container except our own."""
+def app_logs(run_id: str, lines: int = 20, only: Container[str] | None = None) -> str:
+    """Return the last log lines of every container except our own, or of `only` some services."""
     form = '{{.ID}} {{.Label "com.docker.compose.service"}}'
     listing = docker("ps", "--all", "--format", form, "--filter", f"label={LABEL}={run_id}")
     parts = []
     for line in listing.splitlines():
         container, _, service = line.partition(" ")
-        if service not in (PROXY_SERVICE, DNS_SERVICE):
+        if service not in (PROXY_SERVICE, DNS_SERVICE) and (only is None or service in only):
             result = _run(["docker", "logs", "--tail", str(lines), container])
             text = printable(result.stdout + result.stderr)
             parts.append(f"--- {service} ---\n{text.strip()}")
