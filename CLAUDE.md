@@ -236,7 +236,7 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - Replace credentials with `<your-session-cookie>` or similar, in every output format.
 - `--keep` leaves the sandbox running so the `curl` commands work. `unlatched clean` removes leftovers.
 - Show which other servers the app looked up, and which ones its pages load something from. This is information and never a finding: it doesn't change the exit code, and the text doesn't say that it is bad. Say what we can't see: servers with a fixed address, and what the app only does after a while. No lookups means "looked up no names during this test", never "contacts nobody".
-- If something is confirmed, tell the user to report it privately to the project and link to its security policy if known. Don't suggest a public issue.
+- If something is confirmed, tell the user to first look in the settings and the documentation if it is meant to be open, because confirmed doesn't mean that it is a mistake. If it isn't, they can report it privately to the project. Link to its security policy if known. Don't suggest a public issue.
 - Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed or tested nothing behind the start page. With `--compare`, `1` means that something new was found.
 - Recordings contain working sessions. Store them in a `0700` folder and delete them on cleanup.
 

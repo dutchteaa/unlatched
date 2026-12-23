@@ -494,8 +494,10 @@ NOT_ASKED_BEFORE = (
     "The earlier run did not test every address of this finding, so it may not be new in the app."
 )
 PRIVATELY = (
-    "Please report a confirmed problem privately to the makers of the app. Look for a security "
-    "policy in their repository. A public issue would tell everyone before it is fixed."
+    "Confirmed means that we saw it happen, not that it is a mistake. So first look in the "
+    "settings and the documentation of the app: it can be meant to work this way. If it isn't, "
+    "please report it privately to the makers of the app. Look for a security policy in their "
+    "repository. A public issue would tell everyone before it is fixed."
 )
 KEEP = "You can only try these while the sandbox runs. Use --keep to leave it on."
 

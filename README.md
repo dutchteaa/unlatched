@@ -89,7 +89,7 @@ It also shows **which other servers the app tried to contact**, such as one for 
 
 Every finding has a label:
 
-- **Confirmed:** there is proof. For example, the answer contains the random text that unlatched saved while it was logged in.
+- **Confirmed:** there is proof that it is open. For example, the answer contains the random text that unlatched saved while it was logged in. It can still be meant that way.
 - **Review:** it looks odd, but only you can decide. Open it in a private window and see for yourself.
 
 ## Features
@@ -153,7 +153,7 @@ It is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
 
 **Not every finding is a mistake.** Many apps have things that are public on purpose, such as share links, a status page or profile pictures. unlatched can't know what you want to be public. You can.
 
-**Found something real?** Report it privately to the makers of the app. Look for a security policy in their repository. A public issue would tell everyone before it is fixed.
+**Found something real?** First look in the settings and the documentation of the app, because it can be meant to work this way. If it isn't, report it privately to the makers of the app. Look for a security policy in their repository. A public issue would tell everyone before it is fixed.
 
 ## Options
 

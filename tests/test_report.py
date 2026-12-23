@@ -208,6 +208,14 @@ def test_confirmed_findings_are_reported_privately():
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_people_first_check_if_it_is_meant_to_be_open(write):
+    # Without this, makers get reports about pages that are public on purpose.
+    text = " ".join(write(report([LEAK])).split())
+    assert text.index("not that it is a mistake") < text.index("privately")
+    assert "settings and the documentation" in text
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_a_well_known_login_is_confirmed_and_says_how_to_try_it(write):
     stranger = StrangerCheck(login="admin / admin", login_page="/login", tried=1)
     built = report([FINE], stranger=stranger)

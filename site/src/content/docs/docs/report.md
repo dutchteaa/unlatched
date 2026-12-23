@@ -75,6 +75,8 @@ That is how a wiki or a family photo album should work. But if you want to give 
 
 ## You found something real
 
+**First check that it isn't meant to be this way.** Confirmed means that unlatched saw it happen, not that it is a mistake. Many apps make new things public unless you choose otherwise. Look in the settings and the documentation of the app, or search its issues for words such as "public" or "guest".
+
 **Tell the makers of the app privately.** Look for a security policy in their repository, often a file called `SECURITY.md`. Don't open a public issue: that tells everyone before it is fixed.
 
 Send them the address, the `curl` command and the version of the app. Until there is a fix, keep the app off the internet, or put another login in front of it.
