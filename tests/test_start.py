@@ -7,7 +7,7 @@ from contextlib import contextmanager
 
 import httpx
 import pytest
-from conftest import TINY, container, docker, start
+from conftest import TINY, container, docker, eventually, start
 
 from unlatched import sandbox
 from unlatched.compose import LABEL, Change
@@ -228,6 +228,66 @@ def test_the_app_can_not_use_our_proxy_as_a_way_out(tiny, request_text):
         with pytest.raises(TimeoutError):
             server.accept()
     assert answer.startswith("b'"), answer
+
+
+def web_server(tmp_path, command):
+    path = tmp_path / "docker-compose.yml"
+    service = {"image": "python:3-alpine", "command": ["sh", "-c", command], "expose": ["8000"]}
+    path.write_text(json.dumps({"services": {"web": service}}))
+    return path
+
+
+def another_container(run_id, network, *args):
+    """Start a container that is not a part of the app. The cleanup of the run removes it too."""
+    return docker(
+        *("run", "--detach", "--label", f"{LABEL}={run_id}"),
+        *("--network", f"unlatched-{run_id}_{network}", *args),
+    )
+
+
+def test_the_proxy_never_goes_on_with_another_app(run_id, tmp_path):
+    # When an app stops, its name is free. On the user's network, that can be their live app.
+    url = start(run_id, web_server(tmp_path, "timeout 6 python3 -m http.server 8000; exit 1"))
+    app, proxy = container(run_id, "web"), container(run_id, "unlatched-proxy")
+    eventually(lambda: docker("inspect", "-f", "{{.State.Status}}", app) == "exited")
+    live = another_container(
+        *(run_id, "outside", "--network-alias", "web"),
+        *("python:3-alpine", "python3", "-u", "-m", "http.server", "8000"),
+    )
+    # First prove that this test can fail: a normal program in the proxy finds that one.
+    eventually(lambda: python_in(proxy, CONNECT, "web", "8000") == "connected")
+    for method in ("GET", "POST"):
+        for _ in range(3):
+            assert httpx.request(method, url).status_code == 502
+    log = sandbox.container_log(live, lines=50)
+    assert "GET" not in log
+    assert "POST" not in log
+
+
+def test_the_proxy_only_asks_our_dns_server(tiny):
+    run_id, _ = tiny
+    proxy = container(run_id, "unlatched-proxy")
+    lookup = "import socket; print('found', socket.gethostbyname('proxy.example.com'))"
+    assert "found" not in python_in(proxy, lookup)
+    file = sandbox.lookups_file(run_id)
+    eventually(lambda: "proxy.example.com" in file.read_text(), timeout=5)
+    # The app didn't ask for this one.
+    assert "proxy.example.com" not in str(load_lookups(file, run_id, set()))
+
+
+def test_an_app_that_starts_again_on_another_address_still_works(run_id, tmp_path):
+    url = start(run_id, web_server(tmp_path, "exec python3 -m http.server 8000"))
+    app = container(run_id, "web")
+    address = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"
+    before = docker("inspect", "-f", address, app)
+    with httpx.Client() as browser:
+        assert browser.get(url).status_code == 200
+        docker("stop", "--time", "1", app)
+        another_container(run_id, "app", "python:3-alpine", "sleep", "60")
+        assert browser.get(url).status_code == 502
+        docker("start", app)
+        assert docker("inspect", "-f", address, app) != before
+        assert eventually(lambda: browser.get(url).status_code == 200, timeout=15)
 
 
 # --- Files and real data ----------------------------------------------------

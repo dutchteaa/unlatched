@@ -1,9 +1,12 @@
 """mitmproxy addon. Runs inside the proxy container, so it can't import the rest of unlatched."""
 
+import asyncio
 import html
+import ipaddress
 import json
 import os
 import re
+import socket
 import struct
 import zlib
 from collections.abc import Iterable
@@ -93,6 +96,9 @@ class Unlatched:
         # Addresses on localhost that lead to a container, for an app in more than one part.
         places = json.loads(os.environ.get("UNLATCHED_PLACES", "{}"))
         self.places = {host: tuple(container) for host, container in places.items()}
+        # We are also on a normal network, so only connect inside the network of the app.
+        self.network = ipaddress.ip_network(os.environ["UNLATCHED_NETWORK"])
+        self.checked = set()  # addresses of the app that we looked up, and that are in there
         self.canary = os.environ["UNLATCHED_CANARY"]
         self.files = {
             "/__unlatched__/canary.txt": ("text/plain; charset=utf-8", self.canary.encode()),
@@ -106,7 +112,26 @@ class Unlatched:
         if flow.metadata["record"]:
             self.recording.write(json.dumps({"id": flow.id, **values}) + "\n")
 
-    def requestheaders(self, flow):
+    async def find(self, container):
+        """Return the address of a container, or None if it is not clear that it is in the sandbox.
+
+        A name is not enough. If the app stops, the same name can lead to the user's live app.
+        """
+        try:
+            found = await asyncio.get_running_loop().getaddrinfo(
+                *container, family=socket.AF_INET, type=socket.SOCK_STREAM
+            )
+        except (OSError, UnicodeError):
+            return None
+        addresses = [address for *_, address in found]
+        if not addresses or any(
+            ipaddress.ip_address(ip) not in self.network for ip, _ in addresses
+        ):
+            return None
+        self.checked.add(addresses[0])
+        return addresses[0]
+
+    async def requestheaders(self, flow):
         # Remember replays, but don't let the app see that this is one.
         replay = flow.request.headers.pop(REPLAY_HEADER, None) == "1"
         ours = flow.request.path.startswith(OUR_PATH)
@@ -118,8 +143,12 @@ class Unlatched:
         container = self.places.get(host.lower(), self.upstream)
         if container != self.upstream:
             flow.metadata["part"] = f"http://{host.lower()}"
-            flow.request.host, flow.request.port = container
-            flow.request.headers["Host"] = host  # mitmproxy changes this one too
+        # For every request, because an app that starts again can get another address. Without an
+        # address, `server_connect` refuses the request.
+        if not ours and (address := await self.find(container)):
+            flow.request.host, flow.request.port = address
+            if "Host" in flow.request.headers:
+                flow.request.headers["Host"] = host  # mitmproxy changes this one too
         # Compressed responses would hide the canary from us.
         flow.request.headers["Accept-Encoding"] = "identity"
 
@@ -151,8 +180,9 @@ class Unlatched:
         flow.response = http.Response.make(200, content, headers)
 
     def server_connect(self, data):
-        # The app can reach this proxy too. Never let it be a way to the internet.
-        if data.server.address not in (self.upstream, *self.places.values()):
+        # The app can reach this proxy too. Never let it be a way to the internet. This is never a
+        # name, because someone else could have that name by now.
+        if data.server.address not in self.checked:
             data.server.error = "unlatched only connects to the app in the sandbox"
 
     def responseheaders(self, flow):

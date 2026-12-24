@@ -7,8 +7,10 @@ writes every `$` as `$$`. We leave that as it is, because our own file is read b
 
 import json
 import re
+import socket
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from ipaddress import IPv4Interface
 from pathlib import Path
 
 import yaml
@@ -164,6 +166,11 @@ def build_sandbox(
     mounts = _Mounts(sandbox, compose_dir.resolve(), run_dir, env_files, labels)
 
     for name, original in project["services"].items():
+        if _is_an_address(name):
+            raise ComposeError(
+                f"The service name `{name}` is also an address, and that can lead to your real app "
+                "or another server. Rename it first."
+            )
         if not original.get("image"):
             raise ComposeError(
                 f"Service `{name}` is built from source. unlatched needs a published image."
@@ -183,6 +190,17 @@ def build_sandbox(
         sandbox.compose["services"][name] = service
         sandbox.changes += _dropped_keys(name, original)
     return sandbox
+
+
+def _is_an_address(name: str) -> bool:
+    """Tell if Linux reads this name as an address, such as `127.1` or `2886795265`."""
+    if name.lower() == "localhost" or name.lower().endswith(".localhost"):
+        return True
+    try:
+        socket.inet_aton(name)
+    except OSError:
+        return False
+    return True
 
 
 def _environment(name: str, original: dict, test_env: dict, replacements: dict) -> dict:
@@ -553,6 +571,9 @@ def add_proxy(
             "--set",
             "keep_host_header=true",
             "--set",
+            # Otherwise it connects before the addon could check where the name leads.
+            "connection_strategy=lazy",
+            "--set",
             "onboarding=false",
             "--set",
             "confdir=/tmp/mitmproxy",
@@ -573,6 +594,7 @@ def add_proxy(
             _our_mount(recordings, "/unlatched/recordings"),
         ],
         "networks": {APP_NETWORK: {}, OUTSIDE_NETWORK: {}},
+        "dns_search": ["."],
         "cap_drop": DROPPED_CAPABILITIES,
         "labels": labels,
     }
@@ -623,13 +645,20 @@ def add_dns(compose: dict, *, run_id: str, script: Path, notes: Path, user: str)
     return {**compose, "services": {**compose["services"], DNS_SERVICE: dns}}
 
 
-def use_dns(compose: dict, address: str) -> dict:
-    """Let the app's containers ask our DNS server. They still find each other through Docker."""
-    ours = (PROXY_SERVICE, DNS_SERVICE)
+def use_dns(compose: dict, address: IPv4Interface) -> dict:
+    """Let all other containers ask our DNS server. They still find each other through Docker.
+
+    Also the proxy. That one is on a normal network too, and a DNS server there can know the live
+    app of the user by the same name. It also gets to know the network of the app, and it never
+    connects to anything outside that.
+    """
     services = {
-        name: service if name in ours else {**service, "dns": [address]}
+        name: service if name == DNS_SERVICE else {**service, "dns": [str(address.ip)]}
         for name, service in compose["services"].items()
     }
+    proxy = services[PROXY_SERVICE]
+    environment = {**proxy["environment"], "UNLATCHED_NETWORK": str(address.network)}
+    services[PROXY_SERVICE] = {**proxy, "environment": environment}
     return {**compose, "services": services}
 
 

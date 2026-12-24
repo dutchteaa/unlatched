@@ -108,6 +108,7 @@ This network setup was tested on Docker 29.10 and works:
 
 - The app's networks are `internal: true` **and** use the driver option `com.docker.network.bridge.gateway_mode_ipv4: isolated`. `internal` alone is not enough: the app can still reach services on the host through the bridge address.
 - The proxy container joins the app's network plus a normal bridge network, and is the only one with a published port. It runs `mitmdump --mode reverse:http://<service>:<port> --set keep_host_header=true`.
+- **The proxy never trusts a name.** It is also on a normal network. If the app stops, Docker forgets its name, and a DNS server on the user's network can know their live app by that same name. So the proxy only asks our DNS server, like the app. For every request, the addon looks up the container itself, and only accepts an address inside the network of the app. It connects to exactly that address, and to nothing else. If anything is unclear, it doesn't connect. Look it up every time, because an app that starts again can get another address. `connection_strategy=lazy` keeps mitmproxy from connecting by name before that.
 - The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It opens the same `127.0.0.1` address as the user would and goes through the same proxy. Only an app that needs its own address on localhost gets that one instead (see below).
 - It may fill in and send forms, because it only ever talks to the sandbox. It never clicks on anything that looks like delete, and only logs out in step 6.
 - Our own port on `127.0.0.1` is a free one that isn't in the compose file, because the proxy sees by the port which part of the app you want.
@@ -115,7 +116,7 @@ This network setup was tested on Docker 29.10 and works:
 - Replays go through the same proxy with the header `X-Unlatched-Replay: 1`. The addon removes it before forwarding and doesn't record that request.
 
 - A small DNS server runs in its own container, in the proxy image. It writes down every name that the app looks up, and always answers that the name doesn't exist. It is only on the app's network, never on a normal one: the proxy could do DNS too, but one mistake there would send the names to the internet.
-- Docker chooses the address of the DNS server, because a fixed one can be in use on the user's network. So start it first, and then put its address in `dns:` of the app's containers. Don't replace `resolv.conf` in a container: then they can't find each other anymore.
+- Docker chooses the address of the DNS server, because a fixed one can be in use on the user's network. So start it first, and then put its address in `dns:` of all other containers. The proxy also gets the network of the app from it. Don't replace `resolv.conf` in a container: then they can't find each other anymore.
 
 - Every app container gets `cap_drop: [NET_RAW]`. The host always has an IPv6 link-local address (`fe80::`) on the bridge once a container joins, and with Docker's default capabilities a raw packet from the app reaches it, even with IPv6 off in the container.
 
@@ -134,6 +135,7 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - Run `config --variables` first. If required variables are missing, list them and ask for `--env-file` with test values.
 - Refuse files with a top-level `include:`, and check this in the raw YAML before calling Compose. An included file loads the `.env` from its own folder, even with the command above.
 - `--no-env-resolution` keeps service-level `env_file:` entries from being read. List them and ask for test values too.
+- Refuse a service that is named after an address, such as `172.17.0.1`, `127.1`, `2886795265` or `localhost`. Compose accepts those, but they don't lead to the container.
 - Refuse an `--env-file` that is the app's own `.env`, or one that is listed in `env_file`, because it holds real secrets (rule 3).
 
 **Building the sandbox version.** Copy only these service keys: `image`, `command`, `entrypoint`, `environment`, `expose`, `healthcheck`, `depends_on`, `working_dir`, `user`, `tmpfs`, `shm_size`, `ulimits`. Handle the rest like this:
@@ -293,6 +295,7 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - Every check needs both sides: it finds the bug in `leaky` and stays silent on `tight`. A false alarm is as serious as a missed bug.
 - `tight` includes the hard cases: 200 for unknown paths, a login page that returns 200, public pages, and responses that change on every request.
 - Sandbox tests prove that the app can't reach the internet, DNS or a service on the host, and that cleanup also works after Ctrl+C and after a crash.
+- Sandbox tests must also show where our own containers can go, not only the app. The proxy must send nothing to another app with the same name.
 - Compose tests cover each row of the table above, including symlinks that lead outside the folder, a refused `include:` and addresses of the real app.
 - If a test fails, fix the cause. Don't loosen a check or change the expected result without asking.
 
