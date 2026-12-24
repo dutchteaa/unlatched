@@ -7,6 +7,7 @@ writes every `$` as `$$`. We leave that as it is, because our own file is read b
 
 import json
 import re
+import socket
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from ipaddress import IPv4Interface
@@ -165,6 +166,11 @@ def build_sandbox(
     mounts = _Mounts(sandbox, compose_dir.resolve(), run_dir, env_files, labels)
 
     for name, original in project["services"].items():
+        if _is_an_address(name):
+            raise ComposeError(
+                f"The service name `{name}` is also an address, and that can lead to your real app "
+                "or another server. Rename it first."
+            )
         if not original.get("image"):
             raise ComposeError(
                 f"Service `{name}` is built from source. unlatched needs a published image."
@@ -184,6 +190,17 @@ def build_sandbox(
         sandbox.compose["services"][name] = service
         sandbox.changes += _dropped_keys(name, original)
     return sandbox
+
+
+def _is_an_address(name: str) -> bool:
+    """Tell if Linux reads this name as an address, such as `127.1` or `2886795265`."""
+    if name.lower() == "localhost" or name.lower().endswith(".localhost"):
+        return True
+    try:
+        socket.inet_aton(name)
+    except OSError:
+        return False
+    return True
 
 
 def _environment(name: str, original: dict, test_env: dict, replacements: dict) -> dict:

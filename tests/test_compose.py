@@ -5,6 +5,7 @@
 
 import json
 import os
+import re
 from ipaddress import ip_interface
 
 import pytest
@@ -754,3 +755,20 @@ def test_the_proxy_knows_the_network_of_the_app(build, tmp_path):
     assert proxy["environment"]["UNLATCHED_UPSTREAM"] == "web:80"
     # Otherwise it connects by name, before we could look at the address.
     assert "connection_strategy=lazy" in proxy["command"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("172.17.0.1", "127.1", "2886795265", "0xac110001", "0254.021.0.1", "10.1.2", "1"),
+        *("localhost", "LocalHost", "app.localhost"),
+    ],
+)
+def test_a_service_that_is_named_after_an_address_is_refused(build, name):
+    with pytest.raises(ComposeError, match=f"`{re.escape(name)}`.*address"):
+        build(others={name: {"image": "x"}})
+
+
+@pytest.mark.parametrize("name", ["web1", "1st", "a.b.c.d", "172-17-0-1", "1.2.3.4.5", "local"])
+def test_a_service_with_a_number_in_its_name_is_fine(build, name):
+    assert name in build(others={name: {"image": "x"}}).compose["services"]
