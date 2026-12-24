@@ -139,11 +139,11 @@ def place(path: str) -> str:
     Each run starts with an empty app, so the ids, file names and our own test text are different.
     """
     host, path = split_address(path)
-    path = re.sub(r"[\w-]{8,}", lambda word: "0" if _is_made_up(word[0]) else word[0], path)
+    path = re.sub(r"[\w-]{8,}", lambda word: "0" if is_made_up(word[0]) else word[0], path)
     return host + shape(path)
 
 
-def _is_made_up(word: str) -> bool:
+def is_made_up(word: str) -> bool:
     """Tell a random code from a normal name such as `getUserByName` or `oauth2callback`."""
     if re.search("[a-z]", word) and re.search("[A-Z]", word):
         # A code switches between capitals, small letters and digits all the time.

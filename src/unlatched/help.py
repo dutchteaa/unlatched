@@ -1,0 +1,257 @@
+"""A file that people can share when the automatic browser can't get into their app.
+
+It ends up in public places. So everything here chooses what goes in, and no text of the app gets in
+without going through `Private`. Nothing here runs Docker or sends anything.
+"""
+
+import re
+import unicodedata
+from collections.abc import Iterable
+from dataclasses import dataclass
+from itertools import groupby
+from urllib.parse import unquote, urlsplit
+
+from unlatched.compare import is_made_up
+
+NAME = "unlatched-help.md"
+MAX_LINES = 80
+FIRST, LAST = 15, 40  # steps that we keep of a long story
+MAX_TEXT = 200  # the browser cuts off longer texts of the app
+
+# Everyone can download from these, so the name of an image there is not a private address.
+PUBLIC_REGISTRIES = {
+    "docker.io",
+    "codeberg.org",
+    "gcr.io",
+    "ghcr.io",
+    "lscr.io",
+    "mcr.microsoft.com",
+    "public.ecr.aws",
+    "quay.io",
+    "registry.gitlab.com",
+}
+# These are on every login page, so they don't tell anything about someone's settings. Without them,
+# `AUTH=password` would take the word "password" out of every text.
+ORDINARY = set(
+    """
+    0 1 a about account accounts address again agree already an and any are as at back be been
+    button by can cannot change characters check choose code confirm continue could create
+    current digit digits do does email enter error exist exists false field file files fill
+    first for forgot form found from go has have here home if in incorrect info information
+    invalid is it last least letter letters log login logout lowercase mail many match me
+    message minimum missing must my name need needs new next no not now number numbers of off
+    ok old on one only or out page password passwords please register remember repeat required
+    reset retry save see send server setup should sign signin signup special start status step
+    submit symbol symbols terms than that the there this to token too true try two up
+    uppercase use used user username users valid welcome with wrong yes you your
+    """.split()
+)
+URL = re.compile(r"[a-z][a-z0-9+.-]*://[^\s,;\"'<>()]+", re.I)
+ADDRESS = (
+    r"[\w.+-]+@[\w.-]+"
+    r"|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:/\S*)?"
+    r"|(?:[0-9a-f]*:){2,}[0-9a-f]*"
+    r"|(?<![\w.])(?:[\w-]+\.)+[^\W\d_][\w-]+(?::\d+)?(?:/\S*)?"
+)
+
+
+class Private:
+    """Knows what must not be in the file, and takes it out of every text of the app.
+
+    `values` has pairs of a name and a value, such as the settings of the app. `files` has the text
+    of the user's own files that the app can see. `ours` are the addresses of the sandbox.
+
+    An app can write a setting in capitals, shorten it, or use it in an address. So we compare every
+    word, and not only the whole value.
+    """
+
+    def __init__(
+        self, values: Iterable[tuple[str, str]], files: Iterable[str], ours: Iterable[str]
+    ):
+        self.ours = set(ours)
+        self.words: dict[str, str] = {}
+        whole: dict[str, str] = {}
+        for name, value in values:
+            value = _one_line(value)
+            words = _words(value)
+            if len(value) > 3 and value.lower() not in ORDINARY:
+                whole.setdefault(value.lower(), name)
+            for word in words:
+                self.words.setdefault(word, name)
+        for text in files:
+            for word in _words(text):
+                self.words.setdefault(word, "copied file")
+        self.whole = whole
+        longest_first = sorted(whole, key=len, reverse=True)
+        values_pattern = "|".join(map(re.escape, longest_first)) or r"(?!)"
+        self.in_path = re.compile(rf"(?P<value>{values_pattern})|(?P<chunk>[\w-]+)", re.I)
+        self.in_text = re.compile(
+            rf"(?P<value>{values_pattern})|(?P<address>{ADDRESS})|(?P<chunk>[\w-]+)", re.I
+        )
+
+    def clean(self, text: str) -> str:
+        """Return a text of the app on one line, without anything private."""
+        cut_off = len(text) >= MAX_TEXT
+        text = _one_line(text[:MAX_TEXT])
+        if cut_off:
+            # The end can be half a word, and then we would not recognise it.
+            text = text.rpartition(" ")[0] + " ..."
+        parts, end = [], 0
+        for url in URL.finditer(text):
+            parts += [self._replace(self.in_text, text[end : url.start()]), self.address(url[0])]
+            end = url.end()
+        return "".join([*parts, self._replace(self.in_text, text[end:])])
+
+    def address(self, address: str) -> str:
+        """Return the path, with the names of the parameters but not their values."""
+        try:
+            url = urlsplit(address)
+        except ValueError:
+            return "no page"
+        if url.scheme not in ("http", "https", "ws", "wss"):
+            return "no page"
+        host = url.netloc.rpartition("@")[2].lower()
+        if host not in self.ours and not re.fullmatch(r"(localhost|127\.0\.0\.1)(:\d+)?", host):
+            return "another server"
+        shown = "" if host in self.ours else host
+        shown += self._path(url.path or "/", url.query)
+        if url.fragment.startswith(("/", "!/")):  # the app keeps its pages behind the `#`
+            path, _, query = url.fragment.partition("?")
+            shown += "#" + self._path(path, query)
+        return shown
+
+    def _path(self, path: str, query: str) -> str:
+        # What comes after a `;` is often a session.
+        parts = [unquote(part.partition(";")[0]) for part in path.split("/")]
+        shown = "/".join(map(self._part, parts))
+        names = []
+        for part in filter(None, query.split("&")):
+            name, equals, _ = part.partition("=")
+            names.append(self._part(unquote(name)) if equals else "<code>")
+        return shown + ("?" + "&".join(names) if names else "")
+
+    def _part(self, part: str) -> str:
+        return "<code>" if len(part) > 100 else self._replace(self.in_path, _one_line(part))
+
+    def _replace(self, pattern: re.Pattern, text: str) -> str:
+        def one(match: re.Match) -> str:
+            if match["value"]:
+                # Some letters are the same for `re.I`, but not for `lower()`.
+                return f"<{self.whole.get(match['value'].lower(), 'setting')}>"
+            if not match["chunk"]:
+                return "<address>"
+            return self._chunk(match["chunk"])
+
+        # A value of two words is one value.
+        return re.sub(r"(<[^<>]+>)(?:[\s_-]*\1)+", r"\1", pattern.sub(one, text))
+
+    def _chunk(self, chunk: str) -> str:
+        """Clean words with only `-` or `_` between them, such as a part of an address."""
+        named = re.sub(r"[^\W_]+", lambda word: self._word(word[0]), chunk)
+        rest = re.sub("<[^<>]+>", "", named)
+        made_up = len(rest) >= 8 and is_made_up(rest)
+        return "<code>" if made_up or re.search(r"[^\W_]{20,}|\d{4,}", rest) else named
+
+    def _word(self, word: str) -> str:
+        small = word.lower()
+        if small in ORDINARY:
+            return word
+        # A longer word can have it inside, such as `ZebraWiki`.
+        inside = {small[i:j] for i in range(len(small)) for j in range(i + 4, len(small) + 1)}
+        found = next((w for w in (small, *sorted(inside)) if w in self.words), None)
+        return f"<{self.words[found]}>" if found else word
+
+
+def _one_line(text: str) -> str:
+    """Leave out control characters, and the ones that nobody can see."""
+    text = " ".join(text.split())
+    return "".join(c for c in text if not unicodedata.category(c).startswith("C"))
+
+
+def _words(text: str) -> list[str]:
+    # One letter says nothing, and would be replaced in every text.
+    return [word for word in re.findall(r"[^\W_]{2,}", text.lower()) if word not in ORDINARY]
+
+
+@dataclass(frozen=True)
+class Facts:
+    """What we know without the browser."""
+
+    versions: str
+    images: list[tuple[str, str]]  # how we may call it, and its digest
+    changed: list[str]  # only the names of the keys
+
+
+def image_name(image: str) -> str:
+    """Return the name, unless it has a registry in it that can be someone's own."""
+    name = image.partition("@")[0]
+    first, slash, _ = name.partition("/")
+    has_registry = slash and ("." in first or ":" in first or first == "localhost")
+    return name if not has_registry or first in PUBLIC_REGISTRIES else "from another registry"
+
+
+def help_text(facts: Facts, reason: str, steps: list[dict], private: Private) -> str:
+    # What comes after this can be an error with a path of this computer in it.
+    broken = re.match(r"the automatic browser (stopped|failed)", reason)
+    reason = broken[0] if broken else URL.sub(lambda url: private.address(url[0]), reason)
+    lines = [
+        facts.versions,
+        "",
+        "Images:",
+        *(f"  {name}, {digest}" for name, digest in facts.images[:10]),
+        f"Changed or removed in the compose file: {', '.join(facts.changed) or 'nothing'}",
+        "",
+        f"The browser could not get in: {reason}",
+        "",
+        "What the browser did:",
+        *_shorten([_line(step, private) for step in steps]),
+    ]
+    block = "\n".join(lines)
+    # Longer than any row of backticks in the text, so the app can't close our block.
+    fence = "`" * max([3, *(len(row) + 1 for row in re.findall("`+", block))])
+    return (
+        "# unlatched could not get into an app\n\n"
+        "Read this before you share it. We left out passwords, settings and addresses, but only "
+        "you know what else is private.\n\n"
+        f"{fence}text\n{block}\n{fence}\n"
+    )
+
+
+def _shorten(lines: list[str]) -> list[str]:
+    grouped = [(line, len(list(same))) for line, same in groupby(lines)]
+    lines = [line + (f" ({count} times)" if count > 1 else "") for line, count in grouped]
+    lines = [f"  {number}. {line}" for number, line in enumerate(lines, 1)]
+    left_out = len(lines) - FIRST - LAST
+    if left_out <= 0:
+        return lines
+    return [*lines[:FIRST], f"  ... {left_out} steps are left out ...", *lines[-LAST:]]
+
+
+def _line(step: dict, private: Private) -> str:
+    """Write one step of the browser. See `note()` in browser.py."""
+
+    def fields(found: list) -> str:
+        # The kind is a word of the browser itself, such as `email`.
+        shown = [
+            f'{kind} "{private.clean(label)}"' + (f" with {ours[0]}" if ours else "")
+            for kind, label, *ours in found[:20]
+        ]
+        return ", ".join(shown) or "none"
+
+    if "filled" in step:
+        return f"Filled in: {fields(step['filled'])}"
+    at = private.address(step["at"])
+    if "fields" in step:
+        return f"Stopped at {at}, with these fields: {fields(step['fields'])}"
+    if "opened" in step:
+        result = step.get("error") or f"status {step.get('status')}"
+        line = f"Opened {private.address(step['opened'])} ({result}), and was at {at}"
+        if step.get("blocked"):
+            to = private.address(step["blocked"])
+            line += f". The app tried to send the browser to {to}"
+        return line
+    line = f'Pressed "{private.clean(step["pressed"])}", and was at {at}'
+    if says := [private.clean(text) for text in step.get("says", [])[:3]]:
+        quoted = ", ".join(f'"{text}"' for text in says)
+        line += f". The page then said: {quoted}"
+    return line
