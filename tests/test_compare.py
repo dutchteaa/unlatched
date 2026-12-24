@@ -1,14 +1,24 @@
 """Comparing with an earlier report: what is new, gone, or just not tested this time."""
 
 import json
+from dataclasses import replace
 
 import pytest
-from test_report import FINE, LEAK, others, report, result, well_known
+from test_report import (
+    FINE,
+    FROM_HERE,
+    LEAK,
+    REMOTE_USER,
+    others,
+    report,
+    result,
+    well_known,
+)
 
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.classify import Verdict
 from unlatched.compare import ReportError, compare, load_report, place
-from unlatched.replay import ListingCheck, LogoutCheck
+from unlatched.replay import ListingCheck, LoginHeaderCheck, LogoutCheck
 from unlatched.report import to_json, to_markdown, to_text
 
 CONFIRMED, REVIEW, PROTECTED = Verdict.CONFIRMED, Verdict.REVIEW, Verdict.PROTECTED
@@ -205,6 +215,66 @@ def test_a_check_that_did_not_run_says_nothing_about_an_old_problem(saved):
     new, same, gone, not_tested = difference(saved(everything()), nothing)
     assert (new, same, gone) == ([], [], [])
     assert len(not_tested) == 7
+
+
+def with_headers(**values):
+    return report([FINE], login_headers=LoginHeaderCheck(**{"tried": 1, **values}))
+
+
+def test_a_login_by_header_is_only_gone_if_nothing_worked_this_time(saved):
+    old = saved(with_headers(user=REMOTE_USER))
+    # It is about the whole app, so the pages can be others.
+    again = with_headers(user=replace(REMOTE_USER, paths=["/files/1"]))
+    assert difference(old, again) == ([], ["/files/1"], [], [])
+    assert difference(old, with_headers()) == ([], [], REMOTE_USER.paths, [])
+    not_tested = ([], [], [], REMOTE_USER.paths)
+    assert difference(old, with_headers(tried=0, not_tested="no private page")) == not_tested
+    # The name of our account can be the only one that works.
+    assert difference(old, with_headers(only_admin=True)) == not_tested
+
+
+def test_the_two_kinds_of_headers_are_two_problems(saved):
+    new = with_headers(place=FROM_HERE)
+    assert difference(saved(with_headers(user=REMOTE_USER)), new) == (
+        FROM_HERE.paths,
+        [],
+        REMOTE_USER.paths,
+        [],
+    )
+    # This one doesn't need a name.
+    assert difference(saved(new), with_headers(only_admin=True))[2] == FROM_HERE.paths
+
+
+def without_the_check(built):
+    """Return the JSON from before this check was there."""
+    data = json.loads(to_json(built))
+    del data["login_by_header"]
+    return json.dumps(data)
+
+
+def test_a_check_that_the_earlier_run_did_not_have_is_not_blamed_on_an_update(saved, tmp_path):
+    logout = LogoutCheck(tested=1, still_open=["/notes/1"])
+    headers = LoginHeaderCheck(user=REMOTE_USER, tried=1)
+    path = tmp_path / "old.json"
+    path.write_text(without_the_check(report([FINE])))
+    blamed = "The earlier run did not do this test"
+
+    text = to_text(compared(load_report(path), report([FINE], login_headers=headers)))
+    assert "NEW, CONFIRMED: Anyone can say that they are you" in text
+    assert blamed in text
+    # The other checks were there, also for the same address.
+    text = to_text(compared(load_report(path), report([FINE], logout=logout)))
+    assert "NEW, CONFIRMED: You stay logged in" in text
+    assert blamed not in text
+    both = to_text(
+        compared(load_report(path), report([FINE], logout=logout, login_headers=headers))
+    )
+    assert both.count(blamed) == 1
+    assert "did not test every address" not in both
+
+    assert blamed not in to_text(compared(saved(report([FINE])), with_headers(user=REMOTE_USER)))
+    for old in (with_headers(tried=0, not_tested="x"), with_headers(only_admin=True)):
+        assert blamed in to_text(compared(saved(old), with_headers(user=REMOTE_USER)))
 
 
 def test_everything_is_new_after_a_clean_report(saved):

@@ -18,8 +18,10 @@ from unlatched.compare import FORMAT, Check, Comparison, Page
 from unlatched.compose import Change
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
+    Believed,
     ListingCheck,
     LoggedOutCheck,
+    LoginHeaderCheck,
     LogoutCheck,
     OtherAccountCheck,
     WellKnownCheck,
@@ -66,6 +68,19 @@ KNOWN_LOGIN = (
     "Anyone can log in with a well-known name and password",
     "This is one of the first logins that people try on an app they find. Change the password "
     "before you open the app to others. If it is in your compose file, change it there too.",
+)
+LOGIN_HEADER = (
+    "Anyone can say that they are you",
+    "The app believes a line in the request that says who is asking. That is made for a login page "
+    "in front of the app, such as a reverse proxy. But everyone who can open this port can send "
+    "that line too. Make sure that only the proxy can reach the app, or turn this setting off.",
+)
+LOCAL_HEADER = (
+    "Anyone can pretend to be on this computer",
+    "The app asks for no login if a request seems to come from the computer that it runs on, and "
+    "it believes a line in the request that says so. That line is made for a reverse proxy, but "
+    "everyone who can open this port can send it too. Make sure that only the proxy can reach the "
+    "app, or turn this setting off.",
 )
 OPEN_SIGN_UP = (
     "Strangers can create an account",
@@ -124,7 +139,7 @@ class Finding:
     paths: list[str]
     check: Check
     url: str
-    login: str = ""  # what the curl command needs to be logged in
+    login: str = ""  # the headers that the curl command needs to get in
     steps: str = ""  # what to do in a browser, for what one curl command can't show
     own: str = ""  # the address that the app needs, if it doesn't work on every address
 
@@ -148,6 +163,7 @@ class Report:
     skipped: Counter
     logout: str
     logins: str
+    login_by_header: str
     sign_up: str
     other_accounts: str
     well_known_addresses: str
@@ -195,6 +211,7 @@ def build_report(
     stranger: StrangerCheck,
     others: OtherAccountCheck,
     well_known: WellKnownCheck,
+    login_headers: LoginHeaderCheck,
     contacted: Contacted,
     untested_ports: list[str],
     well_known_only_ports: list[str],
@@ -224,6 +241,10 @@ def build_report(
         old_session = (*OLD_SESSION, reason, logout.still_open, Check.LOGOUT, url, login)
         findings.append(Finding(Verdict.CONFIRMED, *old_session))
     findings += _as_a_stranger(stranger, url, own)
+    if login_headers.user:
+        findings.append(_by_header(Check.LOGIN_HEADER, login_headers.user, url, LOGIN_HEADER))
+    if login_headers.place:
+        findings.append(_by_header(Check.LOCAL_HEADER, login_headers.place, url, LOCAL_HEADER))
     findings = [replace(finding, own=own) for finding in findings]
     findings.sort(key=lambda f: f.verdict != Verdict.CONFIRMED)
 
@@ -247,6 +268,7 @@ def build_report(
         logout=after,
         logins=(f"{stranger.login} works" if stranger.login else stranger.no_login)
         or f"none of the {stranger.tried} we tried works",
+        login_by_header=_login_by_header(login_headers),
         sign_up=stranger.sign_up or stranger.no_sign_up,
         other_accounts=_other_accounts(others),
         well_known_addresses=_well_known(well_known),
@@ -263,7 +285,7 @@ def build_report(
             *_pages(Check.OTHER_ACCOUNT, others.results, others.closed),
             *_pages(Check.WELL_KNOWN, well_known.results, well_known.closed),
         ],
-        closed=_closed(logout, stranger, others),
+        closed=_closed(logout, stranger, others, login_headers),
         images=images,
     )
     return _without_code(report, setup_code) if setup_code else report
@@ -292,7 +314,12 @@ def _pages(check: Check, results: list[Result], closed: Iterable[str] = ()) -> l
     return [Page(check, path, verdict.value) for path, verdict in tested]
 
 
-def _closed(logout: LogoutCheck, stranger: StrangerCheck, others: OtherAccountCheck) -> set[Check]:
+def _closed(
+    logout: LogoutCheck,
+    stranger: StrangerCheck,
+    others: OtherAccountCheck,
+    headers: LoginHeaderCheck,
+) -> set[Check]:
     """List the checks of the whole app that really ran, and found nothing."""
     closed = {
         Check.LOGOUT: logout.tested and not logout.still_open,
@@ -301,6 +328,9 @@ def _closed(logout: LogoutCheck, stranger: StrangerCheck, others: OtherAccountCh
         # Only if it was refused. Not finding the page can be our own mistake.
         Check.SIGN_UP: stranger.no_sign_up == REFUSED,
         Check.SHARING: others.tested and not others.results,
+        # Only with our own name. That can be the only one that works.
+        Check.LOGIN_HEADER: headers.tried and not headers.user and not headers.only_admin,
+        Check.LOCAL_HEADER: headers.tried and not headers.place,
     }
     return {check for check, is_closed in closed.items() if is_closed}
 
@@ -329,6 +359,27 @@ def _as_a_stranger(stranger: StrangerCheck, url: str, own: str) -> list[Finding]
         sign_up = (*OPEN_SIGN_UP, stranger.sign_up, [page], Check.SIGN_UP, url)
         findings.append(Finding(Verdict.REVIEW, *sign_up, steps=steps))
     return findings
+
+
+def _by_header(check: Check, believed: Believed, url: str, text: tuple[str, str]) -> Finding:
+    lines = [f"{name}: {value}" for name, value in believed.headers]
+    reason = f"private pages with our test text open with {', '.join(lines)}"
+    extra = "".join(f" -H {shlex.quote(line)}" for line in lines)
+    return Finding(Verdict.CONFIRMED, *text, reason, believed.paths, check, url, extra)
+
+
+def _login_by_header(check: LoginHeaderCheck) -> str:
+    if check.not_tested:
+        return f"not tested: {check.not_tested}"
+    works = [
+        " + ".join(name for name, _ in believed.headers)
+        for believed in (check.user, check.place)
+        if believed
+    ]
+    if works:
+        return f"works with {' and '.join(works)}"
+    # With --manual, we don't know the name of the account.
+    return "not accepted" + (" for admin, the only name that we tried" if check.only_admin else "")
 
 
 def _other_login(credential: str) -> str:
@@ -420,6 +471,7 @@ def _details(report: Report) -> list[str]:
         f"Skipped: {skipped or 'nothing'}",
         f"After logout: {report.logout}",
         f"Well-known logins: {report.logins}",
+        f"Login by header: {report.login_by_header}",
         f"Sign-up as a stranger: {report.sign_up}",
         f"Second account: {report.other_accounts}",
         # Apart from the number of tests. These are easy, and would make a run look more complete.
@@ -528,6 +580,7 @@ def _one_line(finding) -> str:
     return f"{finding.verdict.value}: {finding.title} ({address})"
 
 
+NOT_DONE_BEFORE = "The earlier run did not do this test, so it may not be new in the app."
 NOT_ASKED_BEFORE = (
     "The earlier run did not test every address of this finding, so it may not be new in the app."
 )
@@ -551,7 +604,9 @@ def to_text(report: Report) -> str:
     for finding in comparison.new if comparison else report.findings:
         label = f"NEW, {finding.verdict.name}" if comparison else finding.verdict.name
         lines += ["", f"{label}: {finding.title}", _wrap(finding.why, "  "), ""]
-        if comparison and comparison.unknown.intersection(finding.paths):
+        if comparison and finding.check in comparison.not_done:
+            lines += [_wrap(NOT_DONE_BEFORE, "  "), ""]
+        elif comparison and comparison.unknown.intersection(finding.paths):
             lines += [_wrap(NOT_ASKED_BEFORE, "  "), ""]
         lines.append(f"  What we saw: {finding.reason}")
         paths = _alike(finding.paths)
@@ -640,6 +695,7 @@ def to_json(report: Report) -> str:
             "skipped": dict(report.skipped),
             "after_logout": report.logout,
             "well_known_logins": report.logins,
+            "login_by_header": report.login_by_header,
             "sign_up": report.sign_up,
             "other_accounts": report.other_accounts,
             "well_known_addresses": report.well_known_addresses,

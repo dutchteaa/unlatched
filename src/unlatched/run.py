@@ -56,6 +56,7 @@ from unlatched.replay import (
     check_after_logout,
     check_listings,
     check_logged_out,
+    check_login_headers,
     check_other_account,
     check_well_known,
     find_own_address,
@@ -321,6 +322,10 @@ class _Test:
                 logout = check_after_logout(replayer, logged_out, self.recording.current())
             # At the end, because this fails to log in on purpose.
             stranger = visitor.come_back_as_a_stranger(stranger)
+            self.person.show("Trying to get in with a header that says who we are...")
+            login_headers = check_login_headers(
+                replayer, logged_out, visitor.names, canary=self.canary
+            )
             looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
             contacted = Contacted(looked_up, visitor.contacted)
             crashed = self.explain_crashes()
@@ -339,6 +344,7 @@ class _Test:
             stranger=stranger,
             others=others,
             well_known=well_known,
+            login_headers=login_headers,
             contacted=contacted,
             images=[
                 {"service": name, "image": image, "digest": sandbox.image_digest(image)}
@@ -440,6 +446,10 @@ class ByBrowser:
         return self.parts.own
 
     @property
+    def names(self) -> list[str]:
+        return self.browser.names
+
+    @property
     def contacted(self) -> list[str]:
         return server_names(self.browser.contacted)
 
@@ -539,6 +549,7 @@ class ByHand:
     name = "you, in your own browser"
     contacted = None  # we can't see what someone's own browser loads from other servers
     own = None  # someone's own browser always uses the address of the sandbox
+    names = ()  # we don't know what the user called their account
 
     def __init__(
         self,
