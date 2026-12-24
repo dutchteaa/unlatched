@@ -620,7 +620,9 @@ def add_proxy(
             "--set",
             "keep_host_header=true",
             "--set",
-            # Otherwise it connects before the addon could check where the name leads.
+            # Otherwise it connects before the addon could check where the name leads. An app with
+            # HTTPS could also wait for that silent connection, and then answer nobody. Here and not
+            # in the addon, because that can only set it when mitmproxy already listens.
             "connection_strategy=lazy",
             "--set",
             "onboarding=false",

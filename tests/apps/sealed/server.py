@@ -14,6 +14,8 @@ class Handler(BaseHTTPRequestHandler):
             self.redirect(f"https://{host}/login")
         elif self.path == "/elsewhere":
             self.redirect("https://live.example.com/login")
+        elif self.path == "/name":  # an app can choose its certificate or its page by this
+            self.answer(str(getattr(self.connection, "asked_for", None)))
         elif self.path == "/headers":
             self.answer(json.dumps(dict(self.headers.items())), "application/json")
         else:
@@ -37,6 +39,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(HERE / "test-only-cert.pem", HERE / "test-only-key.pem")
+    context.sni_callback = lambda connection, name, _: setattr(connection, "asked_for", name)
     port = int(os.environ.get("PORT", "8443"))
     server = ThreadingHTTPServer(("", port), Handler)
     server.socket = context.wrap_socket(server.socket, server_side=True)

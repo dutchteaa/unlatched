@@ -113,8 +113,8 @@ This network setup was tested on Docker 29.10 and works:
 
 - The app's networks are `internal: true` **and** use the driver option `com.docker.network.bridge.gateway_mode_ipv4: isolated`. `internal` alone is not enough: the app can still reach services on the host through the bridge address.
 - The proxy container joins the app's network plus a normal bridge network, and is the only one with a published port. It runs `mitmdump --mode reverse:http://<service>:<port> --set keep_host_header=true`.
-- **The proxy never trusts a name.** It is also on a normal network. If the app stops, Docker forgets its name, and a DNS server on the user's network can know their live app by that same name. So the proxy only asks our DNS server, like the app. For every request, the addon looks up the container itself, and only accepts an address inside the network of the app. It connects to exactly that address, and to nothing else. If anything is unclear, it doesn't connect. Look it up every time, because an app that starts again can get another address. `connection_strategy=lazy` keeps mitmproxy from connecting by name before that.
-- The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It opens the same `127.0.0.1` address as the user would and goes through the same proxy. Only an app that needs its own address on localhost gets that one instead (see below).
+- **The proxy never trusts a name.** It is also on a normal network. If the app stops, Docker forgets its name, and a DNS server on the user's network can know their live app by that same name. So the proxy only asks our DNS server, like the app. For every request, the addon looks up the container itself, and only accepts an address inside the network of the app. It connects to exactly that address, and to nothing else. If anything is unclear, it doesn't connect. Look it up every time, because an app that starts again can get another address. `connection_strategy=lazy` keeps mitmproxy from connecting by name before that, and an app with HTTPS from waiting for a silent connection. Set it only on the command line (`add_proxy`): the addon could only do that when mitmproxy already listens.
+- The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It asks our DNS server too (`--dns`), and `load_lookups` leaves those questions out. It opens the same `127.0.0.1` address as the user would and goes through the same proxy. Only an app that needs its own address on localhost gets that one instead (see below).
 - It may fill in and send forms, because it only ever talks to the sandbox. It never clicks on anything that looks like delete, and only logs out in step 6.
 - Our own port on `127.0.0.1` is a free one that isn't in the compose file, because the proxy sees by the port which part of the app you want.
 - Docker gives a new volume to root. If the app doesn't run as root, make its new volumes from this run writable, or it can't save anything.
@@ -168,9 +168,11 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - In someone's own browser this can't work. With `--manual`, suggest the address of the sandbox instead. If the app still uses its own one, warn and ask before the first step.
 - If the pages need a port that isn't in the compose file, say so in the error.
 
-**Apps that only speak HTTPS.** The proxy starts with plain HTTP (using `connection_strategy = "lazy"` so TLS servers don't hang during `accept()`). If a container answers with a `400`, a redirect to `https://`, or no answer, `addon.py` probes once whether TLS works there and switches that container to HTTPS.
+**Apps that only speak HTTPS.** The proxy starts with plain HTTP. If a container answers with a `400`, a redirect to `https://`, or no answer, `addon.py` probes once whether TLS works there and switches that container to HTTPS.
 
-- Certificate verification is off (`ssl_insecure = True`), which is fine because `server_connect` only allows containers of this run.
+- Certificate verification is off (`ssl_insecure = True`), because apps make their own certificate. That is fine, because we don't need a certificate to know who answers: every connection, also the one that tries TLS, goes to an address that `find()` looked up and that is inside the network of the app. `server_connect` refuses all others.
+- The app still sees the name of its container in the handshake (SNI) and not its address, because it can choose its certificate or its page by that name.
+- Remember HTTPS by the name and port of a container. An app that starts again can get another address.
 - The browser and `curl` commands still use `http://`: the proxy rewrites `Origin` and `Referer` to `https://` going in, and `Location` and `Access-Control-Allow-Origin` to `http://` coming out, and marks replay responses with `X-Unlatched-Https: 1`.
 - Ports `443` and `8443` (`HTTPS_PORTS`) are left out when choosing what to open only if the same service also has another web port, because they almost always serve the same pages. If another service has a web port, unlatched asks which one to open. If the plain port redirects to HTTPS on another port, the error tells the user to choose that port with `--port`.
 
@@ -323,7 +325,7 @@ Some apps trust a reverse proxy in front of them to do the login, and believe a 
 - Every check needs both sides: it finds the bug in `leaky` (or in `tight/trusting.yml` for check 7, because a new bug in `leaky` means the example on the website has to change too) and stays silent on `tight`. A false alarm is as serious as a missed bug.
 - `tight` includes the hard cases: 200 for unknown paths, a login page that returns 200, public pages, and responses that change on every request.
 - Sandbox tests prove that the app can't reach the internet, DNS or a service on the host, and that cleanup also works after Ctrl+C and after a crash.
-- Sandbox tests must also show where our own containers can go, not only the app. The proxy must send nothing to another app with the same name.
+- Sandbox tests must also show where our own containers can go, not only the app. The proxy must send nothing to another app with the same name, and with HTTPS not even a handshake.
 - Compose tests cover each row of the table above, including symlinks that lead outside the folder, a refused `include:` and addresses of the real app.
 - If a test fails, fix the cause. Don't loosen a check or change the expected result without asking.
 

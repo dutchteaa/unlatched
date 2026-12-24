@@ -122,7 +122,8 @@ class Unlatched:
         self.places = {host: tuple(container) for host, container in places.items()}
         # We are also on a normal network, so only connect inside the network of the app.
         self.network = ipaddress.ip_network(os.environ["UNLATCHED_NETWORK"])
-        self.checked = set()  # addresses of the app that we looked up, and that are in there
+        # Addresses of the app that we looked up and that are in there, each with its name.
+        self.checked: dict[tuple[str, int], str] = {}
         self.canary = os.environ["UNLATCHED_CANARY"]
         self.files = {
             "/__unlatched__/canary.txt": ("text/plain; charset=utf-8", self.canary.encode()),
@@ -137,28 +138,24 @@ class Unlatched:
     def running(self):
         from mitmproxy import ctx  # only exists inside the proxy container
 
-        # Apps often make their own certificates. Turning off verification is safe here because
-        # server_connect only lets the proxy talk to containers in our own network.
+        # Apps often make their own certificates. Turning off verification is safe here, because we
+        # don't use it to know who answers: `find` only accepts addresses in the network of the app.
         ctx.options.ssl_insecure = True
-        # Don't open a plain connection to the app before requestheaders can switch it to HTTPS:
-        # servers that do their TLS handshake during accept() would block on that silent socket.
-        ctx.options.connection_strategy = "lazy"
-
-    def _allowed(self, address: tuple[str, int] | None) -> bool:
-        return address in (self.upstream, *self.places.values())
 
     async def speaks_tls(self, container: tuple[str, int]) -> bool:
         """Try one TLS handshake with a container in this run."""
-        if not self._allowed(container):
+        address = await self.find(container)
+        if not address:
             return False
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         try:
             _, writer = await asyncio.wait_for(
-                asyncio.open_connection(*container, ssl=context), timeout=PROBE_TIMEOUT
+                asyncio.open_connection(*address, ssl=context, server_hostname=container[0]),
+                timeout=PROBE_TIMEOUT,
             )
-        except (OSError, TimeoutError):
+        except (OSError, TimeoutError, ValueError):  # a strange name can't be in a handshake
             return False
         writer.close()
         with suppress(OSError, TimeoutError):
@@ -185,8 +182,11 @@ class Unlatched:
     async def find(self, container):
         """Return the address of a container, or None if it is not clear that it is in the sandbox.
 
-        A name is not enough. If the app stops, the same name can lead to the user's live app.
+        A name is not enough. If the app stops, the same name can lead to the user's live app. So
+        everything that connects has to use the address from here.
         """
+        if container not in (self.upstream, *self.places.values()):
+            return None
         try:
             found = await asyncio.get_running_loop().getaddrinfo(
                 *container, family=socket.AF_INET, type=socket.SOCK_STREAM
@@ -198,7 +198,7 @@ class Unlatched:
             ipaddress.ip_address(ip) not in self.network for ip, _ in addresses
         ):
             return None
-        self.checked.add(addresses[0])
+        self.checked[addresses[0]] = container[0]
         return addresses[0]
 
     async def requestheaders(self, flow):
@@ -275,6 +275,9 @@ class Unlatched:
         # name, because someone else could have that name by now.
         if data.server.address not in self.checked:
             data.server.error = "unlatched only connects to the app in the sandbox"
+            return
+        # An app with HTTPS can choose its certificate by this name. Without it, it sees none.
+        data.server.sni = self.checked[data.server.address]
 
     async def responseheaders(self, flow):
         container = flow.metadata.get("container")

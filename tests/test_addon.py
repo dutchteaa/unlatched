@@ -412,6 +412,58 @@ def test_each_container_remembers_its_own_scheme(proxy, monkeypatch):
     assert ask(proxy, "localhost:8000")[0].request.scheme == "https"
 
 
+@pytest.fixture
+def handshakes(monkeypatch):
+    """Every connection for a handshake: where it goes, and the name that it asks for."""
+    made = []
+
+    async def open_connection(host, port, *, ssl, server_hostname=None):
+        made.append(((host, port), server_hostname or host))
+        return None, SimpleNamespace(close=lambda: None, wait_closed=closed)
+
+    async def closed():
+        pass
+
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+    return made
+
+
+def test_the_tls_handshake_goes_to_the_address_that_we_checked(proxy, handshakes):
+    assert asyncio.run(proxy.speaks_tls(("web", 80)))
+    # The app can choose its certificate by name, so it still has to see the name.
+    assert handshakes == [(("172.30.0.3", 80), "web")]
+
+
+@pytest.mark.parametrize("addresses", [["172.17.0.1"], ["172.30.0.3", "192.168.1.10"], []])
+def test_the_tls_handshake_never_follows_a_name_out_of_the_sandbox(
+    proxy, dns, handshakes, addresses
+):
+    dns["web"] = addresses
+    # The whole way: a request without an answer is what makes the proxy try a handshake.
+    flow, _ = ask(proxy, HOST)
+    fail(proxy, flow)
+    assert handshakes == []
+    assert proxy.schemes == {}
+
+
+def test_an_https_app_that_starts_again_on_another_address_is_still_https(proxy, dns, handshakes):
+    first, _ = ask(proxy, HOST)
+    assert answer(proxy, first, 400).status_code == 502
+    dns["web"] = ["172.30.0.9"]
+    again, _ = ask(proxy, HOST)
+    assert (again.request.scheme, again.request.host) == ("https", "172.30.0.9")
+    assert len(handshakes) == 1
+
+
+def test_an_https_app_sees_its_own_name_and_not_its_address(proxy):
+    ask(proxy, HOST)
+    ask(proxy, "localhost:8000")
+    for address, name in ((("172.30.0.3", 80), "web"), (("172.30.0.4", 5000), "api")):
+        server = SimpleNamespace(address=address, sni=address[0], error=None)
+        proxy.server_connect(SimpleNamespace(server=server))
+        assert (server.sni, server.error) == (name, None)
+
+
 def test_the_tls_handshake_never_connects_outside_the_sandbox(proxy, monkeypatch):
     async def forbidden(*args, **kwargs):
         raise AssertionError("connected outside the sandbox")
@@ -591,13 +643,10 @@ def test_websocket_upgrades_work_on_https_containers(proxy):
 
 def test_the_addon_turns_off_upstream_certificate_checks_in_mitmproxy(proxy, monkeypatch):
     fake = ModuleType("mitmproxy")
-    fake.ctx = SimpleNamespace(
-        options=SimpleNamespace(ssl_insecure=False, connection_strategy="eager")
-    )
+    fake.ctx = SimpleNamespace(options=SimpleNamespace(ssl_insecure=False))
     monkeypatch.setitem(sys.modules, "mitmproxy", fake)
     proxy.running()
     assert fake.ctx.options.ssl_insecure is True
-    assert fake.ctx.options.connection_strategy == "lazy"
 
 
 # --- Canary -----------------------------------------------------------------
