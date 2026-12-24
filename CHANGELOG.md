@@ -7,6 +7,8 @@
 - Works with compose files that use `build:` without an `image:` line, using the image you built with `docker compose build`. unlatched never builds apps itself, and warns that copied files such as `.env` can be inside the image.
 - Tests apps and other web ports that only speak HTTPS, including ones with a self-signed certificate. The sandbox handles HTTPS, so you open the app and run the `curl` commands with `http://`. If pages try to load scripts or requests from a full `https://` address of the app, the report warns that the test is not complete (exit code `2`, unless something was found).
 - Saves `unlatched-help.md` when the automatic browser can't get into an app, with the steps it took and without passwords, settings or addresses, so you can share it when asking for help.
+- Refuses a compose file that gives a service, `container_name` or alias the name of one of unlatched's own containers, such as `unlatched-proxy`. Before, a part of the test could go wrong without a warning.
+- The report and the help file are only readable by you, also if there was an older one that others could open. If there is a link with that name, unlatched replaces it, and no longer writes to the file behind it.
 
 ## 0.2.3 - 2026-12-24
 

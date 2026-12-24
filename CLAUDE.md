@@ -143,6 +143,7 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - Refuse files with a top-level `include:`, and check this in the raw YAML before calling Compose. An included file loads the `.env` from its own folder, even with the command above.
 - `--no-env-resolution` keeps service-level `env_file:` entries from being read. List them and ask for test values too.
 - Refuse a service that is named after an address, such as `172.17.0.1`, `127.1`, `2886795265` or `localhost`. Compose accepts those, but they don't lead to the container.
+- Refuse a service, `container_name` or network alias with the name of one of our own containers (`OUR_NAMES`), also with capitals. The browser finds our proxy by its name, and otherwise it could end up at the app without us recording it.
 - Refuse an `--env-file` that is the app's own `.env`, or one that is listed in `env_file`, because it holds real secrets (rule 3).
 
 **Building the sandbox version.** Copy only these service keys: `image`, `command`, `entrypoint`, `environment`, `expose`, `healthcheck`, `depends_on`, `working_dir`, `user`, `tmpfs`, `shm_size`, `ulimits`. Handle the rest like this:
@@ -304,7 +305,7 @@ Some apps trust a reverse proxy in front of them to do the login, and believe a 
 - If the app speaks HTTPS itself, say so (the sandbox handles HTTPS, so `curl` commands start with `http://`). If pages tried to load scripts, pictures or requests from a full `https://` address of the app, warn that the test is not complete and list up to 3 of them. In JSON, these are `https` and `not_loaded` (`format` stays `2`).
 - Replace credentials with `<your-session-cookie>` or similar, in every output format.
 - Text from an app can have control characters that change the user's terminal. Use `printable` before showing it.
-- Save the report as `unlatched-report.md` and `unlatched-report.json` in this folder or the one from `--output`, readable only by the user. The JSON also has every tested address, the version of each image, and which check a finding comes from.
+- Save the report as `unlatched-report.md` and `unlatched-report.json` in this folder or the one from `--output`, readable only by the user. Always write a new file and put it in the place of the old one (`save_private`): an old file can be open for others, and a link can lead to any other file of the user. The JSON also has every tested address, the version of each image, and which check a finding comes from.
 - `--keep` leaves the sandbox running so the `curl` commands work. `unlatched clean` removes leftovers.
 - Show which other servers the app looked up, and which ones its pages load something from. This is information and never a finding: it doesn't change the exit code, and the text doesn't say that it is bad. Say what we can't see: servers with a fixed address, and what the app only does after a while. No lookups means "looked up no names during this test", never "contacts nobody".
 - If something is confirmed, tell the user to first look in the settings and the documentation if it is meant to be open, because confirmed doesn't mean that it is a mistake. If it isn't, they can report it privately to the project. Link to its security policy if known. Don't suggest a public issue.

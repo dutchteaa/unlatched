@@ -21,6 +21,9 @@ OUTSIDE_NETWORK = "outside"
 PROXY_SERVICE = "unlatched-proxy"
 PROXY_PORT = 8080
 DNS_SERVICE = "unlatched-dns"
+# If the app answers to one of these, our own containers can end up there by mistake. DNS doesn't
+# see capitals. The long ones are what Docker calls the containers of a run, such as the browser.
+OUR_NAMES = re.compile(rf"({PROXY_SERVICE}|{DNS_SERVICE}|unlatched-[0-9a-f]{{12}}-.*)", re.I)
 RECORDING_NAME = "requests.jsonl"
 LOOKUPS_NAME = "lookups.jsonl"
 COPIES_NAME = "files"
@@ -184,6 +187,12 @@ def build_sandbox(
                 f"The service name `{name}` is also an address, and that can lead to your real app "
                 "or another server. Rename it first."
             )
+        for other in (name, *_aliases(original)):
+            if OUR_NAMES.fullmatch(other):
+                raise ComposeError(
+                    f"The name `{other}` of service `{name}` is one of unlatched itself. Rename it "
+                    "first."
+                )
         if not original.get("image"):
             raise ComposeError(
                 f"Service `{name}` is built from source. Build it first with "
@@ -604,7 +613,6 @@ def add_proxy(
     `user` is the "uid:gid" of the person who runs unlatched. The recordings hold working
     sessions, so the proxy writes them as that person into a folder nobody else can open.
     """
-    _refuse_our_name(compose, PROXY_SERVICE)
     labels = {LABEL: run_id}
     service, service_port = entry
     proxy = {
@@ -656,11 +664,6 @@ def add_proxy(
     }
 
 
-def _refuse_our_name(compose: dict, name: str) -> None:
-    if name in compose["services"]:
-        raise ComposeError(f"The service name `{name}` is reserved. Rename it first.")
-
-
 def _our_mount(source: Path, target: str) -> dict:
     return {
         "type": "bind",
@@ -679,7 +682,6 @@ def add_dns(compose: dict, *, run_id: str, script: Path, notes: Path, user: str)
     The proxy could do this too, but that one is also on a normal network. One mistake there would
     send the names to the internet. A container without a way out can't make that mistake.
     """
-    _refuse_our_name(compose, DNS_SERVICE)
     dns = {
         "image": PROXY_IMAGE,  # it has Python, and it is already downloaded
         "user": user,
