@@ -245,6 +245,7 @@ class AutomaticBrowser:
         self.answers: queue.Queue = queue.Queue()
         self.contacted: set[str] = set()  # other servers that the pages load something from
         self.asked: set[str] = set()  # the ones in `places` that the pages asked for
+        self.not_loaded: set[str] = set()  # what the pages asked for with https:// on our address
 
     def __enter__(self):
         with self.log.open("w") as log:
@@ -279,6 +280,7 @@ class AutomaticBrowser:
         answer = self._send({"do": command, **values}, timeout)
         self.contacted.update(answer.pop("contacted", []))
         self.asked.update(answer.pop("asked", []))
+        self.not_loaded.update(answer.pop("not_loaded", []))
         # The app wanted a new password for this account, so it now has ours.
         self.user = answer.pop("changed", self.user)
         self.names = answer.pop("names", self.names)

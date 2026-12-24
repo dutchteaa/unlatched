@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Protocol
 
 from unlatched import automatic, sandbox
+from unlatched.addon import HTTPS_HEADER
 from unlatched.automatic import AutomaticBrowser, SetupCode, StrangerCheck, find_setup_code
 from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
@@ -169,7 +170,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             person.show(f"\nThe app keeps running on http://{public}")
             if parts.own:
                 person.show("Only use the commands from the report there.")
-                _show_other_place(person, parts.own)
+                _show_other_place(person, parts.link(parts.own))
             else:
                 _show_tunnel(person, port)
             person.show(f"Remove it with: unlatched clean {run_id}")
@@ -210,13 +211,32 @@ class Parts:
         if self.own:
             return False
         ports, others = own_ports(self.project, self.entry), other_ports(self.project, self.entry)
-        self.own = find_own_address(Replayer(self.url), self.settings, ports, others, asked)
+        own = find_own_address(Replayer(self.url), self.settings, ports, others, asked)
+        # Without a port, an https address can look like the one of another part on port 80.
+        self.own = own if self.places.get(own) == self.entry else None
         return bool(self.own)
 
     def way_out(self) -> str | None:
         """Return where the app can send someone's own browser, if that is not the sandbox."""
         ports = [*own_ports(self.project, self.entry), *other_ports(self.project, self.entry)]
-        return find_way_out(Replayer(self.url), self.settings, ports)
+        host = find_way_out(Replayer(self.url), self.settings, ports)
+        return self.link(host) if host else None
+
+    def https(self) -> list[str]:
+        """List the addresses of the parts that speak HTTPS themselves. The proxy tells us."""
+        replayer = Replayer(self.url)
+        parts = {self.entry: "/", **{self.places[h]: f"http://{h}/" for h in self.ready}}
+        answers = {container: replayer.get(address, []) for container, address in parts.items()}
+        places = {self.url.removeprefix("http://"): self.entry, **self.places}
+        return [
+            host
+            for host, container in places.items()
+            if (answer := answers.get(container)) and answer.header(HTTPS_HEADER)
+        ]
+
+    def link(self, host: str) -> str:
+        """Write this address the way the app itself uses it."""
+        return f"{'https' if host in self.https() else 'http'}://{host}"
 
     @property
     def others(self) -> dict[str, tuple[str, int]]:
@@ -299,6 +319,7 @@ class _Test:
         with contextlib.ExitStack() as stack:
             visitor = self.get_in(stack)
             replayer = Replayer(f"http://127.0.0.1:{self.port}")
+            https = self.parts.https()
             recorded = self.recording.split()
             self.person.show("\nAsking for the same pages without a login...")
             code = visitor.setup_code.code
@@ -357,6 +378,8 @@ class _Test:
             untested_ports=untested,
             well_known_only_ports=only_looked_at,
             crashed=crashed,
+            https=https,
+            not_loaded=sorted(visitor.not_loaded),
             own=visitor.own or "",
             setup_code=code,
         )
@@ -457,6 +480,10 @@ class ByBrowser:
     def contacted(self) -> list[str]:
         return server_names(self.browser.contacted)
 
+    @property
+    def not_loaded(self) -> set[str]:
+        return self.browser.not_loaded
+
     def do(self, command: str, **values) -> dict:
         answer = self.browser.do(command, **values)
         if not answer["ok"]:
@@ -488,20 +515,22 @@ class ByBrowser:
         """Get ready what the pages ask for. Return True if that changed something."""
         new = self.parts.wait_for(self.browser.asked)
         if new:
-            self.person.show(f"\nIts pages also use {', '.join(f'http://{host}' for host in new)}.")
+            self.person.show(f"\nIts pages also use {', '.join(map(self.parts.link, new))}.")
         moved = self.browser.asked and self.parts.find_own(self.browser.asked)
         if moved:
             self.show_own()
         return bool(new or moved)
 
     def show_own(self) -> None:
-        self.person.show(f"\nThis app uses http://{self.own} as its own address. The automatic")
+        own = self.parts.link(self.own)
+        self.person.show(f"\nThis app uses {own} as its own address. The automatic")
         self.person.show("browser opens that one inside the sandbox, not on this machine.")
 
     def get_in(self) -> None:
         self.look_for_setup_code()
         self.person.show("\nOpening the app as a new visitor...")
-        self.do("start over", address=self.own, setup_code=self.setup_code.code)
+        code, https = self.setup_code.code, self.parts.https()
+        self.do("start over", address=self.own, setup_code=code, https=https)
         self.recording.start(BEFORE_LOGIN)
         setup = self.do("before")["setup"]
         self.person.show("Trying to get in...")
@@ -552,6 +581,7 @@ class ByHand:
 
     name = "you, in your own browser"
     contacted = None  # we can't see what someone's own browser loads from other servers
+    not_loaded = ()  # the same, but then they see it themselves
     own = None  # someone's own browser always uses the address of the sandbox
     names = ()  # we don't know what the user called their account
 
@@ -718,7 +748,7 @@ def _get_ready(person: Person, compose: dict, options: Options) -> None:
 
 
 def _show_other_place(person: Person, own: str) -> None:
-    person.show(f"Careful: this app can send your browser to http://{own}. That is not")
+    person.show(f"Careful: this app can send your browser to {own}. That is not")
     person.show("the sandbox, and it can be your real app.")
 
 
