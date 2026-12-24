@@ -22,7 +22,7 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 
 ## What the app can reach
 
-Nothing outside the sandbox. The app can't reach the internet, your network or services on your computer. The automatic browser is locked in too.
+Nothing outside the sandbox. The app can't reach the internet, your network or services on your computer. The automatic browser is locked in too. And unlatched itself only sends requests to the containers of this test, also if the app stops halfway.
 
 unlatched tests this before it starts an app. If your version of Docker can't isolate it, unlatched stops and tells you to update.
 
@@ -55,5 +55,7 @@ Some apps can't work with these limits. unlatched then shows the last messages o
 **The app needs files of yours.** Folders are empty in the sandbox. Small config files next to the compose file are copied.
 
 **The compose file uses `build`.** Run `docker compose build` first, and then run unlatched again. unlatched never builds apps itself, because a build runs the app's code with internet access, outside the sandbox. Before starting, unlatched names the local image and the date it was built: check that name, because two folders with the same name produce the same image name. Everything your Dockerfile copied is inside that image, so maybe also a real `.env`; unlatched warns you instead of stopping, and you can put `.env` in `.dockerignore` and build again. If your image has another name than Compose normally gives it (such as `myapp_web` with `COMPOSE_COMPATIBILITY`), add an `image:` line with that name to the compose file.
+
+**A service is named after an address**, such as `192.168.1.10` or `localhost`. unlatched refuses this, because that name can lead to a real app. Give the service another name.
 
 **The compose file uses `include`.** unlatched refuses this, because the included file can load a real `.env` file. Put everything in one file.

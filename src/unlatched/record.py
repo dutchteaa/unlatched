@@ -7,6 +7,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from unlatched.compose import DNS_SERVICE, PROXY_SERVICE
+
 REPLAYABLE_METHODS = ("GET", "HEAD")
 
 CHANGES = "can change something"
@@ -140,7 +142,9 @@ def load_lookups(path: Path, run_id: str, own_names: set[str]) -> dict[str, list
             continue
         # Docker calls a container `unlatched-<run>-<service>-<number>.<network>`.
         container = re.match(rf"unlatched-{run_id}-(.+)-\d+\.", entry["who"])
-        found.setdefault(container[1] if container else "another container", set()).add(name)
+        service = container[1] if container else "another container"
+        if service not in (PROXY_SERVICE, DNS_SERVICE):  # what we ask says nothing about the app
+            found.setdefault(service, set()).add(name)
     services = {service: server_names(names) for service, names in sorted(found.items())}
     return {service: names for service, names in services.items() if names}
 

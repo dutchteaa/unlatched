@@ -394,8 +394,8 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
         up()
 
 
-def _dns_address(run_id: str, timeout: float = 15) -> str:
-    """Wait until our DNS server is ready, and return its address."""
+def _dns_address(run_id: str, timeout: float = 15) -> ipaddress.IPv4Interface:
+    """Wait until our DNS server is ready. Return its address, with the network of the app."""
     deadline = time.monotonic() + timeout
     while not lookups_file(run_id).exists():
         if time.monotonic() > deadline or "exited" in _states(run_id, DNS_SERVICE):
@@ -405,8 +405,12 @@ def _dns_address(run_id: str, timeout: float = 15) -> str:
         *("ps", "--quiet", "--filter", f"label={LABEL}={run_id}"),
         *("--filter", f"label=com.docker.compose.service={DNS_SERVICE}"),
     ).split()
-    form = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"
-    return docker("inspect", "--format", form, container)
+    form = "{{range .NetworkSettings.Networks}}{{.IPAddress}}/{{.IPPrefixLen}}{{end}}"
+    with contextlib.suppress(ValueError):
+        address = ipaddress.IPv4Interface(docker("inspect", "--format", form, container))
+        if address.network.prefixlen:  # 0 would mean every address in the world
+            return address
+    raise SandboxError("Can't tell which network Docker gave to the app.")
 
 
 def _make_volumes_writable(run_id: str) -> None:

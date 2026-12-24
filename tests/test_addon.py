@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import socket
 import sys
 import zlib
 from pathlib import Path
@@ -78,9 +79,25 @@ def proxy(monkeypatch, tmp_path):
     )
     monkeypatch.setenv("UNLATCHED_CANARY", CANARY)
     monkeypatch.setenv("UNLATCHED_RECORDING", str(tmp_path / "requests.jsonl"))
+    monkeypatch.setenv("UNLATCHED_NETWORK", "172.30.0.0/16")
     addon = Unlatched()
     yield addon
     addon.recording.close()
+
+
+@pytest.fixture(autouse=True)
+def dns(monkeypatch):
+    """The addresses that Docker knows. A test can change them."""
+    names = {"web": ["172.30.0.3"], "api": ["172.30.0.4"]}
+
+    def getaddrinfo(name, port, *args, **kwargs):
+        if name not in names:
+            raise socket.gaierror("no such name")
+        kind = socket.AF_INET, socket.SOCK_STREAM, 6, ""
+        return [(*kind, (address, port)) for address in names[name]]
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    return names
 
 
 class Request(SimpleNamespace):
@@ -99,7 +116,7 @@ def ask(proxy, host, method="GET", path="/notes?a=1", **headers):
     request.headers = Headers({"Host": host, **headers})
     request.get_content = lambda strict: b""
     flow = SimpleNamespace(id=host, metadata={}, request=request, response=None)
-    proxy.requestheaders(flow)
+    asyncio.run(proxy.requestheaders(flow))
     proxy.request(flow)
     lines = [json.loads(line) for line in Path(proxy.recording.name).read_text().splitlines()]
     return flow, [line["path"] for line in lines if "path" in line]
@@ -134,13 +151,15 @@ class Headers(dict):
 @pytest.mark.parametrize("host", ["127.0.0.1:4000", "localhost:3000", "live.example.com", ""])
 def test_most_requests_go_to_the_part_that_we_open(proxy, host):
     flow, recorded = ask(proxy, host)
-    assert (flow.request.host, flow.request.port) == ("web", 80)
+    assert (flow.request.host, flow.request.port) == ("172.30.0.3", 80)
+    # The app must see the address that the browser used.
+    assert flow.request.headers["Host"] == host
     assert recorded == ["/notes?a=1"]
 
 
 def test_an_address_of_another_part_leads_to_its_own_container(proxy):
     flow, recorded = ask(proxy, "localhost:8000")
-    assert (flow.request.host, flow.request.port) == ("api", 5000)
+    assert (flow.request.host, flow.request.port) == ("172.30.0.4", 5000)
     # The app must see the address that the browser used.
     assert flow.request.headers["Host"] == "localhost:8000"
     assert recorded == ["http://localhost:8000/notes?a=1"]
@@ -152,18 +171,75 @@ def test_the_question_that_a_browser_asks_first_is_not_a_request_of_the_app(prox
     assert len(ask(proxy, "localhost:8000", "OPTIONS")[1]) == 1
 
 
-@pytest.mark.parametrize("tls", [False, True])
-def test_the_proxy_only_connects_to_the_parts_of_the_app(proxy, tls):
-    def problem(*address):
-        data = SimpleNamespace(server=SimpleNamespace(address=address, tls=tls, error=None))
-        proxy.server_connect(data)
-        return data.server.error
+def problem(proxy, *address):
+    """Return why the proxy doesn't connect to this address, if it doesn't."""
+    data = SimpleNamespace(server=SimpleNamespace(address=address, error=None))
+    proxy.server_connect(data)
+    return data.server.error
 
-    assert problem("web", 80) is None
-    assert problem("api", 5000) is None
-    assert problem("api", 22)
-    assert problem("192.0.2.1", 80)
-    assert problem("192.0.2.1", 443)
+
+def test_the_proxy_only_connects_to_the_parts_of_the_app(proxy):
+    # Nothing before we looked up where a part is.
+    assert problem(proxy, "172.30.0.3", 80)
+    ask(proxy, HOST)
+    ask(proxy, "localhost:8000")
+    assert problem(proxy, "172.30.0.3", 80) is None
+    assert problem(proxy, "172.30.0.4", 5000) is None
+    assert problem(proxy, "172.30.0.4", 22)
+    assert problem(proxy, "192.0.2.1", 80)
+    assert problem(proxy, "192.0.2.1", 443)
+    # A name can lead to another address by the time that someone looks it up again.
+    assert problem(proxy, "web", 80)
+
+
+@pytest.mark.parametrize(
+    "addresses",
+    [
+        ["172.17.0.1"],  # the live app on this machine
+        ["192.168.1.10"],
+        ["127.0.0.1"],
+        ["172.31.0.3"],
+        ["172.30.0.3", "192.168.1.10"],  # not clear which one it is
+        [],
+    ],
+)
+def test_a_name_that_leads_outside_the_sandbox_is_not_followed(proxy, dns, addresses):
+    dns["web"] = addresses
+    flow, recorded = ask(proxy, HOST)
+    assert problem(proxy, flow.request.host, flow.request.port)
+    for address in addresses:
+        assert problem(proxy, address, 80)
+    # It stays in the recording, as a request that nobody answered.
+    assert recorded == ["/notes?a=1"]
+
+
+def test_an_app_that_stopped_is_not_looked_for_somewhere_else(proxy, dns):
+    ask(proxy, HOST)
+    del dns["web"]
+    flow, _ = ask(proxy, HOST)
+    assert problem(proxy, flow.request.host, flow.request.port)
+
+
+def test_an_app_that_starts_again_can_have_another_address(proxy, dns):
+    ask(proxy, HOST)
+    dns["web"] = ["172.30.0.9"]
+    flow, _ = ask(proxy, HOST)
+    assert flow.request.host == "172.30.0.9"
+    assert problem(proxy, "172.30.0.9", 80) is None
+
+
+def test_our_own_files_need_no_app(proxy, dns):
+    dns.clear()
+    request = Request(host="web", port=80, method="GET", path="/__unlatched__/canary.txt")
+    request.headers = Headers({"Host": HOST})
+    asyncio.run(proxy.requestheaders(SimpleNamespace(id="1", metadata={}, request=request)))
+    assert request.host == "web"
+
+
+def test_without_the_network_of_the_app_there_is_no_proxy(proxy, monkeypatch):
+    monkeypatch.delenv("UNLATCHED_NETWORK")
+    with pytest.raises(KeyError):
+        Unlatched()
 
 
 # --- HTTPS containers -------------------------------------------------------
@@ -317,7 +393,7 @@ def test_our_own_canary_files_do_not_mark_the_app_as_plain(proxy, monkeypatch):
     )
     request.headers = Headers({"Host": HOST})
     ours = SimpleNamespace(id="ours", metadata={}, request=request, response=None)
-    proxy.requestheaders(ours)
+    asyncio.run(proxy.requestheaders(ours))
     # Simulate mitmproxy calling responseheaders for a response set in request().
     answer(proxy, ours, 200, CANARY)
     first, _ = ask(proxy, HOST)

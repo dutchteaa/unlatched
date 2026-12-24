@@ -110,6 +110,11 @@ def test_names_that_are_not_another_server_are_left_out(tmp_path, name):
     assert load(tmp_path, entry(name), own=["my.cache"]) == {}
 
 
+def test_the_questions_of_our_own_containers_are_left_out(tmp_path):
+    ours = [entry("live.example.org", name) for name in ("unlatched-proxy", "unlatched-dns")]
+    assert load(tmp_path, *ours, entry("a.example.org")) == {"web": ["a.example.org"]}
+
+
 def test_an_unknown_container_is_not_hidden(tmp_path):
     found = load(tmp_path, {"name": "a.example.org", "who": "172.18.0.9"})
     assert found == {"another container": ["a.example.org"]}

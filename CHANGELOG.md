@@ -7,6 +7,15 @@
 - Works with compose files that use `build:` without an `image:` line, using the image you built with `docker compose build`. unlatched never builds apps itself, and warns that copied files such as `.env` can be inside the image.
 - Tests apps and other web ports that only speak HTTPS, including ones with a self-signed certificate. The sandbox handles HTTPS, so you open the app and run the `curl` commands with `http://`. If pages try to load scripts or requests from a full `https://` address of the app, the report warns that the test is not complete (exit code `2`, unless something was found).
 
+## 0.2.3 - 2026-12-24
+
+**Please update. All earlier versions could go on testing a real app of yours.** If the app in the sandbox stopped during the test, unlatched could continue with another app on your network that has the same name and port. There it did what it does with every app: open pages, make an account or log in, save test data, upload small files, and try a few well-known logins. An address as the name of a service, such as `192.168.1.10`, had the same result, also if nothing stopped.
+
+Do you have a real app with the same name and port as one that you tested? Then look in it for an account called `unlatched` or `guest` with a code behind it, and for things with a name such as `unlatched-3f9c1a7e`. You can remove those. If a password doesn't work anymore, unlatched may have changed it, so set a new one.
+
+- Only sends requests to the containers of the test itself. If the app stops, unlatched doesn't look for it anywhere else.
+- Refuses a compose file with a service that is named after an address, such as `192.168.1.10` or `localhost`.
+
 ## 0.2.2 - 2026-12-24
 
 - Stops before it starts an app if a filter in Linux (`rp_filter`) is off, and shows the command that turns it on. Without that filter, an app in the sandbox could send packets to services on your computer. It never got an answer.
