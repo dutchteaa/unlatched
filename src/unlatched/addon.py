@@ -135,6 +135,9 @@ class Unlatched:
         # Apps often make their own certificates. Turning off verification is safe here because
         # server_connect only lets the proxy talk to containers in our own network.
         ctx.options.ssl_insecure = True
+        # Don't open a plain connection to the app before requestheaders can switch it to HTTPS:
+        # servers that do their TLS handshake during accept() would block on that silent socket.
+        ctx.options.connection_strategy = "lazy"
 
     def _allowed(self, address: tuple[str, int] | None) -> bool:
         return address in (self.upstream, *self.places.values())
@@ -246,21 +249,28 @@ class Unlatched:
 
     async def responseheaders(self, flow):
         container = flow.metadata.get("container")
-        if not flow.metadata["ours"] and container and container not in self.schemes:
+        if (
+            not flow.metadata["ours"]
+            and not flow.metadata["https"]
+            and container
+            and self.schemes.get(container) != "http"
+        ):
             if not _is_no_use(flow.response):
-                self.schemes[container] = "http"
+                self.schemes.setdefault(container, "http")
             elif await self._check_https(container, had_answer=True):
                 # Tell whoever is waiting to ask again; the next request will use HTTPS.
                 flow.metadata["retry_https"] = True
                 return
         # Never let an app forge our marker header.
         flow.response.headers.pop(HTTPS_HEADER, None)
-        if flow.metadata["https"] and "Location" in flow.response.headers:
+        if flow.metadata["https"]:
             host = flow.request.headers.get("Host", "").lower()
             own_hosts = {h for h in (host, *self.places) if h}
-            flow.response.headers["Location"] = _rewrite_scheme(
-                flow.response.headers["Location"], "https", "http", own_hosts
-            )
+            for name in ("Location", "Access-Control-Allow-Origin"):
+                if name in flow.response.headers:
+                    flow.response.headers[name] = _rewrite_scheme(
+                        flow.response.headers[name], "https", "http", own_hosts
+                    )
         self.record(
             flow,
             status=flow.response.status_code,
