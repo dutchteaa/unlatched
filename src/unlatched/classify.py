@@ -150,7 +150,9 @@ def _words(text: str, ignore: list[str]) -> list[str]:
 def came_with_the_app(answer: Answer, started: float) -> bool:
     """Tell if this file can't hold the user's data, because it is older than the sandbox."""
     kind = answer.header("Content-Type").partition(";")[0].strip().lower()
-    if kind == "text/css" or kind.endswith("javascript") or kind.startswith("font/"):
+    if kind in ("text/css", "application/wasm"):
+        return True
+    if kind.endswith("javascript") or kind.startswith("font/"):
         return True
     try:
         modified = parsedate_to_datetime(answer.header("Last-Modified"))
