@@ -211,3 +211,20 @@ def test_the_browser_stops_when_the_time_of_the_run_is_up(tmp_path, monkeypatch)
         for command in ("slow", "fast"):
             assert browser.do(command) == {"ok": False, "why": TIME_IS_UP}
         assert limit.cut_short and removed
+
+
+def test_a_listing_can_come_after_a_lot_of_other_text():
+    for listing in ("<h1>Index of /files", '<a href="x">Parent Directory</a>', '<a href="../">'):
+        assert is_listing(page("<p>hello</p>" * 50_000 + listing + " \n"))
+
+
+BIG = ["<h1> ", "<h1>", " ", "<a ", "<a href=", "href=", "<a href=>", "<a href=..", ">", "<", "a"]
+
+
+@pytest.mark.parametrize("start", ["", "<h1>", "<a ", "<a href=", "<a href=>", '<a href="../'])
+def test_a_listing_is_found_fast_in_the_biggest_answer(start):
+    for piece in BIG:
+        text = start + piece * (5_000_000 // len(piece))
+        started = time.perf_counter()
+        is_listing(page(text))
+        assert time.perf_counter() - started < 5, piece
