@@ -170,7 +170,7 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 
 - Certificate verification is off (`ssl_insecure = True`), which is fine because `server_connect` only allows containers of this run.
 - The browser and `curl` commands still use `http://`: the proxy rewrites `Origin` and `Referer` to `https://` going in, and `Location` and `Access-Control-Allow-Origin` to `http://` coming out, and marks replay responses with `X-Unlatched-Https: 1`.
-- Ports `443` and `8443` (`HTTPS_PORTS`) are only chosen automatically if the app has no other web port, because next to another web port of the same container they almost always serve the same pages. If the plain port redirects to HTTPS on another port, the error tells the user to choose that port with `--port`.
+- Ports `443` and `8443` (`HTTPS_PORTS`) are left out when choosing what to open only if the same service also has another web port, because they almost always serve the same pages. If another service has a web port, unlatched asks which one to open. If the plain port redirects to HTTPS on another port, the error tells the user to choose that port with `--port`.
 
 **A code for the setup.** Some apps ask for a secret, token or code before anyone can do their setup. They save it in a file in their own container, and only their log says where. After the first look at the start page, `automatic.py` searches the logs for such a file, and gives the code to the automatic browser. With `--manual`, show the command that reads it.
 
