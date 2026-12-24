@@ -760,8 +760,11 @@ def save_report(report: Report, folder: Path) -> list[Path]:
     files = {"unlatched-report.md": to_markdown, "unlatched-report.json": to_json}
     paths = []
     for name, write in files.items():
-        path = folder / name
-        path.touch(mode=0o600)
-        path.write_text(write(report) + "\n")
-        paths.append(path)
+        paths.append(save_private(folder / name, write(report) + "\n"))
     return paths
+
+
+def save_private(path: Path, text: str) -> Path:
+    path.touch(mode=0o600)
+    path.write_text(text)
+    return path

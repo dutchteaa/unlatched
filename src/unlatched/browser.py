@@ -112,8 +112,27 @@ READ_FIELDS = (
       || /^(search|filter)/i.test(e.placeholder || ''),
     name: [e.name, e.id, e.placeholder, e.autocomplete, e.getAttribute('aria-label'),
       e.labels && e.labels[0] && e.labels[0].innerText].filter(Boolean).join(' '),
+    label: ((e.labels && e.labels[0] && e.labels[0].innerText) || e.getAttribute('aria-label')
+      || e.placeholder || e.name || '').trim(),
     options: e.tagName === 'SELECT' ? [...e.options].map(o => o.value) : [],
   }));
+}"""
+)
+
+# What a page says about the form that we just sent. The browser itself also has messages, such as
+# "Please fill out this field".
+READ_ERRORS = (
+    "() => {"
+    + VISIBLE
+    + """
+  const named = [...document.querySelectorAll(
+    "[role=alert], [aria-live=assertive], [class*=error i], [class*=invalid i], [class*=alert i]")];
+  // Only the innermost ones, because a whole page can have such a name too.
+  const texts = named.filter(e => visible(e) && !named.some(o => e !== o && e.contains(o)))
+    .map(e => e.innerText);
+  const wrong = [...document.querySelectorAll("input, textarea, select")]
+    .filter(e => visible(e) && !e.checkValidity()).map(e => e.validationMessage);
+  return [...new Set([...texts, ...wrong].map(text => (text || '').trim()).filter(Boolean))];
 }"""
 )
 
@@ -208,6 +227,8 @@ class Visitor:
 
     # The port inside the container for each published port, but not for the one that we open.
     container_ports: dict[str, int] = {}
+    sent = ()  # the addresses that got the last form, and their status
+    noting = False  # tell each step, for the file that people can share when we can't get in
     https_port = None  # the one of those where the pages send us with https://
     https = ()  # the addresses of the app, such as `localhost:8443`, where it speaks HTTPS itself
 
@@ -250,6 +271,8 @@ class Visitor:
         if blocked := response.headers.get("x-unlatched-blocked"):
             self.remember_part(blocked)
             self.remember_https_port(blocked)
+        if self.noting and response.request.method not in ("GET", "HEAD", "OPTIONS"):
+            self.sent.append((response.url, response.status))
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
             self.on_answer(response.request)
@@ -330,16 +353,55 @@ class Visitor:
 
     def open(self, address: str, page=None) -> bool:
         page = page or self.page
-        with suppress(Exception):
-            answer = page.goto(urljoin(self.base, address), wait_until="domcontentloaded")
+        answer, error = None, ""
+        try:
+            address = urljoin(self.base, address)
+            answer = page.goto(address, wait_until="domcontentloaded")
             # Some apps restart after their setup. The proxy answers 502 until they are back.
             while answer and answer.status in (502, 503) and self.patience > 0:
                 self.patience -= 1
                 page.wait_for_timeout(1000)
-                answer = page.goto(urljoin(self.base, address), wait_until="domcontentloaded")
+                answer = page.goto(address, wait_until="domcontentloaded")
             self.settle(page)
-            return True
-        return False
+        except Exception as problem:
+            error = re.search(r"net::\w+|$", str(problem))[0] or "it did not load"
+        if page == self.page:
+            status = answer and answer.status
+            blocked = answer and answer.headers.get("x-unlatched-blocked")
+            self.note(opened=address, status=status, blocked=blocked, error=error)
+        return not error
+
+    def note(self, **step):
+        """Tell what we just did. Not at the end, because then it is lost if this browser stops.
+
+        This has text of the app in it. help.py decides what a person may share.
+        """
+        if self.noting:
+            with suppress(Exception):
+                step = {key: value for key, value in step.items() if value is not None}
+                print(json.dumps({"step": {**step, "at": self.page.url}}), flush=True)
+
+    def lines(self) -> list[str]:
+        with suppress(Exception):
+            return self.page.locator("body").inner_text(timeout=1000).splitlines()
+        return []
+
+    def note_answer(self, pressed: str, before: list[str], **step):
+        """Tell what the app said about the form that we just sent."""
+        texts = []
+        with suppress(Exception):
+            texts = self.page.evaluate(READ_ERRORS)
+        # Without anything that looks like an error, it can be in whatever is new on the page.
+        texts = texts or [line for line in self.lines() if line.strip() and line not in before]
+        self.note(pressed=pressed, sent=self.sent, says=[t[:200] for t in texts[:3]], **step)
+
+    def label(self, control) -> str:
+        with suppress(Exception):
+            script = (
+                "e => (e.getAttribute('aria-label') || e.innerText || e.value || e.title).trim()"
+            )
+            return control.evaluate(script, timeout=1000)[:200]
+        return ""
 
     def controls(self, root=None):
         return self.read(CONTROLS, READ_CONTROLS, root)
@@ -366,12 +428,21 @@ class Visitor:
                     return info, control
         return None
 
-    def click(self, control) -> bool:
+    def click(self, control, sends: bool = False) -> bool:
+        # After the click it can be gone.
+        label = self.label(control) if self.noting else ""
+        before, self.sent = self.lines() if self.noting else [], []
+        clicked = False
         with suppress(Exception):
             control.click()
             self.settle()
-            return True
-        return False
+            clicked = True
+        failed = None if clicked else True
+        if self.noting and sends:
+            self.note_answer(label, before, failed=failed)
+        else:
+            self.note(pressed=label, failed=failed)
+        return clicked
 
     def passwords(self, page=None) -> int:
         return len(self.password_fields(page))
@@ -404,7 +475,7 @@ class Visitor:
 
         With a user, this is a login page: also replace what is already in the fields.
         """
-        filled = 0
+        filled, done = 0, {}
         fields = self.fields(root)
         choices = [info for info, _ in fields if info["kind"] == "radio" and info["visible"]]
         # A setup can ask to choose something, such as a database, before you can go on.
@@ -419,18 +490,22 @@ class Visitor:
                 if info is first:
                     # Often the label is made to look like a button, on top of the real field.
                     field.evaluate("e => e.click()")
+                    done[info["index"]] = "chosen"
                 elif kind in ("checkbox", "radio"):
                     terms = re.search(r"agree|terms|accept|privacy|consent", name)
                     if not info["checked"] and (info["required"] or terms):
                         field.check(force=True)
+                        done[info["index"]] = "chosen"
                 elif kind == "select":
                     choices = [value for value in info["options"] if value]
                     if info["empty"] and choices:
                         field.select_option(choices[0])
+                        done[info["index"]] = "chosen"
                 elif kind == "editor":
                     if info["empty"]:
                         field.click()
                         self.page.keyboard.type(text)
+                        done[info["index"]] = "a text"
                         filled += 1
                 elif (
                     info["empty"]
@@ -442,12 +517,29 @@ class Visitor:
                         value = self.setup_code
                     if value is not None:
                         field.fill(value, timeout=1000)
+                        done[info["index"]] = self.kind_of_value(value, kind, user)
                         filled += 1
         # Some apps only check a field, or enable their button, after you leave it.
         with suppress(Exception):
             self.page.evaluate("document.activeElement && document.activeElement.blur()")
             self.page.wait_for_timeout(100)
+        self.note_fields([info for info, _ in fields], done)
         return filled
+
+    def note_fields(self, fields: list[dict], done: dict[int, str]):
+        """Tell what we did with each field. Never what we filled in."""
+        if self.noting:
+            seen = [info for info in fields if info["visible"]]
+            told = [(i["kind"], i["label"][:200], done.get(i["index"], "")) for i in seen]
+            self.note(filled=told)
+
+    def kind_of_value(self, value: str, kind: str, user: str | None) -> str:
+        if value == self.setup_code:
+            return "the setup code"
+        if kind == "password":
+            return "our password" if value == self.password else "the password of the account"
+        names = {user: "the name of the account", self.email: "our email", self.user: "our name"}
+        return names.get(value, "a text")
 
     def value_for(self, kind, name, text, user, password) -> str | None:
         if kind == "password":
@@ -473,10 +565,13 @@ class Visitor:
         button = self.send_button(root, sign_up=sign_up)
         button = button or self.send_button(self.page.locator("body"), outside=True)
         if button:
-            return self.click(button)
+            return self.click(button, sends=True)
+        before, self.sent = self.lines() if self.noting else [], []
         with suppress(Exception):
             self.page.keyboard.press("Enter")
             self.settle()
+            if self.noting:
+                self.note_answer("Enter", before)
             return True
         return False
 
@@ -620,7 +715,10 @@ class Visitor:
     def enter(self) -> dict:
         answer = self.find_a_way_in()
         if not answer["ok"]:
+            fields = self.fields() if self.noting else []
+            self.note(fields=[(i["kind"], i["label"][:200]) for i, _ in fields if i["visible"]])
             answer = self.explain(answer["why"])
+        self.noting = not answer["ok"] and self.noting
         # The app itself can also have forms that ask for a code, and those would save this one.
         self.setup_code = ""
         if self.changed:
@@ -650,15 +748,19 @@ class Visitor:
     def find_a_way_in(self) -> dict:
         self.deadline = time.monotonic() + 180
         for user, password in self.given_logins:
+            self.note(tries="a login that we got, or that we found in the settings or the log")
             if self.log_in(user, password):
                 return {"ok": True, "how": f"logged in as {user}"}
         if self.only_given:
             return {"ok": False, "why": "the app did not accept this --user and --password"}
+        self.note(tries="a login that is already filled in")
         if self.use_filled_in_login():
             return {"ok": True, "how": "used the login that the app had already filled in"}
+        self.note(tries="signing up")
         if how := self.create_account():
             return {"ok": True, "how": how}
         for user, password in self.common_logins:
+            self.note(tries="a well-known login")
             if self.time_left() and self.log_in(user, password):
                 return {"ok": True, "how": f"logged in with the well-known login {user}/{password}"}
         if self.logged_in():
@@ -759,6 +861,7 @@ class Visitor:
         for _, field in for_old[:1]:
             with suppress(Exception):
                 field.fill(old)
+                self.note(filled=[("password", "for the old password", "the old password")])
         known = len(self.names)
         self.fill_and_send(root)  # this fills in our own password in the fields that are left
         # Some apps want a new name too, and that one comes first here.
@@ -1155,6 +1258,7 @@ def main():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(args=["--disable-dev-shm-usage"])
         visitor = Visitor(browser, config)
+        visitor.noting = True
         commands = {
             "first look": visitor.first_look,
             "start over": visitor.start_over,

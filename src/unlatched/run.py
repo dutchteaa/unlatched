@@ -32,9 +32,11 @@ from unlatched.compose import (
     other_ports,
     own_names,
     own_ports,
+    private_values,
     published_ports,
     untested_ports,
 )
+from unlatched.help import NAME, Facts, Private, help_text, image_name
 from unlatched.record import (
     AFTER_LOGOUT,
     BEFORE_LOGIN,
@@ -65,7 +67,7 @@ from unlatched.replay import (
     find_way_out,
     look_again,
 )
-from unlatched.report import Report, build_report, to_text
+from unlatched.report import Report, build_report, save_private, to_text
 from unlatched.sandbox import Parsed, SandboxError
 
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -91,6 +93,7 @@ class Options:
     manual: bool = False
     login: tuple[str, str] | None = None
     compare: OldReport | None = None
+    output: Path | None = None  # the folder for the help file
 
 
 def run_app(compose_file: Path, person: Person, options: Options = Options()) -> Report:  # noqa: B008
@@ -156,13 +159,23 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *automatic.logins_from_compose(built.compose),
             *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
         ]
+        project_name = parsed.project.get("name") or ""
         images = {
             name: (parsed.built[name].name if name in parsed.built else s["image"], s["image"])
             for name, s in built.compose["services"].items()
         }
         parts = Parts(run_id, port, parsed.project, entry, all_settings(built.compose))
+        private = [
+            *private_values(preview.compose),
+            *private_values(built.compose),
+            *parsed.test_env.items(),
+            *(("folder", part) for part in (compose_file.absolute().parent.name, project_name)),
+            *(("container", name) for name in own_names(built.compose)),
+        ]
         test = _Test(
-            person, run_id, port, canary, options, logins, own_names(compose), images, parts
+            *(person, run_id, port, canary, options, logins, own_names(compose), images, parts),
+            private=private,
+            copies=built.copies,
         )
         report = test.run(compose_file, preview, started)
         finished = True
@@ -306,7 +319,21 @@ class Recording:
 
 
 class _Test:
-    def __init__(self, person, run_id, port, canary, options, compose_logins, names, images, parts):
+    def __init__(
+        self,
+        person,
+        run_id,
+        port,
+        canary,
+        options,
+        compose_logins,
+        names,
+        images,
+        parts,
+        *,
+        private=(),
+        copies=(),
+    ):
         self.person = person
         self.run_id = run_id
         self.port = port
@@ -316,6 +343,8 @@ class _Test:
         self.names = names  # of the containers in the sandbox
         self.images = images  # by service
         self.parts = parts
+        self.private = private  # what must not be in the help file, with a name for each value
+        self.copies = copies  # the user's own files that the app can see
         self.changes: list[Change] = []  # what is different from the compose file
         self.explained: list[str] = []  # parts that stopped, and the user knows it
         self.recording = Recording(run_id)
@@ -430,6 +459,7 @@ class _Test:
                 return visitor
             except CannotEnter as problem:
                 self.explain_crashes()
+                self.save_help(str(problem), browser, visitor.setup_code.code)
                 if not self.person.interactive:
                     advice = " Pass a login with --user and --password, or use --manual."
                     raise SandboxError(
@@ -449,6 +479,41 @@ class _Test:
         visitor = ByHand(self.person, self.recording, self.port, self.canary, way_out, setup_code)
         visitor.use_the_app()
         return visitor
+
+    def save_help(self, why: str, browser: AutomaticBrowser, setup_code: str) -> None:
+        """Save where the browser stopped, in a file that the user can share."""
+        if not self.options.output:
+            return
+        logins = [*self.compose_logins, *filter(None, [self.options.login])]
+        try:
+            private = Private(
+                [
+                    *self.private,
+                    *(("login", text) for login in logins for text in login),
+                    *(("our name", name) for name in (browser.user, *browser.names)),
+                    ("our password", browser.password),
+                    ("setup-code", setup_code),
+                ],
+                files=[copy.source.read_text(errors="replace") for copy in self.copies],
+                ours=[browser.config["address"]],
+            )
+            images = [
+                (
+                    "built with docker compose build" if shown != image else image_name(image),
+                    sandbox.image_digest(image),
+                )
+                for shown, image in self.images.values()
+            ]
+            changed = sorted({change.key for change in self.changes})
+            facts = Facts(sandbox.versions(), images, changed)
+            text = help_text(facts, why, browser.steps, private)
+            self.options.output.mkdir(parents=True, exist_ok=True)
+            path = save_private(self.options.output / NAME, text)
+        except Exception:  # whatever goes wrong here, the user has to see the real problem
+            self.person.show(f"\nCould not save {NAME}.")
+            return
+        self.person.show(f"\nSaved as {path}, to ask for help. Read it before you share it.")
+        self.person.show("See https://unlatched.dev/docs/questions/")
 
 
 NOT_TESTED = "not tested: "

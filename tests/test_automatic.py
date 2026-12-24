@@ -5,6 +5,7 @@ import errno
 import hashlib
 import io
 import json
+import queue
 import re
 import shlex
 import signal
@@ -586,6 +587,36 @@ def test_the_setup_code_only_goes_in_the_field_that_asks_for_it(code):
     visitor.fields = lambda root: [(info, control(info["name"])) for info in infos]
     visitor.fill(None, "text")
     assert filled == {"user": "me", "secret": code or "p", "password": "p"}
+
+
+def test_a_step_never_has_what_we_filled_in(capsys):
+    visitor = object.__new__(browser.Visitor)
+    visitor.noting, visitor.setup_code, visitor.taken = True, "c0de-1234", set()
+    visitor.user, visitor.email, visitor.password = "heron", "heron@example.com", "Walrus-9"
+    visitor.page = SimpleNamespace(url="http://127.0.0.1:4000/signup")
+    names = [("Login", "text"), ("Email", "email"), ("Setup secret", "password")]
+    names += [("Password", "password"), ("Title", "text")]
+    infos = [field(n, k, label=n, index=i) for i, (n, k) in enumerate(names)]
+    infos.append(field("News", "checkbox", label="News", index=9, checked=False, required=False))
+    visitor.fields = lambda root: [(i, SimpleNamespace(fill=lambda *_, **__: None)) for i in infos]
+    visitor.fill(None, "a title")
+    said = capsys.readouterr().out
+    assert [done for _, _, done in json.loads(said)["step"]["filled"]] == [
+        "our name", "our email", "the setup code", "our password", "a text", ""
+    ]  # fmt: skip
+    for secret in ("heron", "Walrus", "c0de", "a title"):
+        assert secret not in said
+
+
+def test_the_steps_are_kept_if_the_browser_stops():
+    outside = object.__new__(AutomaticBrowser)
+    outside.steps, outside.answers = [], queue.Queue()
+    lines = ['{"step": {"opened": "/"}}\n', '{"ok": true}\n', '{"step": {"opened": "/a"}}\n']
+    outside.process = SimpleNamespace(stdout=lines)
+    outside._read()
+    assert outside.steps == [{"opened": "/"}, {"opened": "/a"}]
+    assert outside.answers.get() == '{"ok": true}\n'
+    assert outside.answers.get() == ""
 
 
 def test_a_setup_code_that_we_do_not_have_is_explained():
