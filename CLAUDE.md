@@ -141,6 +141,7 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - Refuse files with a top-level `include:`, and check this in the raw YAML before calling Compose. An included file loads the `.env` from its own folder, even with the command above.
 - `--no-env-resolution` keeps service-level `env_file:` entries from being read. List them and ask for test values too.
 - Refuse a service that is named after an address, such as `172.17.0.1`, `127.1`, `2886795265` or `localhost`. Compose accepts those, but they don't lead to the container.
+- Refuse a service, `container_name` or network alias with the name of one of our own containers (`OUR_NAMES`), also with capitals. The browser finds our proxy by its name, and otherwise it could end up at the app without us recording it.
 - Refuse an `--env-file` that is the app's own `.env`, or one that is listed in `env_file`, because it holds real secrets (rule 3).
 
 **Building the sandbox version.** Copy only these service keys: `image`, `command`, `entrypoint`, `environment`, `expose`, `healthcheck`, `depends_on`, `working_dir`, `user`, `tmpfs`, `shm_size`, `ulimits`. Handle the rest like this:

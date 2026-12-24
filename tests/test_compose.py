@@ -882,6 +882,35 @@ def test_a_service_that_is_named_after_an_address_is_refused(build, name):
         build(others={name: {"image": "x"}})
 
 
+OUR_NAMES = [
+    *("unlatched-proxy", "unlatched-dns", "Unlatched-Proxy"),
+    "unlatched-0a1b2c3d4e5f-browser",  # the run in it is a new one every time
+]
+
+
+@pytest.mark.parametrize("name", OUR_NAMES)
+def test_the_app_can_not_have_the_name_of_our_own_containers(build, name):
+    # The browser finds our proxy by its name. If the app answers to it too, we record nothing.
+    aliases = {"networks": {"backend": {"aliases": ["fine", name]}}}
+    with pytest.raises(ComposeError, match=f"`{name}`.*`other`"):
+        build(others={"other": {"image": "x", **aliases}})
+    with pytest.raises(ComposeError, match=f"`{name}`.*`other`"):
+        build(others={"other": {"image": "x", "container_name": name}})
+    with pytest.raises(ComposeError, match=f"`{name}`"):
+        build(others={name: {"image": "x"}})
+
+
+def test_docker_gives_the_app_no_other_names(build):
+    # A container also answers to its hostname.
+    names = {"hostname": "unlatched-proxy", "domainname": "x", "links": ["db:unlatched-proxy"]}
+    assert not set(names) & set(web(build(names)))
+
+
+@pytest.mark.parametrize("name", ["unlatched", "my-unlatched-proxy", "unlatched-demo"])
+def test_a_name_that_only_looks_like_ours_is_fine(build, name):
+    assert build({"container_name": name})
+
+
 @pytest.mark.parametrize("name", ["web1", "1st", "a.b.c.d", "172-17-0-1", "1.2.3.4.5", "local"])
 def test_a_service_with_a_number_in_its_name_is_fine(build, name):
     assert name in build(others={name: {"image": "x"}}).compose["services"]
