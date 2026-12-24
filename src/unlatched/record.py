@@ -140,6 +140,9 @@ def load_lookups(path: Path, run_id: str, own_names: set[str]) -> dict[str, list
         # `.arpa` asks for the name that belongs to an address, so it is not a server.
         if name in own_names or name.endswith(".arpa"):
             continue
+        # What the pages load is a line of its own in the report (see `Contacted`).
+        if entry["who"].startswith(f"unlatched-{run_id}-browser."):
+            continue
         # Docker calls a container `unlatched-<run>-<service>-<number>.<network>`.
         container = re.match(rf"unlatched-{run_id}-(.+)-\d+\.", entry["who"])
         service = container[1] if container else "another container"

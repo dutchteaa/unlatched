@@ -397,14 +397,14 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
         # user's network. So that one starts first, and then the app is told where it is.
         file.write_text(json.dumps(compose, indent=2))
         up(DNS_SERVICE)
-        compose = use_dns(compose, _dns_address(run_id))
+        compose = use_dns(compose, dns_address(run_id))
         file.write_text(json.dumps(compose, indent=2))
         up("--no-start")
         _make_volumes_writable(run_id)
         up()
 
 
-def _dns_address(run_id: str, timeout: float = 15) -> ipaddress.IPv4Interface:
+def dns_address(run_id: str, timeout: float = 15) -> ipaddress.IPv4Interface:
     """Wait until our DNS server is ready. Return its address, with the network of the app."""
     deadline = time.monotonic() + timeout
     while not lookups_file(run_id).exists():

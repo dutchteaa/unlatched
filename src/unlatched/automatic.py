@@ -231,6 +231,8 @@ class AutomaticBrowser:
             *("--label", f"{LABEL}={run_id}"),
             # Only the app's network: pages in this browser can't reach the internet or the host.
             *("--network", f"unlatched-{run_id}_{APP_NETWORK}"),
+            # Docker doesn't pass on questions from that network, but don't depend on that alone.
+            *("--dns", str(sandbox.dns_address(run_id).ip), "--dns-search", "."),
             *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
             *("--memory", "2g", "--shm-size", "512m", "--pull", "never"),
             *("--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp"),

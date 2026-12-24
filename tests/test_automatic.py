@@ -37,7 +37,7 @@ from unlatched.automatic import (
 from unlatched.classify import Result, Verdict
 from unlatched.compare import compare, load_report
 from unlatched.compose import LABEL, container_ports, local_places
-from unlatched.record import Contacted
+from unlatched.record import Contacted, load_lookups
 from unlatched.replay import Replayer, check_well_known
 from unlatched.report import to_json, to_markdown, to_text
 from unlatched.run import ByBrowser, CannotEnter, Options, Parts, _Test, run_app
@@ -1417,6 +1417,10 @@ def test_servers_that_a_page_loads_something_from_are_noticed(run_id):
     with AutomaticBrowser(run_id, port, CANARY) as visitor:
         assert visitor.do("before")["ok"]
         assert visitor.contacted == {"cdn.example.com"}
+        # The browser asks our DNS server too, and that is not a question of the app.
+        file = sandbox.lookups_file(run_id)
+        eventually(lambda: "cdn.example.com" in file.read_text(), timeout=5)
+        assert "cdn.example.com" not in str(load_lookups(file, run_id, set()))
 
 
 @pytest.mark.docker
