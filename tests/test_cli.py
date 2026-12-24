@@ -63,7 +63,7 @@ def test_a_login_from_the_test_values_is_tried(tmp_path, compose_file, monkeypat
         monkeypatch.setattr(sandbox, step, lambda *args: None)
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "")
     seen = []
-    monkeypatch.setattr(run, "_Test", lambda *args: seen.append(args[5]) or 1 / 0)
+    monkeypatch.setattr(run, "_Test", lambda *args, **values: seen.append(args[5]) or 1 / 0)
     with pytest.raises(ZeroDivisionError):
         run_app(path, FakePerson(), Options(env_file=tmp_path / "test.env"))
     assert seen == [[("boss", "a$b")]]
