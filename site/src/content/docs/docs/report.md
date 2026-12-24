@@ -107,7 +107,7 @@ Does it say **A part of the app stopped with an error**? Often that is a databas
 
 Does it say **The app speaks HTTPS itself**? That is only information. The sandbox speaks HTTPS to the app for you, so the `curl` commands in the report start with `http://`.
 
-Does it say **the test is not complete: the browser could not load a part of the pages**? The app loaded scripts, pictures or requests from a full `https://` address of itself, which doesn't work in the sandbox. The report names up to three of those addresses, and the exit code is `2` unless something was found.
+Does it say **the test is not complete**? That means either the browser could not load scripts, pictures or requests from a full `https://` address of the app itself (the report names up to three), or it took too long and stopped at the one-hour limit before the end. Either way, the exit code is `2` unless something was found.
 
 If more was skipped than tested, the report warns you. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses, and which were not tested at all. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 

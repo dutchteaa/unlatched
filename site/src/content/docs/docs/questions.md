@@ -27,7 +27,7 @@ When the automatic browser can't get in, unlatched also saves a file called `unl
 
 **What is in `unlatched-help.md`:** the versions of unlatched, Docker and Compose, the image names and digests (self-built images only say `built with docker compose build`, and private registries say `from another registry`), which keys were changed or removed in the compose file, why the browser stopped, and the steps it took (paths without query values, field and button labels, and short messages the page showed).
 
-**What is left out:** passwords, logins, setup codes, settings from your compose file and `--env-file`, words from copied files, folder and container names, query values, and server or email addresses.
+**What it tries to leave out:** passwords, logins, setup codes, settings from your compose file and `--env-file`, words from copied files, folder and container names, query values, and server or email addresses.
 
 **Read the file before you share it.** unlatched hides too much rather than too little, but it can't know everything that is private to you — for example, private text baked into an image you built yourself. Once you checked it, paste it into [the bug form on GitHub](https://github.com/dutchteaa/unlatched/issues/new?template=bug.yml) or share it [on Discord](https://discord.gg/UuqkAwJURq).
 

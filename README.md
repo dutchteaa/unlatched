@@ -171,7 +171,7 @@ It is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
 | `--yes` | Don't ask any questions, for example in a script |
 | `--version` | Show which version you have |
 
-Exit codes: `0` nothing found, `1` something found, `2` the test failed, got no further than the start page, a part of the app stopped with an error, or pages could not load part of the app over `https://`. With `--compare`, `1` means that something new was found.
+Exit codes: `0` nothing found, `1` something found, `2` the test failed, got no further than the start page, a part of the app stopped with an error, pages could not load part of the app over `https://`, or it took too long. With `--compare`, `1` means that something new was found.
 
 ## What it does not test
 

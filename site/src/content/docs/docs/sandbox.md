@@ -9,12 +9,13 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 
 | In your file | In the sandbox |
 | --- | --- |
+| `image` | Shown in the list before starting. An image from an IP address or `localhost` (such as `localhost:5000/app`) is not downloaded automatically; run `docker pull` yourself first if you trust it |
 | `ports` | Not published. You can only open the app on your own computer, on `127.0.0.1` |
 | Volumes | New and empty |
 | A small file next to the compose file, such as a config file | Mounted from a copy. You see which files first |
 | Any other folder or file of yours | A new, empty volume |
-| `.env` and `env_file` | Not read and not copied |
-| `docker.sock`, `privileged`, `cap_add`, `devices`, host network | Removed. The report mentions that the app asks for them |
+| `.env`, `env_file` and similar files (`.envrc`, `.env-prod`, `.env_live`, `env`, also with capitals) | Not read and not copied |
+| `docker.sock`, `privileged`, `cap_add`, `devices`, `security_opt` that turns protection off, host network and similar settings | Removed. The report mentions that the app asks for them |
 | Addresses of your real app, such as `APP_URL` | Replaced with the address of the sandbox |
 | The app's own address on your computer, such as `http://localhost:3000` | Only used by the automatic browser, inside the sandbox. Nothing opens on that port of your computer |
 | Apps that only speak HTTPS | The sandbox speaks HTTPS to the app, even with a self-signed certificate, and you open it with `http://` |
@@ -23,6 +24,10 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 ## What the app can reach
 
 Nothing outside the sandbox. The app can't reach the internet, your network or services on your computer. The automatic browser is locked in too. And unlatched itself only sends requests to the containers of this test, also if the app stops halfway.
+
+With [`--manual`](../options/#--manual), your own browser can still reach the internet and other servers on your network. unlatched stops redirects out of the sandbox, but a page can still send your browser elsewhere through a script or a link, so use `--manual` only for an app you would also open normally.
+
+Every container also gets wide limits for memory, processes and logs so a runaway app can't take down your computer. Starting the containers stops after 15 minutes, and testing stops after one hour (time waiting for you in your own browser doesn't count).
 
 unlatched tests this before it starts an app. If your version of Docker can't isolate it, unlatched stops and tells you to update.
 
@@ -55,6 +60,8 @@ Some apps can't work with these limits. unlatched then shows the last messages o
 **The app needs files of yours.** Folders are empty in the sandbox. Small config files next to the compose file are copied.
 
 **The compose file uses `build`.** Run `docker compose build` first, and then run unlatched again. unlatched never builds apps itself, because a build runs the app's code with internet access, outside the sandbox. Before starting, unlatched names the local image and the date it was built: check that name, because two folders with the same name produce the same image name. Everything your Dockerfile copied is inside that image, so maybe also a real `.env`; unlatched warns you instead of stopping, and you can put `.env` in `.dockerignore` and build again. If your image has another name than Compose normally gives it (such as `myapp_web` with `COMPOSE_COMPATIBILITY`), add an `image:` line with that name to the compose file.
+
+**The image comes from an IP address or `localhost`**, such as `localhost:5000/app`. unlatched won't download from an address that could be on your own network. If you trust that registry, run `docker pull` yourself first.
 
 **A service is named after an address**, such as `192.168.1.10` or `localhost`. unlatched refuses this, because that name can lead to a real app. Give the service another name.
 
