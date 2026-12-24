@@ -10,6 +10,7 @@ import pytest
 
 from unlatched.compose import (
     LABEL,
+    BuiltImage,
     ComposeError,
     add_dns,
     add_proxy,
@@ -178,20 +179,27 @@ def test_build_next_to_an_image_is_dropped(build):
     assert change(sandbox, "build").what == "removed"
 
 
-def test_a_built_image_lists_its_date_and_drops_build(folder, tmp_path):
+def test_a_built_image_lists_its_date_and_env_warning(folder, tmp_path):
     image_id = "sha256:" + "a" * 64
     project = {
         "name": "app",
         "services": {"web": {"image": image_id, "build": {"context": "."}}},
-        "x-unlatched-built": {"web": "2026-12-24"},
     }
-    sandbox = build_sandbox(project, compose_dir=folder, run_id=RUN, run_dir=tmp_path / "run")
+    sandbox = build_sandbox(
+        project,
+        compose_dir=folder,
+        run_id=RUN,
+        run_dir=tmp_path / "run",
+        built={"web": BuiltImage("app-web", "2026-12-24")},
+    )
     assert web(sandbox)["image"] == image_id
     assert "build" not in web(sandbox)
     assert set(sandbox.compose) == {"services", "networks", "volumes"}
     build_changes = [c for c in sandbox.changes if c.key == "build"]
     assert len(build_changes) == 1
+    assert "`app-web`" in build_changes[0].what
     assert "2026-12-24" in build_changes[0].what
+    assert ".env" in build_changes[0].what
     assert not build_changes[0].warning
     assert not build_changes[0].host_power
 

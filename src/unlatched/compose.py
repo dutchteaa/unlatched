@@ -22,7 +22,6 @@ DNS_SERVICE = "unlatched-dns"
 RECORDING_NAME = "requests.jsonl"
 LOOKUPS_NAME = "lookups.jsonl"
 COPIES_NAME = "files"
-BUILT_IMAGES = "x-unlatched-built"
 # Version 12.3.2. Pinned by digest, so nobody can swap the image under us.
 PROXY_IMAGE = (
     "mitmproxy/mitmproxy@sha256:1287b9c8624fb66542863408db36775f990404ad3963df85557ad430057e7687"
@@ -90,6 +89,14 @@ class RealAddress:
     suggestion: str
 
 
+@dataclass(frozen=True)
+class BuiltImage:
+    """A local image that the user built for a service without an `image:` line."""
+
+    name: str  # `<project>-<service>`, for the report
+    date: str  # YYYY-MM-DD, when it was built
+
+
 @dataclass
 class Sandbox:
     compose: dict
@@ -147,11 +154,13 @@ def build_sandbox(
     run_dir: Path,
     test_env: dict[str, str] | None = None,
     replacements: dict[tuple[str, str], str] | None = None,
+    built: dict[str, BuiltImage] | None = None,
 ) -> Sandbox:
     """Build a new compose file from the keys we allow, and list everything that changed.
 
     `test_env` holds the values from the user's `--env-file`, as Compose wrote them.
     `replacements` maps (service, variable) to what the user typed.
+    `built` maps services without an `image:` line to the local image the user built.
     """
     labels = {LABEL: run_id}
     sandbox = Sandbox(
@@ -164,7 +173,7 @@ def build_sandbox(
     env_files = {Path(p).resolve() for paths in env_file_paths(project).values() for p in paths}
     mounts = _Mounts(sandbox, compose_dir.resolve(), run_dir, env_files, labels)
 
-    built = project.get(BUILT_IMAGES) or {}
+    built_images = built or {}
     for name, original in project["services"].items():
         if not original.get("image"):
             raise ComposeError(
@@ -184,7 +193,7 @@ def build_sandbox(
         service["dns_search"] = ["."]
         service["labels"] = labels
         sandbox.compose["services"][name] = service
-        sandbox.changes += _dropped_keys(name, original, built.get(name))
+        sandbox.changes += _dropped_keys(name, original, built_images.get(name))
     return sandbox
 
 
@@ -207,7 +216,7 @@ def _aliases(service: dict) -> list[str]:
     return list(dict.fromkeys(names))
 
 
-def _dropped_keys(name: str, service: dict, built_on: str | None = None) -> list[Change]:
+def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> list[Change]:
     changes = []
     if service.get("ports"):
         changes.append(Change(name, "ports", "not published, you open the sandbox address instead"))
@@ -218,19 +227,21 @@ def _dropped_keys(name: str, service: dict, built_on: str | None = None) -> list
         changes.append(Change(name, "container_name", "kept as a hostname only"))
     if set(service.get("networks") or {}) - {"default"}:
         changes.append(Change(name, "networks", "replaced by one isolated network"))
-    if built_on is not None and service.get("build"):
-        when = f" on {built_on}" if built_on else ""
+    if built is not None and service.get("build"):
+        when = f" on {built.date}" if built.date else ""
         changes.append(
             Change(
                 name,
                 "build",
-                f"uses the image that you built{when}. Build it again if you changed something",
+                f"uses the image `{built.name}` that you built{when}. Everything that your "
+                "Dockerfile copied or set is in it, so maybe also your .env. Build it again if "
+                "you changed something",
             )
         )
     for key, value in service.items():
         if key in COPIED_KEYS or key in HANDLED_KEYS or not value:
             continue
-        if key == "build" and built_on is not None:
+        if key == "build" and built is not None:
             continue
         host_power = key in HOST_POWER_KEYS or (key in HOST_NAMESPACE_KEYS and value == "host")
         changes.append(Change(name, key, "removed", host_power=host_power))

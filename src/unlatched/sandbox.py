@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -20,7 +21,6 @@ import httpx
 
 from unlatched.addon import REPLAY_HEADER
 from unlatched.compose import (
-    BUILT_IMAGES,
     COPIES_NAME,
     DNS_SERVICE,
     DROPPED_CAPABILITIES,
@@ -30,6 +30,7 @@ from unlatched.compose import (
     PROXY_IMAGE,
     PROXY_SERVICE,
     RECORDING_NAME,
+    BuiltImage,
     Change,
     ComposeError,
     FileCopy,
@@ -97,10 +98,12 @@ def pull_images(images: list[str]) -> None:
                 f"The local image {image} is gone. Build it again with `docker compose build`."
             )
         if _run(["docker", "pull", image], show=True).returncode:
-            raise SandboxError(
-                f"Could not download the image {image}. If you build it yourself, run "
-                "`docker compose build` in the folder of the compose file first."
+            hint = (
+                ""
+                if "@sha256:" in image
+                else " If you build it yourself, build it with `docker compose build` first."
             )
+            raise SandboxError(f"Could not download the image {image}.{hint}")
 
 
 def image_digest(image: str) -> str:
@@ -118,6 +121,7 @@ class Parsed:
     project: dict
     test_env: dict[str, str] = field(default_factory=dict)
     blank_variables: list[str] = field(default_factory=list)
+    built: dict[str, BuiltImage] = field(default_factory=dict)
 
 
 def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
@@ -157,16 +161,19 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
     if env_file:
         used = [Path(p) for paths in env_file_paths(project).values() for p in paths]
         _refuse_real_env_file(env_file, used)
-    _resolve_built_images(project, path)
+    built = _resolve_built_images(project, path)
     blank = sorted(n for n, v in unset.items() if not v["PresenceValue"])
-    return Parsed(project, test_env, blank)
+    return Parsed(project, test_env, blank, built)
 
 
 def _local_image(name: str) -> tuple[str, str] | None:
     """Return (id, date) of a local image, or None if it is not on this machine."""
     result = _run(["docker", "image", "inspect", name])
     if result.returncode:
-        return None
+        error = result.stderr.strip()
+        if "no such image" in error.lower():
+            return None
+        raise SandboxError(f"`docker image` failed: {error}")
     found = json.loads(result.stdout)[0]
     image_id = found.get("Id", "")
     if not image_id.startswith("sha256:"):
@@ -174,13 +181,12 @@ def _local_image(name: str) -> tuple[str, str] | None:
     return image_id, (found.get("Created") or "")[:10]
 
 
-def _resolve_built_images(project: dict, path: Path) -> None:
+def _resolve_built_images(project: dict, path: Path) -> dict[str, BuiltImage]:
     """Replace services without `image:` with the id of the image the user built locally.
 
     Passing the id (`sha256:...`) instead of `<project>-<service>` keeps Docker from ever
     downloading a stranger's image with the same name from Docker Hub.
     """
-    project.pop(BUILT_IMAGES, None)
     project_name = project.get("name") or path.parent.name
     built = {}
     for name, service in project["services"].items():
@@ -189,16 +195,15 @@ def _resolve_built_images(project: dict, path: Path) -> None:
         image = f"{project_name}-{name}"
         found = _local_image(image)
         if found is None:
+            command = f"docker compose -f {shlex.quote(str(path))} -p {project_name} build"
             raise ComposeError(
                 f"Service `{name}` is built from source, and the image `{image}` is not on this "
-                "computer. unlatched never builds apps itself. Run "
-                f"`docker compose -p {project_name} build` in {path.parent} (or "
-                "`docker compose build` if your `.env` doesn't set `COMPOSE_PROJECT_NAME`), and "
-                "try again."
+                f"computer. unlatched never builds apps itself. Run `{command}` first, and try "
+                "again."
             )
-        service["image"], built[name] = found
-    if built:
-        project[BUILT_IMAGES] = built
+        service["image"], built_date = found
+        built[name] = BuiltImage(image, built_date)
+    return built
 
 
 def _refuse_real_env_file(env_file: Path, real: list[Path]) -> None:

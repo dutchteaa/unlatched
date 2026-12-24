@@ -103,6 +103,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         "run_id": run_id,
         "run_dir": sandbox.run_dir(run_id),
         "test_env": parsed.test_env,
+        "built": parsed.built,
     }
     preview = build_sandbox(parsed.project, **settings)
     addresses = find_real_addresses(parsed.project, public)
@@ -153,7 +154,10 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *automatic.logins_from_compose(built.compose),
             *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
         ]
-        images = {name: s["image"] for name, s in built.compose["services"].items()}
+        images = {
+            name: (parsed.built[name].name if name in parsed.built else s["image"], s["image"])
+            for name, s in built.compose["services"].items()
+        }
         parts = Parts(run_id, port, parsed.project, entry, all_settings(built.compose))
         test = _Test(
             person, run_id, port, canary, options, logins, own_names(compose), images, parts
@@ -347,8 +351,8 @@ class _Test:
             login_headers=login_headers,
             contacted=contacted,
             images=[
-                {"service": name, "image": image, "digest": sandbox.image_digest(image)}
-                for name, image in self.images.items()
+                {"service": name, "image": shown, "digest": sandbox.image_digest(image)}
+                for name, (shown, image) in self.images.items()
             ],
             untested_ports=untested,
             well_known_only_ports=only_looked_at,
