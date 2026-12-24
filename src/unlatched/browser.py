@@ -637,11 +637,22 @@ class Visitor:
         if not self.go_to_login():
             return False
         root = self.form_with_password()
-        secrets = [info for info, _ in self.fields(root) if info["kind"] == "password"]
+        fields = [info for info, _ in self.fields(root)]
+        secrets = [info for info in fields if info["kind"] == "password"]
         if not secrets or any(info["empty"] for info in secrets):
             return False
+        names = [info["value"] for info in fields if info["kind"] in ("text", "email")]
         self.send(root)
-        return self.got_in()
+        if not self.got_in():
+            return False
+        self.account = next(iter(names), None)
+        return True
+
+    account = None  # the name that we logged in with
+
+    def known_as(self) -> list[str]:
+        """Return the names that our account can have in the app, the most likely one first."""
+        return [name for name in dict.fromkeys([self.account, *self.names]) if name]
 
     def log_in(self, user: str, password: str) -> bool:
         if not self.go_to_login():
@@ -659,7 +670,10 @@ class Visitor:
         # With our own password, this account doesn't need a new one.
         if self.asks_new_password() and not asked and password != self.password:
             return self.change_password(user, password)
-        return self.got_in()
+        if not self.got_in():
+            return False
+        self.account = user
+        return True
 
     def password_fields(self, root=None) -> list:
         return [(i, f) for i, f in self.fields(root) if i["kind"] == "password" and i["visible"]]
@@ -693,6 +707,7 @@ class Visitor:
             # The old one doesn't work anymore, and we need this one if we have to start over.
             self.changed = " or ".join(users)
             self.given_logins = [*logins, *self.given_logins]
+        self.account = users[0]
         # Some apps want you to log in again after this.
         return self.got_in() or any(self.log_in(*login) for login in logins)
 
@@ -733,7 +748,9 @@ class Visitor:
         self.fill(root, self.full_name)
         # Some apps choose the account name themselves. We need it to log in later.
         for info, _ in self.fields(root):
-            if info["value"] and re.search(r"user|login|nick|name|mail", info["name"], re.I):
+            if not info["value"] or info["kind"] == "password":
+                continue
+            if re.search(r"user|login|nick|name|mail", info["name"], re.I):
                 self.names.append(info["value"])
         if not self.send(root, sign_up=True):
             self.clear_the_way()  # a message can cover the button
@@ -1097,6 +1114,7 @@ def main():
                 answer = {"ok": False, "why": f"the automatic browser failed: {error}"}
             answer["contacted"] = sorted(visitor.contacted)
             answer["asked"] = sorted(visitor.asked)
+            answer["names"] = visitor.known_as()
             print(json.dumps(answer), flush=True)
 
 

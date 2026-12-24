@@ -240,6 +240,7 @@ class AutomaticBrowser:
         # The user may need these, when they have to go on by hand.
         self.user = "unlatched or unlatched@example.com"
         self.password = self.config["password"]
+        self.names: list[str] = []  # what our account is called in the app
         self.log = run_dir(run_id) / "browser.log"
         self.answers: queue.Queue = queue.Queue()
         self.contacted: set[str] = set()  # other servers that the pages load something from
@@ -280,6 +281,7 @@ class AutomaticBrowser:
         self.asked.update(answer.pop("asked", []))
         # The app wanted a new password for this account, so it now has ours.
         self.user = answer.pop("changed", self.user)
+        self.names = answer.pop("names", self.names)
         return answer
 
     def _send(self, message: dict, timeout: float) -> dict:

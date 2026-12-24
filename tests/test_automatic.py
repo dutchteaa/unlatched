@@ -437,6 +437,7 @@ class FakePages(browser.Visitor):
         for name in form:
             kind = "password" if name != "user" else "text"
             info = {"kind": kind, "visible": True, "name": name, "value": form[name]}
+            info["empty"] = not form[name]
             yield info, SimpleNamespace(fill=lambda text, name=name: form.update({name: text}))
 
     def fill(self, root, text, user=None, password=None):
@@ -496,6 +497,54 @@ def test_logging_in_again_after_a_new_name_and_password():
     assert visitor.typed[2] == {"user": "test", "password": "ours"}
     assert visitor.given_logins == [("test", "ours"), ("admin", "ours")]
     assert visitor.changed == "test or admin"
+
+
+def test_the_names_of_our_account_are_remembered():
+    visitor = FakePages(form("user", "password"))
+    assert visitor.known_as() == []
+    assert visitor.log_in("boss", "x")
+    # What the sign-up form had, such as the email address, can be a name for the login too.
+    visitor.names = ["boss@example.com", "boss"]
+    assert visitor.known_as() == ["boss", "boss@example.com"]
+
+
+def test_a_name_that_did_not_get_in_is_not_our_account():
+    login = ("user", "password")
+    visitor = FakePages(form(*login), form(*login))
+    assert not visitor.log_in("admin", "wrong")
+    assert visitor.known_as() == []
+
+
+def test_the_new_name_after_a_new_password_comes_first():
+    visitor = FakePages(form("user", "password"), form("user", "new", "confirm"))
+    assert visitor.log_in("admin", "first")
+    assert visitor.known_as() == ["test"]
+
+
+def test_the_name_in_a_login_that_was_filled_in_is_remembered():
+    visitor = FakePages({"user": "demo", "password": "demo-pass"})
+    assert visitor.use_filled_in_login()
+    assert visitor.known_as() == ["demo"]
+
+
+def test_a_password_is_never_one_of_the_names():
+    # Its label can have one of the same words in it.
+    visitor = FakePages(form("user", "Login password"))
+    visitor.fill_and_send(None)
+    assert visitor.typed == [{"user": "test", "Login password": "ours"}]
+    assert visitor.known_as() == ["test"]
+
+
+def test_the_browser_tells_which_names_our_account_has():
+    outside = object.__new__(AutomaticBrowser)
+    outside.contacted, outside.asked, outside.user, outside.names = set(), set(), "u", []
+    answers = [{"ok": True, "names": ["boss"]}, {"ok": False, "why": "it stopped"}]
+    outside._send = lambda message, timeout: answers.pop(0)
+    assert outside.do("enter") == {"ok": True}
+    assert outside.names == ["boss"]
+    # If the browser stops later, we still know them.
+    outside.do("stranger")
+    assert outside.names == ["boss"]
 
 
 def test_a_refused_login_next_to_a_sign_up_form_is_not_about_a_new_password():
