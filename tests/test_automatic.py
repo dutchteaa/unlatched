@@ -231,6 +231,160 @@ def test_signing_up_is_tried_again_after_a_setup_page():
     assert steps == ["sign up", "wait", "sign up"]
 
 
+class FakePages(browser.Visitor):
+    """A visitor who sees these forms, one after another. A form is a list of field names.
+
+    It gets in as soon as there is no form left.
+    """
+
+    def __init__(self, *forms):
+        self.forms, self.typed = list(forms), []
+        self.password, self.names, self.given_logins, self.full_name = "ours", [], [], "test"
+        self.page = SimpleNamespace(url="http://127.0.0.1:1/")
+        self.base = "http://127.0.0.1:1"
+
+    def fields(self, root=None):
+        form = self.forms[0] if self.forms else {}
+        for name in form:
+            kind = "password" if name != "user" else "text"
+            info = {"kind": kind, "visible": True, "name": name, "value": form[name]}
+            yield info, SimpleNamespace(fill=lambda text, name=name: form.update({name: text}))
+
+    def fill(self, root, text, user=None, password=None):
+        for info, field in self.fields():
+            if user or not info["value"]:
+                own = password or self.password
+                field.fill(own if info["kind"] == "password" else user or text)
+
+    def send(self, root, sign_up=False):
+        self.typed.append(self.forms.pop(0))
+        return True
+
+    def form_with_password(self):
+        return None
+
+    def go_to_login(self):
+        return True
+
+    def got_in(self):
+        return not self.forms
+
+
+def form(*names):
+    return dict.fromkeys(names, "")
+
+
+@pytest.mark.parametrize(
+    ("names", "for_old"),
+    [
+        (("current-password", "new-password", "confirm"), "current-password"),
+        (("new", "again", "Your old password"), "Your old password"),
+        (("Password", "New password", "Confirm it"), "Password"),
+        (("New password (not the current one)", "Repeat it"), None),
+        (("password", "password2"), None),
+        (("newPassword",), None),
+    ],
+)
+def test_the_old_password_goes_in_the_right_field(names, for_old):
+    visitor = FakePages(form("user", "password"), form(*names))
+    assert visitor.log_in("admin", "first")
+    assert visitor.typed[1] == {name: "first" if name == for_old else "ours" for name in names}
+    # If the browser has to start over, only the new password works.
+    assert visitor.given_logins == [("admin", "ours")]
+
+
+def test_logging_in_again_after_a_new_password():
+    visitor = FakePages(form("user", "password"), form("old", "new"), form("user", "password"))
+    assert visitor.log_in("admin", "first")
+    assert visitor.typed[2] == {"user": "admin", "password": "ours"}
+
+
+def test_logging_in_again_after_a_new_name_and_password():
+    login = ("user", "password")
+    visitor = FakePages(form(*login), form("user", "new", "confirm"), form(*login))
+    assert visitor.log_in("admin", "first")
+    # The app wanted another name too, so the old one is gone.
+    assert visitor.typed[2] == {"user": "test", "password": "ours"}
+    assert visitor.given_logins == [("test", "ours"), ("admin", "ours")]
+    assert visitor.changed == "test or admin"
+
+
+def test_a_refused_login_next_to_a_sign_up_form_is_not_about_a_new_password():
+    page = ("user", "password", "sign up password", "confirm password")
+    visitor = FakePages(form(*page), form(*page))
+    assert not visitor.log_in("admin", "wrong")
+    assert len(visitor.typed) == 1
+    assert visitor.given_logins == []
+
+
+def test_a_new_password_that_the_app_refuses_is_not_remembered():
+    ask = ("old", "new")
+    visitor = FakePages(form("user", "password"), *(form(*ask) for _ in range(5)))
+    assert not visitor.log_in("admin", "first")
+    assert visitor.given_logins == []
+
+
+class Compared(browser.Visitor):
+    """Our browser and that of a new visitor. Each address has what we see, and what they see.
+
+    A page is only the words on it. With "password", it has a field for one.
+    """
+
+    def __init__(self, landed, pages):
+        self.pages = {"/": ("Sign in", "Sign in"), **pages}
+        self.base, self.page = "http://127.0.0.1:1", SimpleNamespace(url="", number=0)
+        self.open(landed)
+
+    def new_context(self, **_):
+        page = SimpleNamespace(url="", number=1)
+        return SimpleNamespace(new_page=lambda: page, close=lambda: None)
+
+    def open(self, address, page=None):
+        (page or self.page).url = self.base + address
+        return True
+
+    def look(self, page):
+        address = page.url.removeprefix(self.base)
+        return address, self.pages[address][page.number]
+
+    def password_fields(self, page=None):
+        words = re.findall("(?:new )?password", self.look(page or self.page)[1])
+        return [({"name": name}, None) for name in words]
+
+    def find(self, pattern, page=None, visible=True):
+        return pattern.search(self.look(page or self.page)[1])
+
+
+@pytest.mark.parametrize(
+    ("landed", "pages", "home"),
+    [
+        # The start page is the same for everyone, but the next page is only for us.
+        ("/desk", {"/desk": ("My rooms", "password")}, "/desk"),
+        ("/desk", {"/desk": ("My rooms", "Sign in with a link")}, "/desk"),
+        ("/desk", {"/desk": ("Log out", "Welcome")}, "/desk"),
+        # Where you can log out, a password field is for something else.
+        ("/desk", {"/desk": ("Log out, password", "password")}, "/desk"),
+        ("/", {"/": ("Log out, password", "password")}, "/"),
+        # But the app can want a new password before it shows anything.
+        ("/change", {"/change": ("Log out, password, new password", "password")}, None),
+        # Some pages always have a hidden button to log out.
+        ("/login", {"/login": ("Log out, password, hello", "Log out, password")}, None),
+        # The start page already shows enough.
+        ("/desk", {"/": ("Log out", "Sign in"), "/desk": ("My rooms", "password")}, "/"),
+        # We are still at the login page, or at a page that everyone can see.
+        ("/login", {"/login": ("password", "password")}, None),
+        ("/help", {"/help": ("Read more", "Read more")}, None),
+        # A page about a wrong password can also be only for us.
+        ("/sorry", {"/sorry": ("Back to log in", "password")}, None),
+        ("/sorry", {"/sorry": ("Something went wrong", "Welcome")}, None),
+    ],
+)
+def test_where_we_end_up_shows_if_we_got_in(landed, pages, home):
+    visitor = Compared(landed, pages)
+    assert visitor.got_in() == bool(home)
+    assert visitor.home == (home or "/")
+
+
 # --- Someone without an account ---------------------------------------------
 
 
@@ -546,6 +700,20 @@ def test_an_app_that_needs_a_setup_first_is_tested_completely():
     assert "created an account" in person.screen
     assert report.canary_seen
     assert "the old session stopped working" in report.logout
+    assert report.findings == []
+
+
+@pytest.mark.docker
+def test_an_app_that_hides_if_you_are_logged_in_is_tested_completely():
+    person = FakePerson(interactive=False)
+    report = run_app(APPS / "lobby" / "docker-compose.yml", person)
+    assert (
+        "logged in with the well-known login admin/admin, and chose a new password" in person.screen
+    )
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    # Nobody else gets in with that login anymore, so it is not a finding.
+    assert report.logins == "none of the 4 we tried works"
     assert report.findings == []
 
 

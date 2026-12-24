@@ -24,7 +24,7 @@ The user answers one question and gets a report. By default, a browser in the sa
 1. Read the compose file, show what will be removed or changed, and ask to continue (`--yes` skips the question).
 2. Start the app.
 3. **Before login:** open the start page and the login and sign-up pages. Anything loaded here is public by design. If the app starts with a setup, do this once more after the setup, as a new visitor: only then does it have a login page.
-4. **Logged in:** sign up, finish a setup page, or log in with credentials from the compose file, `--env-file`, or `--user` and `--password`. Then create something with the canary (see Checks), upload the canary files and click around.
+4. **Logged in:** sign up, finish a setup page, or log in with credentials from the compose file, `--env-file`, or `--user` and `--password`. If the app wants a new password right after that, choose one. Then create something with the canary (see Checks), upload the canary files and click around.
 5. Run the logged-out check while the session is still valid. Then sign up a second time, let that account look around, and run the check for other accounts. It needs both sessions, so it also comes before the logout.
 6. **After logout:** log out. Run the logout check.
 7. **As a stranger:** come back without the account, and try to log in with a few well-known logins.
@@ -75,6 +75,7 @@ tests/
   apps/tight/      the same app done right
   apps/awkward/    no bugs, but hard for a browser to use
   apps/setup/      no bugs, needs a setup first and then starts again
+  apps/lobby/      no bugs, wants a new password first and hides if you are logged in
   apps/homebound/  only works on its own address on localhost
   apps/apart/      a page, and an API on another port
   apps/tiny/       for the tests of the sandbox and the recorder
