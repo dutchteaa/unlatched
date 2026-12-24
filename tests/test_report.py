@@ -1,5 +1,6 @@
 """The report must be clear, honest about what was skipped, and free of credentials."""
 
+import contextlib
 import json
 import time
 from collections import Counter
@@ -17,7 +18,7 @@ from unlatched.replay import (
     OtherAccountCheck,
     WellKnownCheck,
 )
-from unlatched.report import build_report, save_report, to_json, to_markdown, to_text
+from unlatched.report import build_report, save_private, save_report, to_json, to_markdown, to_text
 
 URL = "http://127.0.0.1:4000"
 
@@ -495,6 +496,64 @@ def test_the_report_is_saved_for_the_user_only(tmp_path):
     assert [p.name for p in paths] == ["unlatched-report.md", "unlatched-report.json"]
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in paths)
     assert json.loads(paths[1].read_text())["tested"] == 1
+
+
+def test_an_old_report_that_was_open_for_others_is_not_anymore(tmp_path):
+    old = tmp_path / "unlatched-report.md"
+    old.write_text("old")
+    old.chmod(0o644)
+    with old.open() as someone_else:
+        paths = save_report(report([LEAK]), tmp_path)
+        assert all(p.stat().st_mode & 0o777 == 0o600 for p in paths)
+        # Whoever had the old file open doesn't get to see the new one, not even for a moment.
+        assert someone_else.read() == "old"
+    assert LEAK.path in old.read_text()
+    assert sorted(tmp_path.iterdir()) == sorted(paths)
+
+
+def test_a_link_with_the_name_of_the_report_is_not_followed(tmp_path):
+    # The folder can come from someone else, and then the link can lead to any file of the user.
+    mine, folder = tmp_path / "mine.txt", tmp_path / "app"
+    mine.write_text("mine")
+    folder.mkdir()
+    (folder / "unlatched-report.md").symlink_to(mine)
+    (folder / "unlatched-report.json").symlink_to(tmp_path / "nothing")
+    paths = save_report(report([LEAK]), folder)
+    assert mine.read_text() == "mine"
+    assert not (tmp_path / "nothing").exists()
+    assert not any(path.is_symlink() for path in paths)
+
+
+def test_a_second_name_of_another_file_does_not_change_that_file(tmp_path):
+    mine, folder = tmp_path / "mine.txt", tmp_path / "app"
+    mine.write_text("mine")
+    folder.mkdir()
+    for name in ("unlatched-report.md", "unlatched-report.json"):
+        (folder / name).hardlink_to(mine)
+    save_report(report([LEAK]), folder)
+    assert mine.read_text() == "mine"
+
+
+def test_a_link_that_appears_while_saving_is_not_followed(tmp_path, monkeypatch):
+    # A live app that can write in this folder could be just in time.
+    mine, folder = tmp_path / "mine.txt", tmp_path / "folder"
+    mine.write_text("mine")
+    folder.mkdir()
+    (folder / "report.md").symlink_to(mine)
+    swapped = contextlib.nullcontext(str(folder))
+    monkeypatch.setattr("tempfile.TemporaryDirectory", lambda **options: swapped)
+    with pytest.raises(FileExistsError):
+        save_private(tmp_path / "report.md", "new")
+    assert mine.read_text() == "mine"
+
+
+def test_a_report_that_can_not_be_written_leaves_the_old_one(tmp_path):
+    path = tmp_path / "unlatched-report.md"
+    path.write_text("old")
+    with pytest.raises(UnicodeEncodeError):  # halfway, like a full disk
+        save_private(path, "new" * 10000 + "\ud800")
+    assert path.read_text() == "old"
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_the_saved_report_has_no_control_characters():

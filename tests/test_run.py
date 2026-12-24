@@ -1,0 +1,152 @@
+"""Whatever happens during a run, everything that it started has to go away again."""
+
+import contextlib
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+from conftest import TINY, FakePerson, docker_objects, eventually
+
+from unlatched import run, sandbox
+from unlatched.run import Options, run_app
+from unlatched.sandbox import Parsed, SandboxError
+
+UNLATCHED = [sys.executable, "-m", "unlatched.cli"]
+
+
+class Fails(FakePerson):
+    """A person whose terminal fails once, at this message, or from then on."""
+
+    def __init__(self, moment, error, forever):
+        super().__init__(interactive=False)
+        self.moment, self.error, self.forever, self.shown = moment, error, forever, 0
+
+    def show(self, text=""):
+        self.shown += 1
+        if self.shown == self.moment or (self.forever and self.shown > self.moment):
+            raise self.error
+        super().show(text)
+
+
+@pytest.fixture
+def docker_calls(monkeypatch, tmp_path):
+    """A run without Docker. Remembers when it makes and removes something."""
+    calls = []
+    project = {"services": {"web": {"image": "a", "ports": [{"published": "80", "target": 80}]}}}
+    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(os, "getgid", lambda: 1000, raising=False)
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 5000 10.0.0.1 22")
+    monkeypatch.setenv("LOGNAME", "me")
+    monkeypatch.setattr(sandbox, "parse_compose", lambda *args: Parsed(project))
+    monkeypatch.setattr(sandbox, "create_run_dir", lambda run_id: calls.append("made"))
+    monkeypatch.setattr(sandbox, "cleanup", lambda run_id: calls.append("removed"))
+    for step in ("check_isolation", "start", "wait_until_ready", "pull_images"):
+        monkeypatch.setattr(sandbox, step, lambda *args: None)
+    monkeypatch.setattr(sandbox, "has_image", lambda image: False)
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "a log")
+    monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
+    monkeypatch.setattr(run, "ignore_signals", lambda: None)
+    parts = SimpleNamespace(own="localhost:3000")
+    monkeypatch.setattr(run, "Parts", lambda *args: parts)
+
+    def test(person, *_):
+        def use_it(*_):
+            person.show("the report")
+            return "report"
+
+        return SimpleNamespace(run=use_it)
+
+    monkeypatch.setattr(run, "_Test", test)
+    return calls
+
+
+def fails(*args):
+    raise SandboxError("it did not start")
+
+
+@pytest.mark.parametrize("forever", [True, False])
+@pytest.mark.parametrize("error", [BrokenPipeError(), OSError(28, "full"), KeyboardInterrupt()])
+@pytest.mark.parametrize("own", ["localhost:3000", None])
+@pytest.mark.parametrize(("keep", "starts"), [(False, True), (True, True), (False, False)])
+def test_no_message_that_fails_can_stop_the_cleanup(
+    docker_calls, monkeypatch, keep, starts, own, error, forever
+):
+    monkeypatch.setattr(run, "Parts", lambda *args: SimpleNamespace(own=own))
+    if not starts:
+        monkeypatch.setattr(sandbox, "start", fails)
+    moment, failed_after_start = 0, 0
+    while True:
+        moment += 1
+        docker_calls.clear()
+        person = Fails(moment, error, forever)
+        try:
+            with contextlib.suppress(SandboxError):
+                run_app(TINY, person, Options(keep=keep))
+        except type(error):
+            if "made" in docker_calls:
+                failed_after_start += 1
+                assert docker_calls == ["made", "removed"], f"message {moment}"
+        if person.shown < moment:
+            break  # it had no more messages
+    assert failed_after_start >= 5
+    # Without a problem, --keep still keeps it.
+    assert docker_calls == (["made"] if keep else ["made", "removed"])
+
+
+def test_ctrl_c_right_before_the_cleanup_does_not_stop_it(docker_calls, monkeypatch):
+    # From the first Ctrl+C on, the others are ignored. But that first one can come at any moment.
+    def interrupted(run_id):
+        docker_calls.append("removed")
+        if docker_calls.count("removed") == 1:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(sandbox, "cleanup", interrupted)
+    assert run_app(TINY, FakePerson(interactive=False)) == "report"
+    assert docker_calls == ["made", "removed", "removed"]
+
+
+# --- A real terminal --------------------------------------------------------
+
+
+def read_until(source, text):
+    output = ""
+    while text not in output:
+        part = os.read(source, 1000).decode(errors="replace")
+        assert part, f"ended early:\n{output}"
+        output += part
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("moment", ["Checking that Docker", "Starting the app", "Press Enter when"])
+@pytest.mark.parametrize("kind", ["terminal", "pipe"])
+def test_a_terminal_that_closes_leaves_nothing_behind(state_dir, kind, moment):
+    # Without a word in between: a lost connection closes the terminal just like this.
+    ours, theirs = os.openpty()
+    screen, write_end = (ours, theirs) if kind == "terminal" else os.pipe()
+    process = subprocess.Popen(
+        [*UNLATCHED, str(TINY), "--manual"],
+        **{"stdin": theirs, "stdout": write_end, "stderr": write_end},
+        preexec_fn=lambda: os.login_tty(os.dup(theirs)) if kind == "terminal" else os.setsid(),
+    )
+    os.close(theirs)
+    if kind == "pipe":
+        os.close(write_end)
+    run_id = None
+    try:
+        os.write(ours, b"y\n\n")  # continue, and accept the suggested address
+        run_id = eventually(lambda: [p.name for p in state_dir.glob("*")])[0]
+        read_until(screen, moment)
+        os.close(screen)
+        if kind == "pipe":
+            os.write(ours, b"\n" * 10)  # nobody reads it anymore, but the person goes on
+        assert process.wait(90) != 0
+        assert docker_objects(run_id) == []
+        assert list(state_dir.iterdir()) == []
+    finally:
+        process.kill()
+        if kind == "pipe":
+            os.close(ours)
+        if run_id:
+            sandbox.cleanup(run_id)
