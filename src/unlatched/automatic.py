@@ -206,6 +206,7 @@ class AutomaticBrowser:
         *,
         own: str | None = None,
         places: Iterable[str] = (),
+        container_ports: dict[int, int] | None = None,
         login: tuple[str, str] | None = None,
         compose_logins: list[tuple[str, str]] | None = None,
     ):
@@ -215,6 +216,7 @@ class AutomaticBrowser:
             # that it needs. On this machine, the live app can be on that port.
             "address": own or f"127.0.0.1:{port}",
             "places": list(places),  # all other addresses on localhost that lead to the app
+            "container_ports": container_ports or {},  # to name the right one if it can't get in
             "proxy": PROXY_SERVICE,
             "proxy_port": PROXY_PORT,
             "canary": canary,

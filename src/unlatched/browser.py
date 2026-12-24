@@ -177,6 +177,7 @@ class Visitor:
         self.config = config
         self.base = f"http://{config['address']}"
         self.places = {self.base, *(f"http://{host}" for host in config["places"])}
+        self.container_ports = config["container_ports"]
         self.canary = config["canary"]
         self.password = config["password"]
         self.user = "unlatched"
@@ -205,6 +206,9 @@ class Visitor:
         self.tried = set()
         self.deadline = 0.0
 
+    # The port inside the container for each published port, but not for the one that we open.
+    container_ports: dict[str, int] = {}
+    https_port = None  # the one of those where the pages send us with https://
     https = ()  # the addresses of the app, such as `localhost:8443`, where it speaks HTTPS itself
 
     def new_context(self, **options):
@@ -245,6 +249,7 @@ class Visitor:
     def on_response(self, response):
         if blocked := response.headers.get("x-unlatched-blocked"):
             self.remember_part(blocked)
+            self.remember_https_port(blocked)
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
             self.on_answer(response.request)
@@ -254,6 +259,16 @@ class Visitor:
         # "csp" means that the app itself doesn't allow this, so no browser would send it.
         if "csp" not in (request.failure or "").lower():
             self.remember_server(request.url)
+            if request.url.startswith("https:") and request.is_navigation_request():
+                self.remember_https_port(request.url)
+
+    def remember_https_port(self, address: str):
+        """Many apps have a port that only sends everyone to another one, which speaks HTTPS."""
+        with suppress(ValueError):  # an app can have broken links
+            url = urlsplit(address)
+            if url.scheme == "https" and url.hostname in ("127.0.0.1", "localhost"):
+                port = self.container_ports.get(str(url.port or 443))
+                self.https_port = port or self.https_port
 
     def remember_server(self, address: str):
         url = urlsplit(address)
@@ -528,7 +543,7 @@ class Visitor:
         """Open everything that is meant for people without an account."""
         self.deadline = time.monotonic() + 60
         if not self.open("/"):
-            return {"ok": False, "why": self.explain("the start page did not open")}
+            return self.explain("the start page did not open")
         title, start, public = self.page.title(), self.page.url, []
         setup = self.in_setup()
         for pattern in (LOG_IN, SIGN_UP):
@@ -605,7 +620,7 @@ class Visitor:
     def enter(self) -> dict:
         answer = self.find_a_way_in()
         if not answer["ok"]:
-            answer["why"] = self.explain(answer["why"])
+            answer = self.explain(answer["why"])
         # The app itself can also have forms that ask for a code, and those would save this one.
         self.setup_code = ""
         if self.changed:
@@ -614,8 +629,15 @@ class Visitor:
                 answer["how"] += ", and chose a new password"
         return answer
 
-    def explain(self, why: str) -> str:
+    def explain(self, why: str) -> dict:
         """Add the addresses that didn't work, because one of those can be the reason."""
+        if port := self.https_port:
+            why += f". This port sends visitors to HTTPS on port {port}. "
+            return {
+                "ok": False,
+                "why": f"{why}Choose that one with --port {port}",
+                "other_port": True,
+            }
         if self.missing:
             needs = ", ".join(sorted(self.missing))
             why += f". Its pages also need {needs}, which is not in the compose file"
@@ -623,7 +645,7 @@ class Visitor:
             why += f". It needs {min(self.not_loaded)}, and https:// doesn't work in the sandbox"
             if not self.https:
                 why += ". If the app has another port for HTTPS, choose that one with --port"
-        return why
+        return {"ok": False, "why": why}
 
     def find_a_way_in(self) -> dict:
         self.deadline = time.monotonic() + 180

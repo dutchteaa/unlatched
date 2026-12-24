@@ -1,5 +1,6 @@
 """The automatic browser: the whole run on an app with bugs and on the same app without them."""
 
+import contextlib
 import errno
 import hashlib
 import io
@@ -34,11 +35,11 @@ from unlatched.automatic import (
 )
 from unlatched.classify import Result, Verdict
 from unlatched.compare import compare, load_report
-from unlatched.compose import LABEL
+from unlatched.compose import LABEL, container_ports, local_places
 from unlatched.record import Contacted
 from unlatched.replay import Replayer, check_well_known
 from unlatched.report import to_json, to_markdown, to_text
-from unlatched.run import ByBrowser, CannotEnter, Options, Parts, run_app
+from unlatched.run import ByBrowser, CannotEnter, Options, Parts, _Test, run_app
 from unlatched.sandbox import SandboxError
 
 APPS = Path(__file__).parent / "apps"
@@ -89,6 +90,10 @@ def test_pages_that_are_all_alike_have_the_same_shape():
     assert shape("http://localhost:3000/") != shape("http://localhost:8000/")
 
 
+def request_to(address, failure="", page=False):
+    return SimpleNamespace(url=address, failure=failure, is_navigation_request=lambda: page)
+
+
 @pytest.mark.parametrize(
     ("address", "failure", "contacted"),
     [
@@ -110,7 +115,7 @@ def test_requests_to_other_servers_are_remembered(address, failure, contacted):
     visitor.contacted, visitor.on_answer = set(), lambda request: None
     visitor.base, visitor.missing = "http://127.0.0.1:4000", set()
     visitor.places = {visitor.base}
-    visitor.on_failure(SimpleNamespace(url=address, failure=failure))
+    visitor.on_failure(request_to(address, failure))
     assert visitor.contacted == contacted
 
 
@@ -146,7 +151,7 @@ def test_what_the_pages_load_from_our_own_https_address_is_remembered():
         "https://127.0.0.1:4001/other.js",
         "https://127.0.0.1.example.com:4000/cdn.js",
     ):
-        visitor.on_failure(SimpleNamespace(url=url, failure="net::ERR_CERT_AUTHORITY_INVALID"))
+        visitor.on_failure(request_to(url, "net::ERR_CERT_AUTHORITY_INVALID"))
     visitor.remember_server("wss://127.0.0.1:4000/live")
     visitor.remember_server("ws://127.0.0.1:4000/live")
     assert visitor.not_loaded == {"https://127.0.0.1:4000/app.js", "wss://127.0.0.1:4000/live"}
@@ -168,6 +173,101 @@ def test_an_https_address_that_does_not_load_is_named_when_nobody_gets_in(monkey
     # Not if we already use the right one.
     visitor.https = ["127.0.0.1:4000"]
     assert "--port" not in visitor.before()["why"]
+
+
+def sent_to(address, ports, blocked):
+    """Let the pages send a visitor to this address. We open the first of these ports."""
+    published = [{"published": str(p), "target": t} for p, t in ports]
+    project = {"services": {"web": {"ports": published}}}
+    entry = ("web", ports[0][1])
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.asked = "http://127.0.0.1:4000", set()
+    visitor.missing, visitor.not_loaded, visitor.contacted = set(), set(), set()
+    visitor.places = {visitor.base, *(f"http://{host}" for host in local_places(project, entry))}
+    visitor.container_ports = json.loads(json.dumps(container_ports(project, entry)))
+    visitor.on_answer = lambda request: None
+    if blocked:  # the proxy stops most of these
+        visitor.on_response(SimpleNamespace(headers={"x-unlatched-blocked": address}))
+    else:
+        visitor.on_failure(request_to(address, page=True))
+    return visitor
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+@pytest.mark.parametrize(
+    ("address", "ports", "port"),
+    [
+        ("https://127.0.0.1:8443/login", [(8080, 8080), (8443, 8443)], 8443),
+        # Browsers leave out port 443.
+        ("https://localhost/", [(80, 80), (443, 443)], 443),
+        ("https://localhost/", [(80, 8080), (443, 8443)], 8443),
+        # --port wants the port inside the container.
+        ("https://127.0.0.1:8444/", [(8080, 8080), (8444, 8443)], 8443),
+        ("https://localhost:9444/", [(8080, 8080), (9444, 9443)], 9443),
+    ],
+)
+def test_a_port_that_sends_everyone_to_https_names_the_right_one(
+    monkeypatch, address, ports, port, blocked
+):
+    visitor = sent_to(address, ports, blocked)
+    monkeypatch.setattr(browser.Visitor, "find_a_way_in", lambda self: {"ok": False, "why": "no"})
+    answer = visitor.enter()
+    assert answer["other_port"]
+    assert answer["why"] == (
+        f"no. This port sends visitors to HTTPS on port {port}. Choose that one with --port {port}"
+    )
+    visitor.open = lambda address: False
+    assert f"--port {port}" in visitor.before()["why"]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://localhost:9999/",
+        "https://127.0.0.1:4000/",
+        "https://localhost:8080/",
+        "http://[bad",
+    ],
+)
+def test_other_https_addresses_keep_their_own_message(monkeypatch, address):
+    monkeypatch.setattr(browser.Visitor, "find_a_way_in", lambda self: {"ok": False, "why": "no"})
+    for blocked in (True, False) if "bad" not in address else (True,):
+        answer = sent_to(address, [(8080, 8080), (8443, 8443)], blocked).enter()
+        assert "other_port" not in answer
+        assert "This port sends" not in answer["why"]
+    if "9999" in address:
+        assert "https://localhost:9999, which is not in the compose file" in answer["why"]
+
+
+def test_a_script_on_another_https_port_does_not_send_anyone_there(monkeypatch):
+    visitor = sent_to("https://localhost:9999/", [(80, 80), (443, 443)], blocked=True)
+    visitor.on_failure(request_to("https://localhost/a.js"))
+    monkeypatch.setattr(browser.Visitor, "find_a_way_in", lambda self: {"ok": False, "why": "no"})
+    assert "other_port" not in visitor.enter()
+
+
+@pytest.mark.parametrize("other_port", [True, False])
+def test_a_login_is_only_advised_if_it_can_help(monkeypatch, other_port):
+    answer = {"ok": False, "why": "no", **({"other_port": True} if other_port else {})}
+
+    class Browser(contextlib.nullcontext):
+        asked = ()
+
+        def __init__(self, *args, **values):
+            super().__init__(self)
+
+        def do(self, command, **values):
+            return answer
+
+    monkeypatch.setattr("unlatched.run.AutomaticBrowser", Browser)
+    monkeypatch.setattr(_Test, "explain_crashes", lambda self: [])
+    parts = SimpleNamespace(own=None, places={}, container_ports={})
+    person = FakePerson(interactive=False)
+    test = _Test(person, "0123456789ab", 4000, CANARY, Options(), [], [], {}, parts)
+    with contextlib.ExitStack() as stack, pytest.raises(SandboxError) as error:
+        test.get_in(stack)
+    assert "could not get in: no. Nothing was tested." in str(error.value)
+    assert ("--user" in str(error.value)) != other_port
 
 
 def test_a_part_that_a_page_asks_for_with_https_is_remembered():
@@ -820,7 +920,7 @@ def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
     # With our password, it could end up in our account and look like someone new.
     monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))
     config = {"address": "a", "canary": "c", "password": "ours", "only_given": False}
-    config["places"] = []
+    config["places"], config["container_ports"] = [], {}
     first = browser.Visitor(None, {**config, "given_logins": [], "common_logins": []})
     first.names, first.setup_code = ["owner"], "c0de-1234"
     guest = first.someone_else()
