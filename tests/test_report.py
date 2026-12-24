@@ -824,6 +824,29 @@ def test_pages_that_we_had_no_time_for_are_mentioned_but_are_no_failure(write):
     assert not built.incomplete
 
 
+@pytest.mark.parametrize(
+    "code", ["without", "a", "well-known", "/api/notes", "http://127.0.0.1:4000"]
+)
+def test_an_app_can_not_change_our_own_sentences_with_a_code(code):
+    page = result("/api/notes", Verdict.CONFIRMED, "the answer contains unlatched-1")
+    logout = LogoutCheck(1, ["/api/notes"])
+    normal, built = (
+        report([page, FINE], logout=logout, stranger=StrangerCheck("a / b"), **values)
+        for values in ({}, {"setup_code": code})
+    )
+    ours = [[(f.title, f.why, f.reason) for f in r.findings] for r in (normal, built)]
+    assert ours[0] == ours[1]
+    if code.startswith(("/", "http")):
+        assert [f.curl for f in normal.findings] == [f.curl for f in built.findings]
+
+
+def test_a_short_code_is_still_hidden_in_an_address():
+    text = to_text(
+        report([result("/join/without/x", Verdict.REVIEW, "same")], setup_code="without")
+    )
+    assert "/join/<setup-code>/x" in text
+
+
 @pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_uploads_that_all_failed_are_mentioned(write):
     assert "every upload failed" in write(report([FINE], uploads_failed=True))

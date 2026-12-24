@@ -731,6 +731,12 @@ def test_a_password_that_we_know_is_not_sent_without_a_login(web, written):
     assert verdicts(report) == {"/feed?page=2": Verdict.PROTECTED}
 
 
+def test_an_address_in_the_log_is_not_treated_as_a_password():
+    # Hiding it would take the address out of the finding about it.
+    logged = ["/api/notes/12", "http://127.0.0.1:4000/x", "HTTPS://a.example"]
+    assert private_passwords([("", text) for text in logged]) == set()
+
+
 def test_simple_words_are_not_treated_as_private_passwords():
     words = ["admin", "demo", "test", "changeme", "password", "1234", ""]
     real = ["hunter22", "Walrus-9", "correcthorsebattery"]

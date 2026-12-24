@@ -27,6 +27,7 @@ from unlatched.replay import (
     LogoutCheck,
     OtherAccountCheck,
     WellKnownCheck,
+    private_passwords,
     without_credentials,
 )
 from unlatched.well_known import KINDS, Kind
@@ -237,6 +238,10 @@ def build_report(
     setup_code: str = "",
     passwords: Iterable[str] = (),
 ) -> Report:
+    names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
+    # An app chooses its own code, also one that looks like an address.
+    codes = {s: n for s, n in names.items() if s and not s.lower().startswith(("/", "http"))}
+    stranger = _hide(stranger, codes)
     login = _other_login(others.credential)
     by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
     shared = [r for r in others.results if r.verdict == Verdict.REVIEW]
@@ -310,23 +315,51 @@ def build_report(
         closed=_closed(logged_out, logout, stranger, others, login_headers),
         images=images,
     )
-    names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
-    secrets = [(_written(secret), name) for secret, name in names.items() if secret]
-    secrets.append((OUR_PASSWORD, "<your-password>"))
-    return _change_texts(report, lambda text: _without_secrets(text, secrets))
+    return _hide(report, codes)
 
 
-def _change_texts(value, change: Callable[[str], str]):
-    """Change every text in the report, also in the parts that someone adds later."""
+ADDRESSES = {"path", "paths", "sign_up_page", "login_page", "not_loaded"}
+ALWAYS_OURS = {"title", "why"}
+
+
+def _hide(value, secrets: dict[str, str]):
+    """Take out the secrets, which can be anywhere in an address.
+
+    An app can choose a code such as `without`. Other texts have sentences of ours in them, so there
+    we only look for the ones that are not a normal word.
+    """
+    patterns = {s: (_written(s), name) for s, name in secrets.items()}
+    ours = [(OUR_PASSWORD, "<your-password>")]
+    clear = private_passwords(("", s) for s in secrets)
+
+    def change(text: str, field: str) -> str:
+        if field in ALWAYS_OURS:
+            return text
+        wanted = secrets if field in ADDRESSES else clear
+        return _without_secrets(text, [patterns[s] for s in wanted] + ours)
+
+    return _change_texts(value, change)
+
+
+def _change_texts(value, change: Callable[[str, str], str], field: str = ""):
+    """Change every text in the report, also in the parts that someone adds later.
+
+    `change` gets the text and the name of the field that it is in.
+    """
     if type(value) is str:
-        return change(value)
+        return change(value, field)
     if isinstance(value, list | set):
-        return type(value)(_change_texts(part, change) for part in value)
+        return type(value)(_change_texts(part, change, field) for part in value)
     if isinstance(value, dict):
-        pairs = {_change_texts(k, change): _change_texts(v, change) for k, v in value.items()}
+        pairs = {
+            _change_texts(k, change, field): _change_texts(v, change, field)
+            for k, v in value.items()
+        }
         return type(value)(pairs)
     if is_dataclass(value):
-        parts = {f.name: _change_texts(getattr(value, f.name), change) for f in fields(value)}
+        parts = {
+            f.name: _change_texts(getattr(value, f.name), change, f.name) for f in fields(value)
+        }
         return replace(value, **parts)
     return value
 
@@ -685,7 +718,7 @@ KEEP = "You can only try these while the sandbox runs. Use --keep to leave it on
 
 
 def to_text(report: Report) -> str:
-    report = _change_texts(report, one_line)
+    report = _change_texts(report, lambda text, _: one_line(text))
     comparison = report.comparison
     lines = [f"Result: {_conclusion(report)}"]
     if comparison:
@@ -738,7 +771,7 @@ def _wrap(text: str, indent: str = "") -> str:
 
 
 def to_markdown(report: Report) -> str:
-    report = _change_texts(report, one_line)
+    report = _change_texts(report, lambda text, _: one_line(text))
     lines = [f"# unlatched report: {_code(report.app)}", "", f"{report.created}", ""]
     lines += [f"**{_conclusion(report)}**", ""]
     if report.comparison:
@@ -782,7 +815,7 @@ def _plain(text: str) -> str:
 
 
 def to_json(report: Report) -> str:
-    report = _change_texts(report, one_line)
+    report = _change_texts(report, lambda text, _: one_line(text))
     return json.dumps(
         {
             "format": FORMAT,

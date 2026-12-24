@@ -365,7 +365,13 @@ def private_passwords(logins: Iterable[tuple[str, str]]) -> set[str]:
     A simple one, such as `admin` or `demo`, is a normal word. An address can have that for another
     reason, and hiding it everywhere would give it away.
     """
-    return {p for _, p in logins if len(p) >= (12 if p.isalpha() else 6)}
+    # An app can print anything as a password in its log, also an address of its own.
+    addresses = ("/", "http")
+    return {
+        p
+        for _, p in logins
+        if len(p) >= (12 if p.isalpha() else 6) and not p.lower().startswith(addresses)
+    }
 
 
 def without_login(exchange: Exchange, before: list[Exchange]) -> list[tuple[str, str]]:
