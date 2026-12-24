@@ -48,6 +48,9 @@ NOT_SEND = re.compile(r"cancel|back|show|hide|forgot|help|language|theme", re.I)
 # A field for the code that some apps want in their setup, but not for a postal code.
 CODE = re.compile(r"secret|token|code", re.I)
 OTHER_CODE = re.compile(r"post|zip|country|\barea|phone|currency|language|promo|coupon", re.I)
+# How forms that change a password name their fields.
+OLD_PASSWORD = re.compile(r"current|existing|old", re.I)
+NEW_PASSWORD = re.compile(r"new|confirm|repeat|again", re.I)
 
 LOGIN_PATHS = ("/login", "/signin", "/auth/login", "/user/login", "/admin", "/account/login")
 SIGNUP_PATHS = ("/signup", "/register", "/setup", "/install", "/auth/register", "/auth/signup")
@@ -329,8 +332,7 @@ class Visitor:
         return False
 
     def passwords(self, page=None) -> int:
-        fields = self.fields(page)
-        return sum(info["kind"] == "password" and info["visible"] for info, _ in fields)
+        return len(self.password_fields(page))
 
     def here(self) -> str:
         """Return the address of this page, without the host if it is in the part that we open."""
@@ -519,23 +521,48 @@ class Visitor:
         finally:
             other.context.close()
 
-    def logged_in(self) -> bool:
+    home = "/"  # the page that shows if we are logged in
+
+    def got_in(self) -> bool:
+        """Tell if the form that we just sent let us in."""
+        landed = "/" if self.wants_password() else self.here()
+        if self.logged_in():
+            return True
+        # Some start pages are the same for everyone. Then look at the page where we ended up.
+        if landed == "/" or not self.logged_in(landed):
+            return False
+        self.home = landed
+        return True
+
+    def wants_password(self) -> bool:
+        """Tell if this page is for logging in, or for choosing a new password.
+
+        Where you can log out, a password field is for something else, such as a new email address.
+        """
+        if self.asks_new_password():
+            return True
+        return bool(self.passwords()) and not self.find(LOG_OUT, visible=False)
+
+    def logged_in(self, landed: str | None = None) -> bool:
         """Compare what we see with what a new visitor sees."""
-        if not self.open("/") or self.passwords():
+        if not self.open(landed or self.home) or self.wants_password():
             return False
         mine = self.look(self.page)
         # The header keeps this visit out of the recording, because it is not ours.
         stranger = self.new_context(extra_http_headers={"X-Unlatched-Replay": "1"})
         try:
             page = stranger.new_page()
-            self.open("/", page)
+            self.open(landed or self.home, page)
             if self.find(LOG_OUT, visible=False) and not self.find(LOG_OUT, page, visible=False):
                 return True
             theirs = self.look(page)
-            if mine == theirs:
+            if mine == theirs or self.passwords():
                 return False
             # On some start pages, only a button to log in shows that you are a visitor.
             asks = self.find(LOG_IN, page) and not self.find(LOG_IN)
+            if landed:
+                # A page about a wrong password can also be only for us, so be more careful.
+                return bool(asks or (self.passwords(page) and not self.find(LOG_IN)))
             return bool(self.passwords(page) or mine[0] != theirs[0] or asks)
         finally:
             stranger.close()
@@ -553,6 +580,10 @@ class Visitor:
             answer["why"] += f". Its pages also need {needs}, which is not in the compose file"
         # The app itself can also have forms that ask for a code, and those would save this one.
         self.setup_code = ""
+        if self.changed:
+            answer["changed"] = self.changed
+            if answer["ok"]:
+                answer["how"] += ", and chose a new password"
         return answer
 
     def find_a_way_in(self) -> dict:
@@ -610,7 +641,7 @@ class Visitor:
         if not secrets or any(info["empty"] for info in secrets):
             return False
         self.send(root)
-        return self.logged_in()
+        return self.got_in()
 
     def log_in(self, user: str, password: str) -> bool:
         if not self.go_to_login():
@@ -622,9 +653,48 @@ class Visitor:
             self.fill(root, user, user=user)
             self.send(root)
             root = self.form_with_password()
+        asked = self.asks_new_password()
         self.fill(root, user, user=user, password=password)
         self.send(root)
-        return self.logged_in()
+        # With our own password, this account doesn't need a new one.
+        if self.asks_new_password() and not asked and password != self.password:
+            return self.change_password(user, password)
+        return self.got_in()
+
+    def password_fields(self, root=None) -> list:
+        return [(i, f) for i, f in self.fields(root) if i["kind"] == "password" and i["visible"]]
+
+    def asks_new_password(self) -> bool:
+        fields = self.password_fields()
+        return len(fields) > 1 or any(NEW_PASSWORD.search(info["name"]) for info, _ in fields)
+
+    changed = None  # the account that we had to give a new password
+
+    def change_password(self, user: str, old: str) -> bool:
+        """Give this account our own password. Some apps want that right after the first login."""
+        root = self.form_with_password()
+        fields = self.password_fields(root)
+        for_old = [
+            (info, field)
+            for info, field in fields
+            if OLD_PASSWORD.search(info["name"]) and not NEW_PASSWORD.search(info["name"])
+        ]
+        if not for_old and len(fields) == 3:
+            for_old = fields  # whatever its name is, the first one is for the old password
+        for _, field in for_old[:1]:
+            with suppress(Exception):
+                field.fill(old)
+        known = len(self.names)
+        self.fill_and_send(root)  # this fills in our own password in the fields that are left
+        # Some apps want a new name too, and that one comes first here.
+        users = list(dict.fromkeys([*self.names[known:], user]))
+        logins = [(name, self.password) for name in users]
+        if not self.asks_new_password():
+            # The old one doesn't work anymore, and we need this one if we have to start over.
+            self.changed = " or ".join(users)
+            self.given_logins = [*logins, *self.given_logins]
+        # Some apps want you to log in again after this.
+        return self.got_in() or any(self.log_in(*login) for login in logins)
 
     def go_to_login(self) -> bool:
         self.open("/")
@@ -657,7 +727,7 @@ class Visitor:
                 break
             if self.find(LOG_OUT, visible=False):
                 break
-        return self.logged_in()
+        return self.got_in()
 
     def fill_and_send(self, root):
         self.fill(root, self.full_name)
@@ -718,9 +788,9 @@ class Visitor:
     def use(self) -> dict:
         """Click around, save the canary wherever we can, and look at what we made."""
         self.deadline = time.monotonic() + 180
-        self.open("/")
+        self.open(self.home)
         self.finish_setup()
-        self.open("/")
+        self.open(self.home)
         self.clear_the_way()
         self.start = self.page.url
         seen = self.visit_pages([self.start], create=True, limit=25)
@@ -959,9 +1029,9 @@ class Visitor:
     def look_around(self):
         """See what a new account comes across by itself. This only opens pages."""
         self.deadline = time.monotonic() + 60
-        self.open("/")
+        self.open(self.home)
         self.finish_setup()  # some apps show nothing until this is done
-        self.open("/")
+        self.open(self.home)
         self.clear_the_way()
         self.visit_pages([self.page.url], create=False, limit=20)
 

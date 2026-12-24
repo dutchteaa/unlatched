@@ -7,6 +7,8 @@
 - Gets into apps whose setup asks for a secret or code that they only save in a file. If the log of the app names that file, unlatched reads it inside the sandbox and fills in the code. The code is never in the report. With `--manual`, you get the command to read it yourself.
 - If the setup asks for a code that unlatched can't find, the message now says so.
 - Gets through a setup where the button on the second page only works after you choose something.
+- Gets into apps that want a new password, or also a new name, right after the first login. The browser chooses them.
+- Gets into apps whose start page is the same before and after logging in, or that ask for your password again on the page after that, for example to add an email address.
 
 ## 0.2.1 - 2026-12-23
 
