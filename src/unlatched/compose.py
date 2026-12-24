@@ -87,6 +87,7 @@ class Change:
 class FileCopy:
     source: Path
     target: Path
+    identity: tuple[int, int]  # of the file that we checked, because the name can get another one
 
 
 @dataclass(frozen=True)
@@ -291,7 +292,7 @@ def build_sandbox(
 
     built_images = built or {}
     for name, original in project["services"].items():
-        if _is_an_address(name):
+        if is_an_address(name):
             raise ComposeError(
                 f"The service name `{name}` is also an address, and that can lead to your real app "
                 "or another server. Rename it first."
@@ -342,7 +343,7 @@ def _gives_power(key: str, value) -> bool:
     return key in HOST_POWER_KEYS or (key in HOST_NAMESPACE_KEYS and value == "host")
 
 
-def _is_an_address(name: str) -> bool:
+def is_an_address(name: str) -> bool:
     """Tell if Linux reads this name as an address, such as `127.1` or `2886795265`."""
     if name.lower() == "localhost" or name.lower().endswith(".localhost"):
         return True
@@ -461,7 +462,9 @@ class _Mounts:
         copy = next((c for c in self.sandbox.copies if c.source == source), None)
         if copy is None:
             number = len(self.sandbox.copies) + 1
-            copy = FileCopy(source, self.run_dir / COPIES_NAME / f"{number}-{source.name}")
+            found = source.lstat()
+            target = self.run_dir / COPIES_NAME / f"{number}-{source.name}"
+            copy = FileCopy(source, target, (found.st_dev, found.st_ino))
             self.sandbox.copies.append(copy)
         self._note(service, "volumes", f"{source} is mounted from a copy")
         return {

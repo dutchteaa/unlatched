@@ -1,17 +1,22 @@
 """The isolation check and cleanup."""
 
 import contextlib
+import os
+import secrets
+import signal
 import socket
+import subprocess
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from ipaddress import IPv4Interface
+from threading import Thread, Timer
 from types import SimpleNamespace
 
 import pytest
 from conftest import docker, docker_objects
 
 from unlatched import sandbox
-from unlatched.compose import LABEL
+from unlatched.compose import LABEL, build_sandbox
 from unlatched.sandbox import SandboxError
 
 IPV4 = {"family": "inet", "local": "172.18.0.1"}
@@ -28,6 +33,181 @@ def test_a_bridge_without_a_usable_address_is_fine(addresses):
 )
 def test_any_other_address_on_the_bridge_is_a_problem(address):
     assert sandbox.reachable_addresses([LINK_LOCAL, address]) == [address["local"]]
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        *("127.0.0.1:5000/a:1", "localhost/a", "localhost:5000/a", "192.168.1.1/admin/restart"),
+        *("127.1:80/a", "0x7f.1/a", "[::1]:5000/a", "LOCALHOST:1/a"),
+    ],
+)
+def test_an_image_is_never_downloaded_from_an_address(monkeypatch, image):
+    # Docker would send requests there, and it can be a router or an app at home.
+    commands = []
+
+    def run(args, **options):
+        commands.append(args[1])
+        return SimpleNamespace(returncode=1 if args[1] == "image" else 0)
+
+    monkeypatch.setattr(sandbox, "_run", run)
+    with pytest.raises(SandboxError, match="docker pull"):
+        sandbox.pull_images([image])
+    assert "pull" not in commands
+    # If the user has it already, nobody has to be asked.
+    monkeypatch.setattr(sandbox, "has_image", lambda image: True)
+    sandbox.pull_images([image])
+
+
+@pytest.mark.parametrize(
+    "image", ["nginx", "nginx:1", "me/app:1", "ghcr.io/me/app", "nas.example.com:5000/app", "1/a"]
+)
+def test_an_image_from_a_registry_with_a_name_is_downloaded(monkeypatch, image):
+    commands = []
+
+    def run(args, **options):
+        commands.append(args)
+        return SimpleNamespace(returncode=1 if args[1] == "image" else 0)
+
+    monkeypatch.setattr(sandbox, "_run", run)
+    sandbox.pull_images([image])
+    assert commands[-1] == ["docker", "pull", image]
+
+
+# --- Copies of the user's files ---------------------------------------------
+
+
+@pytest.fixture
+def checked(tmp_path):
+    """A small file of the user that was checked, and where its copy goes."""
+    folder = tmp_path / "app"
+    folder.mkdir()
+    (folder / "app.conf").write_text("fine")
+    project = {"services": {"web": {"image": "x", "volumes": [{"type": "bind"}]}}}
+    project["services"]["web"]["volumes"][0] |= {
+        "source": str(folder / "app.conf"),
+        "target": "/c",
+    }
+    run = {"run_id": "0123456789ab", "run_dir": tmp_path / "run"}
+    (tmp_path / "run").mkdir()
+    [copy] = build_sandbox(project, compose_dir=folder, **run).copies
+    return copy
+
+
+def test_the_file_that_was_checked_is_copied(checked):
+    # Only its text changed. That happens if a live app uses it too.
+    checked.source.write_text("still fine")
+    sandbox.copy_file(checked)
+    assert checked.target.read_text() == "still fine"
+
+
+@pytest.mark.parametrize("swap", ["link", "another file", "folder link", "too large", "gone"])
+def test_a_file_that_was_swapped_after_the_check_is_not_copied(checked, tmp_path, swap):
+    # The user answers a question in between, and images are downloaded.
+    secret = tmp_path / "secret"
+    secret.write_text("secret")
+    if swap == "too large":
+        checked.source.write_bytes(b"x" * (1024 * 1024 + 1))
+    elif swap == "folder link":
+        folder = checked.source.parent
+        folder.rename(tmp_path / "old")
+        (tmp_path / "other").mkdir()
+        (tmp_path / "other" / checked.source.name).write_text("secret")
+        folder.symlink_to(tmp_path / "other")
+    else:
+        checked.source.rename(tmp_path / "old")
+        if swap == "link":
+            checked.source.symlink_to(secret)
+        elif swap == "another file":
+            checked.source.write_text("secret")
+    with pytest.raises(SandboxError, match="app.conf.*start again"):
+        sandbox.copy_file(checked)
+    assert not checked.target.exists()
+
+
+# --- Commands ---------------------------------------------------------------
+
+
+def running(marker):
+    """Tell which programs have this text in their command."""
+    found = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True)
+    return found.stdout.split()
+
+
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="needs Linux, and stops pytest elsewhere")
+@pytest.mark.parametrize("how", ["timeout", "Ctrl+C"])
+def test_a_command_is_stopped_with_everything_that_it_started(how, monkeypatch):
+    # `docker compose` starts another program, and that one went on when we stopped the first.
+    seconds = f"60.{secrets.randbelow(10**9):09}"
+    command = ["sh", "-c", f"sleep {seconds} & sleep {seconds}"]
+    if how == "timeout":
+        with pytest.raises(SandboxError, match="too long"):
+            sandbox._run(command, timeout=1)
+    else:
+        Timer(1, os.kill, (os.getpid(), signal.SIGINT)).start()
+        with pytest.raises(KeyboardInterrupt):
+            sandbox._run(command)
+    time.sleep(0.2)
+    assert running(seconds) == []
+
+
+def test_a_command_can_answer_with_anything():
+    result = sandbox._run(["sh", "-c", r"printf 'a\377b'; echo no >&2; exit 3"])
+    assert (result.returncode, result.stdout, result.stderr) == (3, "a\ufffdb", "no\n")
+
+
+def test_starting_the_app_has_a_time_limit(monkeypatch, state_dir):
+    # A part of the app can wait for another one that never gets ready.
+    limits = {}
+
+    def run(args, *, timeout=None, **options):
+        limits[args[1], args[-1]] = timeout
+        return SimpleNamespace(returncode=0, stdout="x", stderr="")
+
+    monkeypatch.setattr(sandbox, "_run", run)
+    monkeypatch.setattr(sandbox, "dns_address", lambda run_id: IPv4Interface("172.18.0.2/16"))
+    monkeypatch.setattr(sandbox, "_make_volumes_writable", lambda run_id: None)
+    run_id = sandbox.new_run_id()
+    sandbox.create_run_dir(run_id)
+    names = (sandbox.PROXY_SERVICE, sandbox.DNS_SERVICE, "web")
+    services = {name: {"image": "x", "environment": {}} for name in names}
+    sandbox.start(run_id, {"services": services}, [])
+    ups = [limit for (command, _), limit in limits.items() if command == "compose"]
+    assert ups
+    assert all(limit and limit >= 600 for limit in ups)  # large apps can really need minutes
+
+
+def test_a_long_line_in_a_log_is_cut_off(monkeypatch):
+    # Everything that searches in a log gets slow with those.
+    log = SimpleNamespace(stdout="a" * 10**6 + "\nshort\n", stderr="b" * 10**6)
+    monkeypatch.setattr(sandbox, "_run", lambda args, **options: log)
+    lines = sandbox.container_log("x", 10).splitlines()
+    assert "short" in lines
+    assert max(map(len, lines)) <= 2000
+
+
+# --- Cleaning up ------------------------------------------------------------
+
+
+def test_the_recordings_go_also_if_docker_can_not_remove_everything(monkeypatch, state_dir):
+    # They have sessions in them, and maybe a password.
+    run_id = sandbox.new_run_id()
+    folder = sandbox.create_run_dir(run_id)
+    sandbox.recording_file(run_id).write_text("session=1")
+
+    def fails(run_id):
+        raise SandboxError("this container is stuck")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sandbox, "_remove_docker_objects", fails)
+        with pytest.raises(SandboxError, match="stuck"):
+            sandbox.cleanup(run_id)
+    assert not any(path.is_file() for path in folder.rglob("*"))
+    # We still have to know that this run is ours, to try again.
+    assert sandbox.leftover_runs() == [run_id]
+    monkeypatch.setattr(sandbox, "_remove_docker_objects", lambda run_id: None)
+    sandbox.cleanup(run_id)
+    assert sandbox.leftover_runs() == []
 
 
 @pytest.mark.parametrize("answer", ["/0", "172.18.0.2/0", "", "172.18.0.2/16172.19.0.2/16"])

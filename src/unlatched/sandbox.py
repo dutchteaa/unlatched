@@ -9,7 +9,9 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -29,6 +31,7 @@ from unlatched.compose import (
     ISOLATED_NETWORK,
     LABEL,
     LOOKUPS_NAME,
+    MAX_FILE_SIZE,
     PROXY_IMAGE,
     PROXY_SERVICE,
     RECORDING_NAME,
@@ -38,6 +41,7 @@ from unlatched.compose import (
     FileCopy,
     check_files,
     env_file_paths,
+    is_an_address,
     use_dns,
 )
 
@@ -45,6 +49,8 @@ ADDON = Path(__file__).with_name("addon.py")
 LOOKUPS = Path(__file__).with_name("lookups.py")
 NETWORK_SETTINGS = Path("/proc/sys/net/ipv4/conf")
 MAX_SECRET_SIZE = 1024  # bytes
+MAX_LOG_LINE = 2000  # characters
+START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
 
 
 class SandboxError(Exception):
@@ -54,17 +60,31 @@ class SandboxError(Exception):
 # --- Running docker ---------------------------------------------------------
 
 
-def _run(args: list[str], *, env: dict | None = None, show: bool = False):
+def _run(
+    args: list[str], *, env: dict | None = None, show: bool = False, timeout: float | None = None
+) -> subprocess.CompletedProcess:
     """Run a command. Its own session keeps Ctrl+C from also killing a cleanup command."""
-    return subprocess.run(
+    pipe = None if show else subprocess.PIPE
+    with subprocess.Popen(
         args,
         env=env,
-        capture_output=not show,
+        stdout=pipe,
+        stderr=pipe,
         encoding="utf-8",
         errors="replace",  # app logs can contain anything
         start_new_session=True,
-        check=False,
-    )
+    ) as process:
+        try:
+            output, error = process.communicate(timeout=timeout)
+        except BaseException as problem:
+            # Also what it started itself: `docker compose` is another program than `docker`.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            if isinstance(problem, subprocess.TimeoutExpired):
+                name = " ".join(args[:2])
+                raise SandboxError(f"`{name}` took too long, so we stopped it.") from None
+            raise
+    return subprocess.CompletedProcess(args, process.returncode, output, error)
 
 
 def docker(*args: str) -> str:
@@ -97,6 +117,14 @@ def has_image(image: str) -> bool:
     return _run(["docker", "image", "inspect", image]).returncode == 0
 
 
+def _comes_from_an_address(image: str) -> bool:
+    """Tell if Docker would download this image from an address, and not from a website."""
+    server, slash, _ = image.partition("/")
+    if not slash or not re.search(r"[.:]|^localhost$", server, re.IGNORECASE):
+        return False  # then it is from Docker Hub, and the first part is only a name
+    return server.startswith("[") or is_an_address(server.partition(":")[0])
+
+
 def pull_images(images: list[str]) -> None:
     """Pull with the user's normal Docker login, because `compose up` won't have access to it."""
     for image in dict.fromkeys(images):
@@ -105,6 +133,12 @@ def pull_images(images: list[str]) -> None:
         if image.startswith("sha256:"):
             raise SandboxError(
                 f"The local image {image} is gone. Build it again with `docker compose build`."
+            )
+        if _comes_from_an_address(image):
+            raise SandboxError(
+                f"The image {image} comes from an address instead of a website, and that can be "
+                "anything in your own network. If it is your own registry, run `docker pull "
+                f"{image}` yourself first."
             )
         if _run(["docker", "pull", image], show=True).returncode:
             hint = (
@@ -380,11 +414,36 @@ def free_port(avoid: Container[int] = ()) -> int:
             return port
 
 
+def copy_file(copy: FileCopy) -> None:
+    """Copy a file of the user, but only the one that we checked.
+
+    The user answered a question since then. A live app that can write in that folder could have put
+    a link in its place, to any other file.
+    """
+    changed = SandboxError(
+        f"{copy.source} changed since we checked it, so we don't use it. Please start again."
+    )
+    try:
+        file = os.open(copy.source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise changed from None
+    with os.fdopen(file, "rb") as source:
+        found = os.fstat(file)
+        same = (found.st_dev, found.st_ino) == copy.identity
+        if not same or not stat.S_ISREG(found.st_mode) or found.st_size > MAX_FILE_SIZE:
+            raise changed
+        content = source.read(MAX_FILE_SIZE + 1)  # it can still grow
+    if len(content) > MAX_FILE_SIZE:
+        raise changed
+    copy.target.parent.mkdir(exist_ok=True)
+    copy.target.write_bytes(content)
+    copy.target.chmod(stat.S_IMODE(found.st_mode) & 0o777)
+
+
 def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
     folder = run_dir(run_id)
     for copy in copies:
-        copy.target.parent.mkdir(exist_ok=True)
-        shutil.copy(copy.source, copy.target)
+        copy_file(copy)
     file = folder / "compose.json"
 
     with _clean_environment() as env:
@@ -396,7 +455,7 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
         ]
 
         def up(*args: str) -> None:
-            result = _run([*command, *args], env=env)
+            result = _run([*command, *args], env=env, timeout=START_TIMEOUT)
             if result.returncode:
                 raise SandboxError(f"The app did not start:\n{result.stderr.strip()}")
 
@@ -522,8 +581,10 @@ def app_containers(run_id: str) -> list[tuple[str, str]]:
 
 
 def container_log(container: str, lines: int) -> str:
+    """Return the last lines, without the end of very long ones. An app can write anything."""
     result = _run(["docker", "logs", "--tail", str(lines), container])
-    return printable(result.stdout + result.stderr)
+    text = printable(result.stdout + result.stderr)
+    return "\n".join(line[:MAX_LOG_LINE] for line in text.split("\n"))
 
 
 def app_logs(run_id: str, lines: int = 20, only: Container[str] | None = None) -> str:
@@ -625,7 +686,14 @@ def _has_our_name(names: str, run_id: str) -> bool:
 def cleanup(run_id: str) -> None:
     """Remove everything from one run, and nothing else."""
     folder = run_dir(run_id)
-    _remove_docker_objects(run_id)
+    try:
+        _remove_docker_objects(run_id)
+    except SandboxError:
+        # Then the folder has to stay, because it tells `clean` that this run is ours. But nothing
+        # in it: the recordings have sessions.
+        for path in folder.iterdir() if folder.exists() else []:
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+        raise
     if folder.exists():
         shutil.rmtree(folder)
 
