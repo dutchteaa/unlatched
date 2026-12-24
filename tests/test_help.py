@@ -51,6 +51,14 @@ def test_nothing_of_a_password_is_left(value):
     assert text == "Wrong password: '<DB_PASSWORD>'."
 
 
+def test_a_value_in_the_middle_of_something_else_is_found():
+    secrets = private(("DB_PASSWORD", "p4ss w0rd!"), ("DOMAIN", "zebra"))
+    assert secrets.clean("Thep4ss w0rd!Wiki") == "The<DB_PASSWORD>Wiki"
+    # The rest of such an address is private too.
+    assert secrets.clean("Go to giraffes.zebra.nl:8443/a now") == "Go to <address> now"
+    assert secrets.clean("Ask zebra.nl or me@zebra.nl") == "Ask <address> or <address>"
+
+
 def test_short_values_are_only_replaced_as_a_whole_word():
     secrets = private(("PIN", "x7"), ("LANG", "nl"), ("DEBUG", "true"), ("LETTER", "a"))
     assert secrets.clean("Enter x7 only in a field") == "Enter <PIN> only in a field"

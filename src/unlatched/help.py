@@ -48,11 +48,17 @@ ORDINARY = set(
     """.split()
 )
 URL = re.compile(r"[a-z][a-z0-9+.-]*://[^\s,;\"'<>()]+", re.I)
-ADDRESS = (
-    r"[\w.+-]+@[\w.-]+"
+# While we work on a text, each value in it is one character from this range. It has no letters of
+# its own, so we can still see that such a value is a part of an address.
+MARK = 0xE000
+MARKS = "\ue000-\uf8ff"
+PART = rf"[\w{MARKS}-]"
+ADDRESS = re.compile(
+    rf"[\w{MARKS}.+-]+@[\w{MARKS}.-]+"
     r"|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:/\S*)?"
     r"|(?:[0-9a-f]*:){2,}[0-9a-f]*"
-    r"|(?<![\w.])(?:[\w-]+\.)+[^\W\d_][\w-]+(?::\d+)?(?:/\S*)?"
+    rf"|(?:{PART}+\.)+(?:[{MARKS}]|[^\W\d_]{PART}+)(?::\d+)?(?:/\S*)?",
+    re.I,
 )
 
 
@@ -82,13 +88,10 @@ class Private:
         for text in files:
             for word in _words(text):
                 self.words.setdefault(word, "copied file")
-        self.whole = whole
+        self.names = list(dict.fromkeys(whole.values()))
+        self.whole = {value: chr(MARK + self.names.index(name)) for value, name in whole.items()}
         longest_first = sorted(whole, key=len, reverse=True)
-        values_pattern = "|".join(map(re.escape, longest_first)) or r"(?!)"
-        self.in_path = re.compile(rf"(?P<value>{values_pattern})|(?P<chunk>[\w-]+)", re.I)
-        self.in_text = re.compile(
-            rf"(?P<value>{values_pattern})|(?P<address>{ADDRESS})|(?P<chunk>[\w-]+)", re.I
-        )
+        self.values = re.compile("|".join(map(re.escape, longest_first)) or r"(?!)", re.I)
 
     def clean(self, text: str) -> str:
         """Return a text of the app on one line, without anything private."""
@@ -99,9 +102,9 @@ class Private:
             text = text.rpartition(" ")[0] + " ..."
         parts, end = [], 0
         for url in URL.finditer(text):
-            parts += [self._replace(self.in_text, text[end : url.start()]), self.address(url[0])]
+            parts += [self._replace(text[end : url.start()], addresses=True), self.address(url[0])]
             end = url.end()
-        return "".join([*parts, self._replace(self.in_text, text[end:])])
+        return "".join([*parts, self._replace(text[end:], addresses=True)])
 
     def address(self, address: str) -> str:
         """Return the path, with the names of the parameters but not their values."""
@@ -132,19 +135,17 @@ class Private:
         return shown + ("?" + "&".join(names) if names else "")
 
     def _part(self, part: str) -> str:
-        return "<code>" if len(part) > 100 else self._replace(self.in_path, _one_line(part))
+        return "<code>" if len(part) > 100 else self._replace(_one_line(part))
 
-    def _replace(self, pattern: re.Pattern, text: str) -> str:
-        def one(match: re.Match) -> str:
-            if match["value"]:
-                # Some letters are the same for `re.I`, but not for `lower()`.
-                return f"<{self.whole.get(match['value'].lower(), 'setting')}>"
-            if not match["chunk"]:
-                return "<address>"
-            return self._chunk(match["chunk"])
-
+    def _replace(self, text: str, addresses: bool = False) -> str:
+        # Some letters are the same for `re.I`, but not for `lower()`.
+        text = self.values.sub(lambda v: self.whole.get(v[0].lower(), "<setting>"), text)
+        if addresses:
+            text = ADDRESS.sub("<address>", text)
+        text = re.sub(r"[\w-]+", lambda chunk: self._chunk(chunk[0]), text)
+        text = re.sub(f"[{MARKS}]", lambda mark: f"<{self.names[ord(mark[0]) - MARK]}>", text)
         # A value of two words is one value.
-        return re.sub(r"(<[^<>]+>)(?:[\s_-]*\1)+", r"\1", pattern.sub(one, text))
+        return re.sub(r"(<[^<>]+>)(?:[\s_-]*\1)+", r"\1", text)
 
     def _chunk(self, chunk: str) -> str:
         """Clean words with only `-` or `_` between them, such as a part of an address."""
