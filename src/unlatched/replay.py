@@ -9,7 +9,7 @@ import re
 import secrets
 import time
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from itertools import product
 from urllib.parse import unquote, urljoin, urlsplit
@@ -28,6 +28,7 @@ from unlatched.classify import (
     same_page,
 )
 from unlatched.compose import local_address, local_host
+from unlatched.login_headers import Headers, from_this_computer, usable, who_is_asking
 from unlatched.record import BEFORE_LOGIN, Exchange, Phase, split_address
 from unlatched.well_known import ADDRESSES, Kind, what_it_shows
 
@@ -332,6 +333,7 @@ class Protected:
     exchange: Exchange
     session: Session
     headers: list[tuple[str, str]]  # the ones that can't log anyone in
+    has_canary: bool  # our test text is on it, with a login
 
 
 @dataclass(frozen=True)
@@ -395,7 +397,10 @@ def check_logged_out(
             )
             report.results.append(Result(path, result.verdict, result.reason, phase.account))
             if result.verdict == Verdict.PROTECTED and control.ok:
-                report.protected.append(Protected(path, phase.account, exchange, session, headers))
+                has_canary = contains(control, canary)
+                report.protected.append(
+                    Protected(path, phase.account, exchange, session, headers, has_canary)
+                )
                 if len(private) < 10:
                     private.append((path, exchange, control, anonymous))
         # Ask for these once more. The logout check needs to know which parts always change, and
@@ -457,6 +462,16 @@ def _echoes(replayer: Replayer, path: str, headers: list, canary: str) -> list[A
         made_up = f"unlatched-{secrets.token_hex(4)}"
         answers.append(replayer.get(re.sub(re.escape(canary), made_up, path), headers))
     return [] if None in answers else answers
+
+
+def _shows_canary(
+    replayer: Replayer, path: str, headers: list, answer: Answer, canary: str
+) -> bool:
+    """Tell if our text is in this answer, and not only because it repeats the address."""
+    if not contains(answer, canary) or canary not in unquote(path):
+        return contains(answer, canary)
+    echoes = _echoes(replayer, path, headers, canary)
+    return not (echoes and same_page(answer, echoes, also_ignore=[canary]))
 
 
 class _KnownPages:
@@ -655,11 +670,7 @@ def check_other_account(
             continue
         session.learn(answer.headers)
         check.tested += 1
-        leaks = contains(answer, canary)
-        if leaks and canary in unquote(page.path):
-            echoes = _echoes(replayer, page.path, headers, canary)
-            leaks = not (echoes and same_page(answer, echoes, also_ignore=[canary]))
-        if not leaks:
+        if not _shows_canary(replayer, page.path, headers, answer, canary):
             check.closed.append(page.path)
             continue
         if shared:
@@ -769,3 +780,75 @@ def check_well_known(
         verdict = Verdict.CONFIRMED if address.kind == Kind.SOURCE else Verdict.REVIEW
         check.results.append(Result(path, verdict, shows, account=None))
     return check
+
+
+# --- Check 7: a header that says who you are ---------------------------------
+
+
+@dataclass(frozen=True)
+class Believed:
+    """Headers that the app believes from everyone, and the private pages that they open."""
+
+    headers: Headers
+    paths: list[str]
+
+
+@dataclass
+class LoginHeaderCheck:
+    user: Believed | None = None  # headers that say who is asking
+    place: Believed | None = None  # headers that say where the request comes from
+    tried: int = 0  # private pages that answered every time
+    only_admin: bool = False  # we don't know what our own account is called
+    not_tested: str | None = None  # why
+
+
+def check_login_headers(
+    replayer: Replayer, first: LoggedOutCheck, names: Iterable[str], *, canary: str
+) -> LoginHeaderCheck:
+    """Request private pages without a login, but with a header that says who is asking.
+
+    `names` are the ones that our account has in the app. Only our text proves that a header works:
+    an app can also use a name for something harmless, such as a greeting.
+    """
+    private = [page for page in first.protected if page.has_canary]
+    if not private:
+        return LoginHeaderCheck(not_tested="no private page had our test text in it")
+    # A page that repeats its address proves nothing, so first the ones that can't do that.
+    private.sort(key=lambda page: canary in unquote(page.path))
+    names = usable(names)
+    no_answer = set()
+
+    def opens(page: Protected, extra: Headers) -> bool:
+        if page.path in no_answer:
+            return False
+        headers = [*page.headers, *extra]
+        answer = replayer.get(page.path, headers)
+        if answer is None or answer.status == 429:
+            no_answer.add(page.path)
+            return False
+        return _shows_canary(replayer, page.path, headers, answer, canary)
+
+    # Something else can have opened a page since the first check. Then it says nothing here.
+    closed = [page for page in private[:5] if not opens(page, [])]
+    check = LoginHeaderCheck(only_admin=not names)
+    check.user = _believed(closed, who_is_asking(names), opens)
+    # Apart, because some apps refuse everything from a place that they don't trust.
+    check.place = _believed(closed, from_this_computer(), opens)
+    check.tried = sum(page.path not in no_answer for page in closed)
+    if not (check.tried or check.user or check.place):
+        check.not_tested = "the private pages did not answer like before"
+    return check
+
+
+def _believed(
+    pages: list[Protected], ways: list[Headers], opens: Callable[[Protected, Headers], bool]
+) -> Believed | None:
+    """Find headers that open these pages. If one is enough, return only that one."""
+    found, paths = None, []
+    for page in pages:
+        for headers in [found] if found else ways:
+            if opens(page, headers):
+                found = found or next(([h] for h in headers if opens(page, [h])), headers)
+                paths.append(page.path)
+                break
+    return Believed(found, paths) if found else None
