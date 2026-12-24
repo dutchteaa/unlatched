@@ -5,6 +5,7 @@ import gzip
 import sys
 import time
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -207,6 +208,15 @@ def test_the_browser_can_not_start_endless_programs(tmp_path, monkeypatch):
     with slow_browser(tmp_path, monkeypatch) as (browser, _):
         command = browser.docker_command
     assert int(command[command.index("--pids-limit") + 1]) >= 2048  # one page can have many
+
+
+def test_a_proxy_in_the_settings_of_docker_does_not_reach_the_browser(tmp_path, monkeypatch):
+    with slow_browser(tmp_path, monkeypatch) as (browser, _):
+        command = browser.docker_command
+    empty = {value for flag, value in pairwise(command) if flag == "--env" and value[-1] == "="}
+    names = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"]
+    assert empty == {f"{name}=" for upper in names for name in (upper, upper.lower())}
+    assert command.index(automatic.IMAGE) > max(command.index(value) for value in empty)
 
 
 def test_an_answer_that_comes_too_late_is_not_the_one_to_the_next_command(tmp_path, monkeypatch):
