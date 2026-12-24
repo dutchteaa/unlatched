@@ -1,0 +1,10 @@
+# A small app that only speaks HTTPS with a test-only self-signed certificate.
+services:
+  web:
+    image: python:3-alpine
+    command: ["python3", "-u", "/app/server.py"]
+    ports: ["8443:8443"]
+    volumes:
+      - ./server.py:/app/server.py:ro
+      - ./test-only-cert.pem:/app/test-only-cert.pem:ro
+      - ./test-only-key.pem:/app/test-only-key.pem:ro
