@@ -433,6 +433,8 @@ class _Test:
             crashed = []
             with limit.keep_results():
                 crashed = self.explain_crashes()
+            if visitor.not_reached:
+                limit.missed(CONTAINER)
             if limit.error:
                 self.person.show(f"\nCareful: the test stopped early. {limit.error}")
 
@@ -461,6 +463,7 @@ class _Test:
             uploads_failed=visitor.uploads_failed,
             https=https,
             not_loaded=sorted(visitor.not_loaded),
+            not_reached=sorted(visitor.not_reached),
             own=visitor.own or "",
             setup_code=code,
             passwords=passwords,
@@ -574,6 +577,9 @@ class _Test:
 
 
 NOT_TESTED = "not tested: "
+CONTAINER = (
+    "the pages load something from the address of a container, and no browser can reach that"
+)
 
 
 def not_tested(why: str) -> StrangerCheck:
@@ -615,6 +621,10 @@ class ByBrowser:
     @property
     def not_loaded(self) -> set[str]:
         return self.browser.not_loaded
+
+    @property
+    def not_reached(self) -> set[str]:
+        return self.browser.not_reached
 
     def do(self, command: str, **values) -> dict:
         answer = self.browser.do(command, **values)
@@ -724,7 +734,7 @@ class ByHand:
 
     name = "you, in your own browser"
     contacted = None  # we can't see what someone's own browser loads from other servers
-    not_loaded = ()  # the same, but then they see it themselves
+    not_loaded = not_reached = ()  # the same, but then they see it themselves
     own = None  # someone's own browser always uses the address of the sandbox
     names = ()  # we don't know what the user called their account
     uploads_failed = pages_left = False  # the same as with `not_loaded`

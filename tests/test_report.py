@@ -824,6 +824,15 @@ def test_pages_that_we_had_no_time_for_are_mentioned_but_are_no_failure(write):
     assert not built.incomplete
 
 
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_what_no_browser_can_reach_is_named(write):
+    many = [f"http://notes:8000/{number}" for number in range(5)]
+    text = " ".join(write(report([FINE], not_reached=many)).split())
+    assert "http://notes:8000/2 and 2 more" in text
+    assert "address of a container" in text
+    assert "address of a container" not in write(report([FINE]))
+
+
 @pytest.mark.parametrize(
     "code", ["without", "a", "well-known", "/api/notes", "http://127.0.0.1:4000"]
 )

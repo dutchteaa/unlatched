@@ -180,6 +180,7 @@ class Report:
     uploads_failed: bool = False  # the app has a field for files, but no file got in
     https: bool = False  # the part that we opened speaks HTTPS itself
     not_loaded: list[str] = field(default_factory=list)  # https addresses the browser can't open
+    not_reached: list[str] = field(default_factory=list)  # what the pages ask from a container
     host_power: list[str] = field(default_factory=list)
     pages: list[Page] = field(default_factory=list)  # every address we tested
     closed: set[Check] = field(default_factory=set)  # checks of the whole app that found nothing
@@ -234,6 +235,7 @@ def build_report(
     uploads_failed: bool = False,
     https: Iterable[str] = (),
     not_loaded: Iterable[str] = (),
+    not_reached: Iterable[str] = (),
     own: str = "",
     setup_code: str = "",
     passwords: Iterable[str] = (),
@@ -305,6 +307,7 @@ def build_report(
         uploads_failed=uploads_failed,
         https=url.removeprefix("http://") in https,
         not_loaded=[*not_loaded],
+        not_reached=[*not_reached],
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
         pages=[
             *_pages(Check.LOGGED_OUT, logged_out.results),
@@ -318,7 +321,7 @@ def build_report(
     return _hide(report, codes)
 
 
-ADDRESSES = {"path", "paths", "sign_up_page", "login_page", "not_loaded"}
+ADDRESSES = {"path", "paths", "sign_up_page", "login_page", "not_loaded", "not_reached"}
 ALWAYS_OURS = {"title", "why"}
 
 
@@ -554,6 +557,11 @@ def _conclusion(report: Report) -> str:
     return f"Nothing found in the {report.tested} requests we tested."
 
 
+def _first(addresses: list[str]) -> str:
+    more = len(addresses) - 3
+    return ", ".join(addresses[:3]) + (f" and {more} more" if more > 0 else "")
+
+
 def _details(report: Report) -> list[str]:
     tested = ", ".join(f"{count} {verdict.value}" for verdict, count in report.verdicts.items())
     skipped = ", ".join(f"{count} {why}" for why, count in report.skipped.items())
@@ -575,11 +583,15 @@ def _details(report: Report) -> list[str]:
             "start with http://"
         )
     if report.not_loaded:
-        more = len(report.not_loaded) - 3
         lines.append(
-            f"Careful: the pages also load {', '.join(report.not_loaded[:3])}"
-            f"{f' and {more} more' if more > 0 else ''}, and https:// does not work in the "
-            "sandbox. So a part of the app may not be tested"
+            f"Careful: the pages also load {_first(report.not_loaded)}, and https:// does not work "
+            "in the sandbox. So a part of the app may not be tested"
+        )
+    if report.not_reached:
+        lines.append(
+            f"Careful: the pages also load {_first(report.not_reached)}. That is the address of a "
+            "container, so your own browser can't reach it either. Look in the settings of the app "
+            "if it should use another address. We did not test what is there"
         )
     if report.not_complete:
         lines.append(
@@ -845,6 +857,7 @@ def to_json(report: Report) -> str:
             "uploads_failed": report.uploads_failed,
             "https": report.https,
             "not_loaded": report.not_loaded,
+            "not_reached": report.not_reached,
             "host_power": report.host_power,
             "findings": [
                 {

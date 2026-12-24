@@ -2,6 +2,7 @@
 
 import contextlib
 import gzip
+import ipaddress
 import sys
 import time
 from dataclasses import replace
@@ -195,7 +196,7 @@ def slow_browser(tmp_path, monkeypatch, limit=None):
     monkeypatch.setattr(automatic, "run_dir", lambda run_id: tmp_path)
     monkeypatch.setattr(automatic.os, "getuid", lambda: 1, raising=False)
     monkeypatch.setattr(automatic.os, "getgid", lambda: 1, raising=False)
-    address = SimpleNamespace(ip="192.0.2.53")
+    address = ipaddress.ip_interface("192.0.2.53/24")
     monkeypatch.setattr(automatic.sandbox, "dns_address", lambda run_id: address)
     browser = AutomaticBrowser("0123456789ab", 4000, CANARY, limit=limit)
     browser.docker_command = browser.command
@@ -247,7 +248,7 @@ def test_the_browser_stops_when_the_time_of_the_run_is_up(tmp_path, monkeypatch)
 class FakeBrowser:
     """The automatic browser, but one of its commands can go wrong."""
 
-    contacted, not_loaded, names = (), (), ("bob",)
+    contacted, not_loaded, not_reached, names = (), (), (), ("bob",)
 
     def __init__(self, broken=None):
         self.broken, self.asked = broken, []
@@ -312,6 +313,14 @@ def test_a_browser_that_fails_makes_the_run_incomplete(whole_run, command):
     assert report.not_complete == ["the automatic browser failed"]
     assert report.incomplete and report.confirmed
     assert "<b>" in screen and "<b>" not in to_json(report)
+
+
+def test_pages_that_ask_for_a_container_make_the_run_incomplete(whole_run, monkeypatch):
+    monkeypatch.setattr(FakeBrowser, "not_reached", {"http://notes:8000/open"})
+    report, _, _ = whole_run()
+    assert report.incomplete and report.not_reached == ["http://notes:8000/open"]
+    [reason] = report.not_complete
+    assert "container" in reason
 
 
 def test_not_finding_a_button_is_not_a_browser_that_fails(whole_run):

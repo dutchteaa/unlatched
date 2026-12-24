@@ -116,10 +116,55 @@ def request_to(address, failure="", page=False):
 def test_requests_to_other_servers_are_remembered(address, failure, contacted):
     visitor = object.__new__(browser.Visitor)
     visitor.contacted, visitor.on_answer = set(), lambda request: None
+    visitor.is_container = lambda name: False
     visitor.base, visitor.missing = "http://127.0.0.1:4000", set()
     visitor.places = {visitor.base}
     visitor.on_failure(request_to(address, failure))
     assert visitor.contacted == contacted
+
+
+def looks_up(monkeypatch, names):
+    """Let Docker know only these names. It takes an address in numbers for what it is."""
+
+    def lookup(name):
+        if name in names or re.fullmatch(r"[0-9.]+", name):
+            return names.get(name, name)
+        raise socket.gaierror
+
+    monkeypatch.setattr(browser.socket, "gethostbyname", lookup)
+
+
+def test_what_the_pages_load_straight_from_a_container_is_remembered(monkeypatch):
+    # The browser of the user can't do that. Ours could, and then we would miss it.
+    looks_up(monkeypatch, {"notes": "172.20.0.3", "0a1b2c3d4e5f": "172.20.0.3"})
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.places = "http://127.0.0.1:4000", {"http://127.0.0.1:4000"}
+    visitor.asked, visitor.container_ports = set(), {}
+    visitor.missing, visitor.not_loaded, visitor.contacted = set(), set(), set()
+    visitor.not_reached, visitor.on_answer = set(), lambda request: None
+    visitor.network = ipaddress.ip_network("172.20.0.0/16")
+    for url in (
+        "http://me:secret@notes:8000/open/notes?token=1",
+        "http://172.20.0.3:8000/a.png",
+        "http://172.21.0.3:8000/a.png",
+        "https://cdn.example.org/a.js",
+        "http://127.0.0.1:4000/fine.js",
+    ):
+        visitor.on_failure(request_to(url, "net::ERR_NAME_NOT_RESOLVED"))
+    visitor.remember_server("ws://0a1b2c3d4e5f:8000/live")
+    for url in ("http://notes:8000/moved", "https://live.example.org/", "http://["):
+        visitor.on_response(SimpleNamespace(headers={"x-unlatched-blocked": url}))
+    assert visitor.not_reached == {
+        "http://notes:8000/open/notes",
+        "http://172.20.0.3:8000/a.png",
+        "ws://0a1b2c3d4e5f:8000/live",
+        "http://notes:8000/moved",
+    }
+    # Other servers stay what they were: information.
+    assert visitor.contacted == {"172.21.0.3", "cdn.example.org"}
+    visitor.not_loaded = set()
+    monkeypatch.setattr(browser.Visitor, "find_a_way_in", lambda self: {"ok": False, "why": "no"})
+    assert "http://172.20.0.3:8000/a.png" in visitor.enter()["why"]
 
 
 def test_an_app_that_needs_another_port_says_so_when_nobody_gets_in(monkeypatch):
@@ -127,6 +172,7 @@ def test_an_app_that_needs_another_port_says_so_when_nobody_gets_in(monkeypatch)
     visitor = object.__new__(browser.Visitor)
     visitor.base, visitor.missing, visitor.contacted = "http://localhost:3000", set(), set()
     visitor.places, visitor.not_loaded = {visitor.base, "http://localhost:8000"}, set()
+    visitor.not_reached = set()
     visitor.on_answer = lambda request: None
     monkeypatch.setattr(browser.Visitor, "find_a_way_in", lambda self: {"ok": False, "why": "no"})
     assert visitor.enter() == {"ok": False, "why": "no"}
@@ -147,6 +193,7 @@ def test_what_the_pages_load_from_our_own_https_address_is_remembered():
     visitor = object.__new__(browser.Visitor)
     visitor.base, visitor.places = "http://127.0.0.1:4000", {"http://127.0.0.1:4000"}
     visitor.missing, visitor.not_loaded, visitor.contacted = set(), set(), set()
+    visitor.is_container = lambda name: False
     visitor.on_answer = lambda request: None
     for url in (
         "https://me:secret@127.0.0.1:4000/app.js?token=1",
@@ -165,6 +212,7 @@ def test_what_the_pages_load_from_our_own_https_address_is_remembered():
 def test_an_https_address_that_does_not_load_is_named_when_nobody_gets_in(monkeypatch):
     visitor = object.__new__(browser.Visitor)
     visitor.missing, visitor.not_loaded = set(), {"https://127.0.0.1:4000/app.js"}
+    visitor.not_reached = set()
     monkeypatch.setattr(browser.Visitor, "find_a_way_in", lambda self: {"ok": False, "why": "no"})
     assert "https://127.0.0.1:4000/app.js" in visitor.enter()["why"]
     # An app can also send everyone to its other port, and then not even the start page opens.
@@ -186,8 +234,10 @@ def sent_to(address, ports, blocked):
     visitor = object.__new__(browser.Visitor)
     visitor.base, visitor.asked = "http://127.0.0.1:4000", set()
     visitor.missing, visitor.not_loaded, visitor.contacted = set(), set(), set()
+    visitor.not_reached = set()
     visitor.places = {visitor.base, *(f"http://{host}" for host in local_places(project, entry))}
     visitor.container_ports = json.loads(json.dumps(container_ports(project, entry)))
+    visitor.is_container = lambda name: False
     visitor.on_answer = lambda request: None
     if blocked:  # the proxy stops most of these
         visitor.on_response(SimpleNamespace(headers={"x-unlatched-blocked": address}))
@@ -699,6 +749,7 @@ def test_a_setup_code_that_we_do_not_have_is_explained():
     visitor.given_logins, visitor.common_logins, visitor.only_given = [], [], False
     visitor.use_filled_in_login = visitor.create_account = visitor.logged_in = lambda: False
     visitor.find, visitor.missing, visitor.not_loaded = lambda pattern: None, set(), set()
+    visitor.not_reached = set()
     visitor.fields = lambda root=None: [(field("Setup secret", "password"), None)]
     answer = visitor.enter()
     assert not answer["ok"]
@@ -836,7 +887,7 @@ def test_a_password_is_never_one_of_the_names():
 def test_the_browser_tells_which_names_our_account_has():
     outside = object.__new__(AutomaticBrowser)
     outside.contacted, outside.asked, outside.user, outside.names = set(), set(), "u", []
-    outside.not_loaded = set()
+    outside.not_loaded = outside.not_reached = set()
     answers = [{"ok": True, "names": ["boss"]}, {"ok": False, "why": "it stopped"}]
     outside._send = lambda message, timeout: answers.pop(0)
     assert outside.do("enter") == {"ok": True}
@@ -1051,6 +1102,7 @@ def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
     monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))
     config = {"address": "a", "canary": "c", "password": "ours", "only_given": False}
     config["places"], config["container_ports"] = [], {}
+    config["network"] = "172.20.0.0/16"
     first = browser.Visitor(None, {**config, "given_logins": [], "common_logins": []})
     first.names, first.setup_code = ["owner"], "c0de-1234"
     guest = first.someone_else()
@@ -1576,14 +1628,96 @@ def test_the_app_never_sees_how_we_hide_a_visit(run_id, tmp_path):
     # The visits really happened, and tried to get out.
     after = log.partition("account ")[2]
     assert f"visitor 127.0.0.1:{port} / " in after
-    assert "visitor shop:8000 /picture" in after
-    # Our proxy stops the redirect.
-    assert "/direct" not in log
+    assert f"visitor 127.0.0.1:{port} /away" in after
+    # Our proxy stops the redirect, and the browser itself can't reach this container.
+    assert "shop:8000" not in log
+    assert "http://shop:8000/picture" in visitor.not_reached
     # And the visit that is not ours is not in the recording.
     requests = load_recording(sandbox.recording_file(run_id))
     sent = [e for e in requests if e.started > before]
     signed_up = next(e.started for e in sent if e.method == "POST")
     assert not [e for e in sent if e.started > signed_up and e.path == "/" and not e.sent_cookies]
+
+
+# A page that tries to go around our proxy, by every name and address of its own container.
+AROUND = """
+import socket
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+NAME = socket.gethostname()
+HOSTS = ["shop", NAME, socket.gethostbyname(NAME)]
+PAGE = '''<h1>Shop</h1><script>
+for (const host of HOSTS) {
+  const at = `http://${host}:8000/around/`;
+  fetch(at + "fetch", {mode: "no-cors"}).catch(() => 0);
+  document.body.append(Object.assign(new Image(), {src: at + "picture"}));
+  document.body.append(Object.assign(document.createElement("iframe"), {src: at + "frame"}));
+  window.open(at + "window");
+  new WebSocket(at.replace("http", "ws") + "socket");
+  const code = `fetch("${at}worker", {mode: "no-cors"}).catch(() => 0)`;
+  new Worker(URL.createObjectURL(new Blob([code])));
+}
+fetch("/normal");
+</script>'''.replace("HOSTS", str(HOSTS))
+
+class Around(BaseHTTPRequestHandler):
+    def do_GET(self):
+        print("GOT", self.path, flush=True)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(PAGE.encode() if self.path == "/" else b"hello")
+
+    def log_message(self, *args):
+        pass
+
+print("HOSTS", *HOSTS, flush=True)
+ThreadingHTTPServer(("", 8000), Around).serve_forever()
+"""
+
+
+@pytest.mark.docker
+def test_pages_can_not_go_around_our_proxy(run_id, tmp_path):
+    (tmp_path / "server.py").write_text(AROUND)
+    app = tmp_path / "docker-compose.yml"
+    service = {"image": "python:3-alpine", "command": ["python3", "/server.py"]}
+    service |= {"ports": ["8000:8000"], "volumes": ["./server.py:/server.py:ro"]}
+    app.write_text(json.dumps({"services": {"shop": service}}))
+    port = int(start(run_id, app, entry=("shop", 8000)).rpartition(":")[2])
+    with AutomaticBrowser(run_id, port, CANARY) as visitor:
+        assert visitor.do("before")["ok"]
+    log = sandbox.app_logs(run_id, lines=1000)
+    assert "GOT /normal" in log
+    assert "/around/" not in log
+    [hosts] = re.findall("HOSTS (.+)", log)
+    assert len(set(hosts.split())) == 3
+    for host in hosts.split():
+        seen = {a.rpartition("/")[2] for a in visitor.not_reached if f"//{host}:8000/" in a}
+        assert seen >= {"fetch", "picture", "frame", "window", "socket", "worker"}
+    assert visitor.contacted == set()
+
+
+@pytest.mark.docker
+def test_a_page_that_goes_around_our_proxy_is_not_a_clean_result(tmp_path):
+    # `tight`, but everyone can read all notes at an address that only containers can reach.
+    server = (TIGHT.parent / "server.py").read_text()
+    for old, new in (
+        (
+            '        if path == "/about":\n',
+            '        if path == "/open/notes":\n            self.answer(str(NOTES))\n'
+            '        elif path == "/about":\n',
+        ),
+        ("            self.page(NOTES_PAGE)\n", "            self.page(NOTES_PAGE + OPEN)\n"),
+        ("class Handler(", "OPEN = \"<img src='http://notes:8000/open/notes'>\"\n\nclass Handler("),
+    ):
+        assert server.count(old) == 1
+        server = server.replace(old, new)
+    (tmp_path / "server.py").write_text(server)
+    (tmp_path / "docker-compose.yml").write_text(TIGHT.read_text())
+    report = run_app(tmp_path / "docker-compose.yml", FakePerson(interactive=False))
+    assert report.not_reached == ["http://notes:8000/open/notes"]
+    assert report.incomplete
+    assert "http://notes:8000/open/notes" in to_text(report)
 
 
 @pytest.mark.docker
