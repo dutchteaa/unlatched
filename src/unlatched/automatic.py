@@ -206,6 +206,7 @@ class AutomaticBrowser:
         *,
         own: str | None = None,
         places: Iterable[str] = (),
+        container_ports: dict[int, int] | None = None,
         login: tuple[str, str] | None = None,
         compose_logins: list[tuple[str, str]] | None = None,
     ):
@@ -215,6 +216,7 @@ class AutomaticBrowser:
             # that it needs. On this machine, the live app can be on that port.
             "address": own or f"127.0.0.1:{port}",
             "places": list(places),  # all other addresses on localhost that lead to the app
+            "container_ports": container_ports or {},  # to name the right one if it can't get in
             "proxy": PROXY_SERVICE,
             "proxy_port": PROXY_PORT,
             "canary": canary,
@@ -245,6 +247,7 @@ class AutomaticBrowser:
         self.answers: queue.Queue = queue.Queue()
         self.contacted: set[str] = set()  # other servers that the pages load something from
         self.asked: set[str] = set()  # the ones in `places` that the pages asked for
+        self.not_loaded: set[str] = set()  # what the pages asked for with https:// on our address
 
     def __enter__(self):
         with self.log.open("w") as log:
@@ -279,6 +282,7 @@ class AutomaticBrowser:
         answer = self._send({"do": command, **values}, timeout)
         self.contacted.update(answer.pop("contacted", []))
         self.asked.update(answer.pop("asked", []))
+        self.not_loaded.update(answer.pop("not_loaded", []))
         # The app wanted a new password for this account, so it now has ours.
         self.user = answer.pop("changed", self.user)
         self.names = answer.pop("names", self.names)

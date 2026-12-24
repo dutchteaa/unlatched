@@ -140,6 +140,7 @@ def test_pages_that_need_another_part_need_their_own_address_too(web):
     assert own() is None
     assert own("API_URL=http://localhost:8000") == "localhost:3000"
     assert own(asked=["127.0.0.1:8000"]) == "127.0.0.1:3000"
+    assert own(asked=["localhost:3000"]) == "localhost:3000"
     # Its real address was replaced by ours, so the other part probably expects that one.
     assert own(web.url, asked=["localhost:8000"]) is None
     web.pages["/"] = "http://localhost:8000"
@@ -151,6 +152,43 @@ def test_every_way_out_is_found_for_someones_own_browser(web):
     web.pages["/"] = "hello"
     assert find_way_out(replayer, "", [3000, 8000]) is None
     assert find_way_out(replayer, "http://localhost:8000", [3000, 8000]) == "localhost:8000"
+
+
+def over_https(text):
+    return 200, {"X-Unlatched-Https": "1"}, text
+
+
+def test_an_app_that_speaks_https_can_need_an_https_address(web):
+    replayer = Replayer(web.url, pause=0)
+    settings = "https://localhost:8443"
+    web.pages["/"] = "<form>"
+    # Without HTTPS in the app itself, that address is for something in front of it.
+    assert find_own_address(replayer, settings, [8443]) is None
+    web.pages["/"] = over_https("<form>")
+    assert find_own_address(replayer, settings, [8443]) == "localhost:8443"
+    assert find_own_address(replayer, "https://localhost", [443]) == "localhost"
+    assert find_own_address(replayer, "https://localhost:9000", [8443]) is None
+    web.pages["/"] = over_https('<script src="https://localhost:8443/app.js"></script>')
+    assert find_own_address(replayer, "", [8443]) == "localhost:8443"
+
+
+def test_pages_that_need_a_part_with_https_need_their_own_address_too(web):
+    replayer = Replayer(web.url, pause=0)
+    web.pages["/"] = "hello"
+    settings = "API_URL=https://localhost:8443"
+    assert find_own_address(replayer, settings, [3000], [8443]) == "localhost:3000"
+    # This is how a browser writes port 443.
+    assert find_own_address(replayer, "", [3000], [443], ["localhost"]) == "localhost:3000"
+    web.pages["/"] = over_https("hello")
+    assert find_own_address(replayer, "", [443], [8443], ["localhost:8443"]) == "localhost"
+
+
+def test_an_https_address_is_a_way_out_for_someones_own_browser(web):
+    # That can be the real app, also if the one in the sandbox only speaks plain HTTP.
+    replayer = Replayer(web.url, pause=0)
+    web.pages["/"] = "hello"
+    assert find_way_out(replayer, "https://localhost:8443", [8443]) == "localhost:8443"
+    assert find_way_out(replayer, "https://localhost:9443", [8443]) is None
 
 
 def test_an_app_that_got_our_address_keeps_it(web):

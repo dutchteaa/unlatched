@@ -534,6 +534,23 @@ def test_in_your_own_browser_the_address_on_localhost_is_replaced_too():
     }
 
 
+def test_in_your_own_browser_an_https_address_on_localhost_is_replaced_too():
+    environment = {
+        "APP_URL": "https://localhost:8443/sub",
+        "LIVE": "wss://localhost:8443/live",
+        "OTHER": "https://localhost:9000",
+    }
+    project = {"services": {"web": {"image": "a", "environment": environment}}}
+    found = find_real_addresses(project, "127.0.0.1:4000", own_ports=[8443])
+    # Our own address stays on http, because the proxy does the HTTPS.
+    assert {a.key: a.suggestion for a in found} == {
+        "APP_URL": "http://127.0.0.1:4000/sub",
+        "LIVE": "ws://127.0.0.1:4000/live",
+    }
+    # The automatic browser can use that address, so there it stays.
+    assert find_real_addresses(project, "127.0.0.1:4000") == []
+
+
 def test_an_app_can_use_its_published_port_or_the_one_inside():
     ports = [
         {"target": 8000, "protocol": "tcp", "published": "3000"},
@@ -573,6 +590,50 @@ def test_every_published_port_leads_to_its_own_container():
     assert len(places) == 8
 
 
+def published(*pairs):
+    return {"ports": [{"published": str(out), "target": inside} for out, inside in pairs]}
+
+
+@pytest.mark.parametrize("https", [443, 8443])
+def test_https_next_to_http_in_one_container_is_not_another_part(https):
+    # Those are the same pages twice.
+    project = project_with(web=published((80, 80), (https, https)), db=published((5432, 5432)))
+    assert entry_candidates(project) == [("web", 80)]
+    assert other_ports(project, ("web", 80)) == {}
+    # It is still a port that we didn't test.
+    assert f"web on port {https}" in untested_ports(project, ("web", 80))
+
+
+def test_a_container_that_only_has_https_is_another_part():
+    project = project_with(web=published((3000, 3000)), admin=published((9443, 8443)))
+    assert other_ports(project, ("web", 3000)) == {9443: ("admin", 8443)}
+    # Either of them can be the app, so only the user can tell.
+    assert entry_candidates(project) == [("web", 3000), ("admin", 8443)]
+
+
+def test_an_app_on_https_is_not_passed_over_for_the_page_of_another_service():
+    # Without the question, the report would be about the page of the database.
+    project = project_with(web=published((443, 443)), dbadmin=published((8080, 8080)))
+    assert entry_candidates(project) == [("web", 443), ("dbadmin", 8080)]
+    assert entry_candidates(project, service="web") == [("web", 443)]
+    assert entry_candidates(project_with(web=published((443, 443)))) == [("web", 443)]
+
+
+def test_an_https_address_without_a_port_leads_to_port_443():
+    admin = ("admin", 443)
+    project = project_with(web=published((3000, 3000)), admin=published((443, 443)))
+    places = local_places(project, ("web", 3000))
+    assert places["localhost"] == places["localhost:443"] == places["127.0.0.1"] == admin
+    # With http it is port 80, so that one goes first.
+    project = project_with(web=published((80, 80)), admin=published((443, 443)))
+    places = local_places(project, ("web", 80))
+    assert places["localhost"] == ("web", 80)
+    assert places["localhost:443"] == admin
+    # Unless port 80 is only there to send people to the part that we open.
+    project = project_with(web=published((80, 80), (443, 443)))
+    assert local_places(project, ("web", 443))["localhost"] == ("web", 443)
+
+
 @pytest.mark.parametrize(
     ("text", "address"),
     [
@@ -591,13 +652,34 @@ def test_every_published_port_leads_to_its_own_container():
         ("http://localhost.example.com:3000", None),
         ("http://my-localhost:3000", None),
         ("listening on localhost:3000", None),
-        # The sandbox only speaks plain HTTP.
+        # This app only speaks plain HTTP.
         ("https://localhost:3000", None),
         ("https:\\/\\/localhost:3000", None),
     ],
 )
 def test_the_address_that_an_app_uses_for_itself_is_found(text, address):
     assert local_address(text, [3000, 80, 8000]) == address
+
+
+@pytest.mark.parametrize(
+    ("text", "address"),
+    [
+        ("https://localhost:8443/app.js", "localhost:8443"),
+        ("https:\\/\\/127.0.0.1:8443\\/", "127.0.0.1:8443"),
+        ("wss://localhost:8443/live", "localhost:8443"),
+        ("http://localhost:8443", "localhost:8443"),
+        # Browsers leave out port 443, so the app never sees it either.
+        ("https://localhost/", "localhost"),
+        ("https://localhost:443/", "localhost"),
+        ("http://localhost:443/", "localhost:443"),
+        ("http://localhost/", None),
+        ("https://localhost:9000", None),
+        ("https://localhost:8443.example.com", None),
+        ("https://localhost.example.com:8443", None),
+    ],
+)
+def test_an_app_that_speaks_https_can_have_an_https_address(text, address):
+    assert local_address(text, [8443, 443], https=True) == address
 
 
 # --- Which service to open --------------------------------------------------
@@ -653,6 +735,11 @@ def test_ports_that_are_not_a_website_are_left_out():
 def test_a_strange_port_is_still_offered_if_it_is_the_only_one():
     assert entry_candidates(project_with(web={"ports": [port(443)]})) == [("web", 443)]
     assert entry_candidates(project_with(web={}), port=443) == [("web", 443)]
+
+
+def test_a_database_next_to_an_app_that_only_has_https_is_not_a_question():
+    project = project_with(web={"ports": [port(8443)]}, db={"ports": [port(5432)]})
+    assert entry_candidates(project) == [("web", 8443)]
 
 
 def test_the_same_port_published_twice_is_one_candidate():

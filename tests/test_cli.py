@@ -147,6 +147,14 @@ def test_a_part_that_stopped_is_a_failure(monkeypatch, tmp_path):
         assert CliRunner().invoke(app, args).exit_code == code
 
 
+def test_pages_that_did_not_load_completely_are_a_failure(monkeypatch, tmp_path):
+    missed = ["https://127.0.0.1:4000/app.js"]
+    for results, code in (([FINE], 2), ([LEAK], 1)):
+        monkeypatch.setattr(cli, "run_app", lambda *args, r=results: report(r, not_loaded=missed))
+        args = ["a.yml", "--yes", "--output", str(tmp_path)]
+        assert CliRunner().invoke(app, args).exit_code == code
+
+
 def test_people_can_see_their_version():
     # Bug reports ask for it. This must not be taken for the name of a compose file.
     result = CliRunner().invoke(app, ["--version"])
@@ -236,7 +244,7 @@ def test_the_whole_flow(state_dir, monkeypatch):
 def test_people_are_warned_if_the_app_can_send_them_to_their_real_one():
     # Before the first step, because opening the app is already enough.
     person = FakePerson(agree=False, steps=["not reached"])
-    visitor = run.ByHand(person, None, 4000, "unlatched-0a1b2c3d", way_out="localhost:3000")
+    visitor = run.ByHand(person, None, 4000, "unlatched-0a1b2c3d", way_out="http://localhost:3000")
     with pytest.raises(KeyboardInterrupt):
         visitor.use_the_app()
     assert "http://localhost:3000" in person.screen

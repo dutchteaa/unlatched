@@ -70,8 +70,20 @@ const visible = e => {
   return box.width > 0 && box.height > 0 && e.checkVisibility({visibilityProperty: true});
 };
 """
+# Links with the full address of an app that speaks HTTPS. Our proxy does that, and we use http.
+USE_HTTP = """
+for (const [name, elements] of [["href", "a[href]"], ["action", "form[action]:not([action=''])"]]) {
+  for (const e of document.querySelectorAll(elements)) {
+    const address = URL.parse(e.getAttribute(name), document.baseURI);
+    if (address && address.protocol === "https:" && hosts.includes(address.host)) {
+      e.setAttribute(name, address.href.replace("https:", "http:"));
+    }
+  }
+}
+"""
 READ_CONTROLS = (
-    "els => {"
+    "(els, hosts) => {"
+    + USE_HTTP
     + VISIBLE
     + """
   return els.map((e, index) => ({
@@ -86,7 +98,8 @@ READ_CONTROLS = (
 }"""
 )
 READ_FIELDS = (
-    "els => {"
+    "(els, hosts) => {"
+    + USE_HTTP
     + VISIBLE
     + """
   return els.map((e, index) => ({
@@ -103,6 +116,11 @@ READ_FIELDS = (
   }));
 }"""
 )
+
+
+def on_http(address: str) -> str:
+    """Return the same address without HTTPS."""
+    return re.sub(r"^(http|ws)s:", r"\1:", address, flags=re.I)
 
 
 def shape(address: str) -> str:
@@ -159,6 +177,7 @@ class Visitor:
         self.config = config
         self.base = f"http://{config['address']}"
         self.places = {self.base, *(f"http://{host}" for host in config["places"])}
+        self.container_ports = config["container_ports"]
         self.canary = config["canary"]
         self.password = config["password"]
         self.user = "unlatched"
@@ -176,6 +195,7 @@ class Visitor:
         self.contacted = set()  # other servers that the pages load something from
         self.asked = set()  # other addresses of the app that the pages ask for
         self.missing = set()  # the same, but these are not in the compose file
+        self.not_loaded = set()  # the same, but with https://, which doesn't work in the sandbox
         self.last_change = 0.0
         self.context = self.new_context()
         self.page = self.context.new_page()
@@ -185,6 +205,11 @@ class Visitor:
         self.made = 0
         self.tried = set()
         self.deadline = 0.0
+
+    # The port inside the container for each published port, but not for the one that we open.
+    container_ports: dict[str, int] = {}
+    https_port = None  # the one of those where the pages send us with https://
+    https = ()  # the addresses of the app, such as `localhost:8443`, where it speaks HTTPS itself
 
     def new_context(self, **options):
         context = self.browser.new_context(
@@ -224,6 +249,7 @@ class Visitor:
     def on_response(self, response):
         if blocked := response.headers.get("x-unlatched-blocked"):
             self.remember_part(blocked)
+            self.remember_https_port(blocked)
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
             self.on_answer(response.request)
@@ -233,6 +259,16 @@ class Visitor:
         # "csp" means that the app itself doesn't allow this, so no browser would send it.
         if "csp" not in (request.failure or "").lower():
             self.remember_server(request.url)
+            if request.url.startswith("https:") and request.is_navigation_request():
+                self.remember_https_port(request.url)
+
+    def remember_https_port(self, address: str):
+        """Many apps have a port that only sends everyone to another one, which speaks HTTPS."""
+        with suppress(ValueError):  # an app can have broken links
+            url = urlsplit(address)
+            if url.scheme == "https" and url.hostname in ("127.0.0.1", "localhost"):
+                port = self.container_ports.get(str(url.port or 443))
+                self.https_port = port or self.https_port
 
     def remember_server(self, address: str):
         url = urlsplit(address)
@@ -241,9 +277,14 @@ class Visitor:
                 self.contacted.add(url.hostname)
             elif url.hostname and not self.is_ours(address):
                 # Without a name and password.
-                self.missing.add(f"{url.scheme}://{url.netloc.rpartition('@')[2]}")
+                place = f"{url.scheme}://{url.netloc.rpartition('@')[2]}"
+                if self.is_ours(on_http(address)):
+                    self.not_loaded.add(place + url.path)
+                else:
+                    self.missing.add(place)
 
     def remember_part(self, address: str):
+        address = on_http(address)
         if self.is_ours(address) and not (address + "/").startswith(self.base + "/"):
             self.asked.add(urlsplit(address).netloc.rpartition("@")[2].lower())
 
@@ -310,7 +351,8 @@ class Visitor:
         """Read all matching elements at once, because asking them one by one is slow."""
         locator = (root or self.page).locator(selector)
         with suppress(Exception):
-            return [(info, locator.nth(info["index"])) for info in locator.evaluate_all(script)]
+            found = locator.evaluate_all(script, list(self.https))
+            return [(info, locator.nth(info["index"])) for info in found]
         return []
 
     def find(self, pattern, root=None, visible=True, avoid=None):
@@ -477,10 +519,11 @@ class Visitor:
         self.open("/")
         return {"ok": True}
 
-    def start_over(self, address: str | None, setup_code: str) -> dict:
+    def start_over(self, address: str | None, setup_code: str, https: list[str]) -> dict:
         """Become a new visitor, and open the app on this address from now on, if there is one.
 
-        With a setup code, this is the visitor who may do the setup.
+        With a setup code, this is the visitor who may do the setup. `https` lists the addresses
+        where the app speaks HTTPS itself.
 
         A browser keeps files, and then only asks if they are still the same. After the first look
         it would not really load them anymore, and then they don't count as public.
@@ -490,6 +533,7 @@ class Visitor:
             self.config["address"] = address
             self.base = f"http://{address}"
         self.setup_code = setup_code
+        self.https = https
         self.context = self.new_context()
         self.page = self.context.new_page()
         self.waiting.clear()
@@ -499,7 +543,7 @@ class Visitor:
         """Open everything that is meant for people without an account."""
         self.deadline = time.monotonic() + 60
         if not self.open("/"):
-            return {"ok": False, "why": "the start page did not open"}
+            return self.explain("the start page did not open")
         title, start, public = self.page.title(), self.page.url, []
         setup = self.in_setup()
         for pattern in (LOG_IN, SIGN_UP):
@@ -575,9 +619,8 @@ class Visitor:
 
     def enter(self) -> dict:
         answer = self.find_a_way_in()
-        if not answer["ok"] and self.missing:
-            needs = ", ".join(sorted(self.missing))
-            answer["why"] += f". Its pages also need {needs}, which is not in the compose file"
+        if not answer["ok"]:
+            answer = self.explain(answer["why"])
         # The app itself can also have forms that ask for a code, and those would save this one.
         self.setup_code = ""
         if self.changed:
@@ -585,6 +628,24 @@ class Visitor:
             if answer["ok"]:
                 answer["how"] += ", and chose a new password"
         return answer
+
+    def explain(self, why: str) -> dict:
+        """Add the addresses that didn't work, because one of those can be the reason."""
+        if port := self.https_port:
+            why += f". This port sends visitors to HTTPS on port {port}. "
+            return {
+                "ok": False,
+                "why": f"{why}Choose that one with --port {port}",
+                "other_port": True,
+            }
+        if self.missing:
+            needs = ", ".join(sorted(self.missing))
+            why += f". Its pages also need {needs}, which is not in the compose file"
+        if self.not_loaded:
+            why += f". It needs {min(self.not_loaded)}, and https:// doesn't work in the sandbox"
+            if not self.https:
+                why += ". If the app has another port for HTTPS, choose that one with --port"
+        return {"ok": False, "why": why}
 
     def find_a_way_in(self) -> dict:
         self.deadline = time.monotonic() + 180
@@ -1012,6 +1073,7 @@ class Visitor:
         other.password = f"Unlatched-{secrets.token_hex(6)}-8"
         other.taken = {self.user, self.email, self.full_name, *self.names}
         other.endless, other.contacted = self.endless, self.contacted
+        other.https, other.not_loaded = self.https, self.not_loaded
         other.deadline = time.monotonic() + 90
         return other
 
@@ -1114,6 +1176,7 @@ def main():
                 answer = {"ok": False, "why": f"the automatic browser failed: {error}"}
             answer["contacted"] = sorted(visitor.contacted)
             answer["asked"] = sorted(visitor.asked)
+            answer["not_loaded"] = sorted(visitor.not_loaded)
             answer["names"] = visitor.known_as()
             print(json.dumps(answer), flush=True)
 

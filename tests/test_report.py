@@ -379,6 +379,41 @@ def test_sharing_on_purpose_is_one_finding_to_review():
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_an_app_that_speaks_https_is_explained(write):
+    # Otherwise it is strange that the commands start with http://.
+    line = "The app speaks HTTPS itself"
+    built = report([LEAK], https=["127.0.0.1:4000"])
+    assert line in " ".join(write(built).split())
+    assert f"curl '{URL}/" in write(built)
+    assert json.loads(to_json(built))["https"] is True
+    # Another part can speak HTTPS too, but then the one that we opened doesn't.
+    built = report([LEAK], https=["localhost:8443"])
+    assert line not in " ".join(write(built).split())
+    assert json.loads(to_json(built))["https"] is False
+
+
+def test_the_address_for_a_browser_has_https_if_the_app_needs_it():
+    stranger = StrangerCheck(login="admin / admin", login_page="/login")
+    built = report([FINE], stranger=stranger, own="localhost:8443", https=["localhost:8443"])
+    assert "open https://localhost:8443/login in" in built.findings[0].steps
+    built = report([FINE], stranger=stranger, own="localhost:8443")
+    assert "open http://localhost:8443/login in" in built.findings[0].steps
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_page_that_did_not_load_completely_is_not_a_clean_result(write):
+    addresses = [f"https://127.0.0.1:4000/{name}.js" for name in "abcde"]
+    built = report([FINE], not_loaded=addresses)
+    text = " ".join(write(built).split())
+    assert "the test is not complete" in text
+    assert "/c.js and 2 more, and https:// does not work in the sandbox" in text
+    assert json.loads(to_json(built))["not_loaded"] == addresses
+    # A finding is still a finding.
+    assert "1 confirmed" in write(report([LEAK], not_loaded=addresses))
+    assert "not complete" not in write(report([FINE]))
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_what_another_account_could_not_do_is_shown_too(write):
     text = " ".join(write(report([FINE], others=others())).split())
     assert "Second account: could not open any of the 3 private pages" in text

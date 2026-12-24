@@ -5,7 +5,8 @@ same things right, including some that look like a bug but are not.
 
 Everyone has their own notes and files. With SHARED=1 all accounts see everything, on purpose, like
 in a wiki. OPEN_SIGN_UP=1 lets more people make an account, which only the owner can do otherwise.
-With TRUSTS_HEADER=1 it has one bug: it believes everyone who says who they are.
+With TRUSTS_HEADER=1 it has one bug: it believes everyone who says who they are. HTTPS=1 is for an
+app that only speaks HTTPS, and writes its full address in every link.
 """
 
 import html
@@ -13,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import ssl
 import time
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +24,7 @@ LEAKY = os.environ.get("LEAKY") == "1"
 SHARED = os.environ.get("SHARED") == "1"
 OPEN_SIGN_UP = os.environ.get("OPEN_SIGN_UP") == "1"
 TRUSTS_HEADER = os.environ.get("TRUSTS_HEADER") == "1"
+HTTPS = os.environ.get("HTTPS") == "1"
 USERS, SESSIONS = {}, {}
 NOTES, FILES = {}, {}  # the owner comes first in every value
 if LEAKY:  # bug: a login that everyone knows, and nobody has to change it
@@ -250,6 +253,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def answer(self, content, kind="text/html; charset=utf-8", modified=None, status=200):
+        if HTTPS and isinstance(content, str):
+            here = f"https://{self.headers['Host']}/"
+            content = content.replace('<a href="/', f'<a href="{here}')
+            content = content.replace('action="/', f'action="{here}')
         data = content if isinstance(content, bytes) else content.encode()
         self.send_response(status)
         self.send_header("Content-Type", kind)
@@ -263,4 +270,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-ThreadingHTTPServer(("", 8000), Handler).serve_forever()
+server = ThreadingHTTPServer(("", 8443 if HTTPS else 8000), Handler)
+if HTTPS:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("/srv/test-only-cert.pem", "/srv/test-only-key.pem")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
