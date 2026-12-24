@@ -383,7 +383,8 @@ def _make_volumes_writable(run_id: str) -> None:
     script = 'for d in /v/*; do [ "$(stat -c %u "$d")" != 0 ] || chmod 0777 "$d"; done'
     mounts = [f"--volume={name}:/v/{number}" for number, name in enumerate(volumes)]
     docker(
-        *("run", "--rm", "--label", f"{LABEL}={run_id}", "--network", "none", "--pull", "never"),
+        *("run", "--rm", "--label", f"{LABEL}={run_id}", "--name", f"unlatched-{run_id}-volumes"),
+        *("--network", "none", "--pull", "never"),
         *("--cap-drop", "ALL", "--user", "0:0", "--entrypoint", "sh", *mounts),
         *(PROXY_IMAGE, "-c", script),
     )
@@ -536,6 +537,28 @@ def likely_cause(logs: str, changes: list[Change]) -> Change | None:
 # --- Cleanup ----------------------------------------------------------------
 
 
+# How to list each kind of thing with its id and its name, and how to remove it. The `--volumes` is
+# for volumes from an image's VOLUME line. Those don't have our label.
+KINDS = (
+    (("ps", "--all", "--no-trunc"), "{{.ID}} {{.Names}}", ("rm", "--force", "--volumes")),
+    (("network", "ls", "--no-trunc"), "{{.ID}} {{.Name}}", ("network", "rm")),
+    (("volume", "ls"), "{{.Name}} {{.Name}}", ("volume", "rm")),
+)
+
+
+def _labelled(listing: tuple[str, ...], form: str, label: str) -> list[tuple[str, str]]:
+    """List the id and the name of everything with this label."""
+    lines = docker(*listing, "--format", form, "--filter", f"label={label}").splitlines()
+    return [line.partition(" ")[::2] for line in lines]
+
+
+def _has_our_name(names: str, run_id: str) -> bool:
+    # A label alone proves nothing: an image can have one too, and then a live app gets it. One
+    # container can have more names. The ones with a slash belong to another container.
+    ours = f"unlatched-{run_id}"
+    return any(name.startswith(ours) and "/" not in name for name in names.split(","))
+
+
 def cleanup(run_id: str) -> None:
     """Remove everything from one run, and nothing else."""
     folder = run_dir(run_id)
@@ -546,19 +569,14 @@ def cleanup(run_id: str) -> None:
 
 def _remove_docker_objects(run_id: str) -> None:
     _check_run_id(run_id)
-    label = f"label={LABEL}={run_id}"
     error = None
     # After Ctrl+C, Docker can still be busy creating the last container, so look again until
     # there is nothing left.
     for _ in range(10):
         found = False
-        for listing, remove in (
-            # -v also removes volumes from an image's VOLUME line. Those don't have our label.
-            (("ps", "--all"), ("rm", "--force", "--volumes")),
-            (("network", "ls"), ("network", "rm")),
-            (("volume", "ls"), ("volume", "rm")),
-        ):
-            ids = docker(*listing, "--quiet", "--filter", label).split()
+        for listing, form, remove in KINDS:
+            labelled = _labelled(listing, form, f"{LABEL}={run_id}")
+            ids = [thing for thing, name in labelled if _has_our_name(name, run_id)]
             if ids:
                 found = True
                 try:
@@ -572,11 +590,19 @@ def _remove_docker_objects(run_id: str) -> None:
 
 
 def leftover_runs() -> list[str]:
-    """List the runs that still have something in Docker or on disk."""
-    form = ["--filter", f"label={LABEL}", "--format", f'{{{{.Label "{LABEL}"}}}}']
-    runs = set()
-    for listing in (("ps", "--all"), ("network", "ls"), ("volume", "ls")):
-        runs.update(docker(*listing, *form).split())
-    if _runs_dir().is_dir():
-        runs.update(p.name for p in _runs_dir().iterdir())
-    return sorted(r for r in runs if re.fullmatch(r"[0-9a-f]{12}", r))
+    """List the runs that are not removed completely.
+
+    Every run makes its folder first and removes it last. Only we make those, so a run without a
+    folder is not one of ours, whatever a label says.
+    """
+    if not _runs_dir().is_dir():
+        return []
+    folders = [p.name for p in _runs_dir().iterdir() if p.is_dir() and not p.is_symlink()]
+    return sorted(name for name in folders if re.fullmatch(r"[0-9a-f]{12}", name))
+
+
+def not_ours() -> list[str]:
+    """List what has our label, but nothing that proves that we made it."""
+    runs = leftover_runs()
+    found = [name for listing, form, _ in KINDS for _, name in _labelled(listing, form, LABEL)]
+    return sorted(name for name in found if not any(_has_our_name(name, run) for run in runs))

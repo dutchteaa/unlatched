@@ -145,6 +145,83 @@ def test_cleanup_removes_only_this_run(run_id, state_dir):
         sandbox.cleanup(other)
 
 
+def someone_else(label, name):
+    """Make what a live app can look like: an image can bring our label with it."""
+    docker("network", "create", "--label", label, f"{name}-net")
+    docker("volume", "create", "--label", label, f"{name}-data")
+    docker(
+        *("run", "-d", "--label", label, "--name", name, "--network", f"{name}-net"),
+        *("-v", f"{name}-data:/x", "-v", "/anonymous", "--entrypoint", "sleep"),
+        *(sandbox.PROXY_IMAGE, "60"),
+    )
+    names = [f"{name}-net", f"{name}-data", name]
+    mounts = "{{range .Mounts}}{{.Name}} {{end}}"
+    return names, docker("inspect", "-f", mounts, name).split()
+
+
+def everything():
+    form = ("--format", "{{.Name}}")
+    containers = docker("ps", "--all", "--format", "{{.Names}}").split()
+    networks = docker("network", "ls", *form).split()
+    return {*containers, *networks, *docker("volume", "ls", *form).split()}
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("known", [True, False], ids=["a run of ours", "no run of ours"])
+def test_cleanup_never_removes_what_only_has_our_label(run_id, state_dir, known):
+    name = f"live-{run_id}"
+    names, volumes = someone_else(f"{LABEL}={run_id}", name)
+    try:
+        if known:  # for example an image that someone made from a container of this run
+            sandbox.create_run_dir(run_id)
+            docker("network", "create", "--label", f"{LABEL}={run_id}", f"unlatched-{run_id}_app")
+        assert (run_id in sandbox.leftover_runs()) == known
+        assert set(names) <= set(sandbox.not_ours())
+        sandbox.cleanup(run_id)
+        assert {*names, *volumes} <= everything()
+        assert f"unlatched-{run_id}_app" not in everything()
+        assert docker("inspect", "-f", "{{.State.Running}}", name) == "true"
+    finally:
+        docker("rm", "--force", "--volumes", name)
+        docker("network", "rm", f"{name}-net")
+        docker("volume", "rm", f"{name}-data")
+
+
+def test_only_a_folder_that_we_made_is_a_run(state_dir, monkeypatch):
+    monkeypatch.setattr(sandbox, "docker", lambda *args: "")
+    run = sandbox.new_run_id()
+    sandbox.create_run_dir(run)
+    (state_dir / "something").mkdir()
+    (state_dir / "0123456789ab").write_text("a file")
+    assert sandbox.leftover_runs() == [run]
+
+
+@pytest.mark.parametrize(
+    ("name", "ours"),
+    [
+        ("unlatched-0123456789ab-web-1", True),
+        ("unlatched-0123456789ab_app", True),
+        ("unlatched-0123456789ab-check", True),
+        ("live", False),
+        ("live-unlatched-0123456789ab-web-1", False),
+        ("unlatched-ba9876543210-web-1", False),
+        ("live,other/unlatched-0123456789ab-web-1", False),
+    ],
+)
+def test_our_label_needs_our_name_too(monkeypatch, name, ours):
+    calls = []
+
+    def docker(*args):
+        calls.append(args)
+        return "" if "rm" in args or ("rm", "--force") == args[:2] else f"id1 {name}"
+
+    monkeypatch.setattr(sandbox, "docker", docker)
+    monkeypatch.setattr(sandbox.time, "sleep", lambda seconds: None)
+    with contextlib.suppress(SandboxError):  # this Docker never removes anything
+        sandbox._remove_docker_objects("0123456789ab")
+    assert any("rm" in args for args in calls) == ours
+
+
 @pytest.fixture
 def endless():
     """An app with a start page that never ends. After 8 seconds it gives up, for this test."""

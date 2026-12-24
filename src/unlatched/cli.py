@@ -182,6 +182,11 @@ def clean(
             if typer.confirm(f"Remove run {found}? It may still be in use in another terminal"):
                 clean_up(found)
                 typer.echo(f"Removed {found}.")
+        if run_id is None and (others := sandbox.not_ours()):
+            typer.echo(
+                "These were not removed, because they have a label of unlatched but may be a real "
+                f"app of yours: {printable(', '.join(others))}"
+            )
 
 
 if __name__ == "__main__":
