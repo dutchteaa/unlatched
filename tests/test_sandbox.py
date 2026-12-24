@@ -2,6 +2,9 @@
 
 import contextlib
 import socket
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from types import SimpleNamespace
 
 import pytest
@@ -140,6 +143,48 @@ def test_cleanup_removes_only_this_run(run_id, state_dir):
         sandbox.cleanup(run_id)  # a second time is harmless
     finally:
         sandbox.cleanup(other)
+
+
+@pytest.fixture
+def endless():
+    """An app with a start page that never ends. After 8 seconds it gives up, for this test."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Encoding", self.server.encoding)
+            self.end_headers()
+            end = time.monotonic() + 8
+            with contextlib.suppress(OSError):
+                while time.monotonic() < end:
+                    self.wfile.write(b"x" * 1000)
+                    self.server.sent += 1000
+                    time.sleep(0.001)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.sent, server.encoding = 0, "identity"
+    server.daemon_threads = True
+    Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])  # we don't unpack it either
+def test_a_start_page_that_never_ends_is_ready_at_once(endless, monkeypatch, encoding):
+    endless.encoding = encoding
+    monkeypatch.setattr(sandbox, "_states", lambda run_id, name: ["running"])
+    started = time.monotonic()
+    sandbox.wait_until_ready("0123456789ab", f"http://127.0.0.1:{endless.server_port}", "web")
+    assert time.monotonic() - started < 3
+    time.sleep(0.5)
+    # It stopped reading too, and doesn't only leave it for later.
+    sent = endless.sent
+    time.sleep(0.5)
+    assert endless.sent == sent
 
 
 def test_the_sandbox_never_gets_a_port_from_the_compose_file(monkeypatch):

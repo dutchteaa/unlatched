@@ -401,10 +401,12 @@ def wait_until_ready(
     headers = {REPLAY_HEADER: "1", **({"Host": host} if host else {})}
     while time.monotonic() < deadline:
         with contextlib.suppress(httpx.TransportError):
-            # trust_env=False: never send this through a proxy from the user's settings.
-            response = httpx.get(url, timeout=5, trust_env=False, headers=headers)
-            if response.status_code not in (502, 503, 504):
-                return
+            # trust_env=False: never send this through a proxy from the user's settings. And read
+            # nothing of the page itself, because it can be endless.
+            options = {"timeout": 5, "trust_env": False, "headers": headers}
+            with httpx.stream("GET", url, **options) as response:
+                if response.status_code not in (502, 503, 504):
+                    return
         for name in (service, PROXY_SERVICE):
             if any(state in ("exited", "dead") for state in _states(run_id, name)):
                 raise SandboxError(f"Service `{name}` stopped, so the app can't be used.")
