@@ -71,7 +71,7 @@ If a test fails, fix the cause. Don't make a check less strict to get it to pass
 
 ## Send your change
 
-Open a pull request to `main` with small commits, one change each. Do you change an option or a finding? Then change the README and [the docs](site/src/content/docs/docs) too. [site/README.md](site/README.md) explains how to build the website.
+Open a pull request to `main` with small commits, one change each. Do you change an option or a finding? Then change the README and [the docs](site/src/content/docs/docs) too. [site/README.md](site/README.md) explains how to build the website. If you rename a job or a part of the matrix in `.github/workflows/test.yml` or `site.yml`, update the branch rule on GitHub too, or nothing can be merged into `main`.
 
 For something big, open an issue first, so you don't do work for nothing.
 
@@ -84,9 +84,11 @@ Once, before the first release:
 1. On PyPI, add a [pending trusted publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/): project `unlatched`, owner `dutchteaa`, repository `unlatched`, workflow `release.yml`, environment `pypi`.
 2. On GitHub, make an environment called `pypi` in the settings of the repository, and add yourself as a required reviewer. Then nothing is published before you approve it.
 
-For every release:
+For every release (`main` only changes through a pull request with all checks passing):
 
 1. Set the version in `pyproject.toml`, and run `uv lock`.
 2. In [CHANGELOG.md](CHANGELOG.md), write what changed, with the version and the date: `## 0.2.0 - 2027-01-31`.
-3. Merge that to `main`, and wait until all tests pass.
-4. Push the tag, such as `v0.2.0`, and approve the release on GitHub.
+3. Open a pull request to `main`, wait until all checks pass, and merge it.
+4. Push the tag, such as `v0.2.0`, on a commit on `main`, and approve the release on GitHub. The release job stops if the commit is not on `main`. A GitHub rule also blocks moving or deleting `v*` tags, so a mistake in a tag means a new version.
+
+The release job builds with locked tools from the `build` group in `pyproject.toml`. To update them, run `uv lock --upgrade-package hatchling`. When you update `setup-uv` in the workflows, update the `version` of `uv` next to it in the same commit.
