@@ -173,6 +173,8 @@ class Report:
     untested_ports: list[str] = field(default_factory=list)
     well_known_only_ports: list[str] = field(default_factory=list)  # they only got check 6
     crashed: list[str] = field(default_factory=list)  # parts that stopped with an error
+    https: bool = False  # the part that we opened speaks HTTPS itself
+    not_loaded: list[str] = field(default_factory=list)  # https addresses the browser can't open
     host_power: list[str] = field(default_factory=list)
     pages: list[Page] = field(default_factory=list)  # every address we tested
     closed: set[Check] = field(default_factory=set)  # checks of the whole app that found nothing
@@ -217,6 +219,8 @@ def build_report(
     well_known_only_ports: list[str],
     images: list[dict[str, str]],
     crashed: list[str],
+    https: Iterable[str] = (),
+    not_loaded: Iterable[str] = (),
     own: str = "",
     setup_code: str = "",
 ) -> Report:
@@ -240,7 +244,7 @@ def build_report(
         login = f" -H '{logout.credential}: <your-{secret}>'"
         old_session = (*OLD_SESSION, reason, logout.still_open, Check.LOGOUT, url, login)
         findings.append(Finding(Verdict.CONFIRMED, *old_session))
-    findings += _as_a_stranger(stranger, url, own)
+    findings += _as_a_stranger(stranger, url, own, https)
     if login_headers.user:
         findings.append(_by_header(Check.LOGIN_HEADER, login_headers.user, url, LOGIN_HEADER))
     if login_headers.place:
@@ -278,6 +282,8 @@ def build_report(
         untested_ports=untested_ports,
         well_known_only_ports=well_known_only_ports,
         crashed=crashed,
+        https=url.removeprefix("http://") in https,
+        not_loaded=[*not_loaded],
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
         pages=[
             *_pages(Check.LOGGED_OUT, logged_out.results),
@@ -335,7 +341,9 @@ def _closed(
     return {check for check, is_closed in closed.items() if is_closed}
 
 
-def _as_a_stranger(stranger: StrangerCheck, url: str, own: str) -> list[Finding]:
+def _as_a_stranger(
+    stranger: StrangerCheck, url: str, own: str, https: Iterable[str]
+) -> list[Finding]:
     """A form can't be sent with one curl command, so these say what to do in a browser."""
 
     def place(page: str) -> str:
@@ -343,7 +351,8 @@ def _as_a_stranger(stranger: StrangerCheck, url: str, own: str) -> list[Finding]
         if not part and not own:
             return f"open {url}{path}"
         # In the user's own browser, the sandbox can't be on the address of the app itself.
-        return f"start the app yourself, open http://{part or own}{path}"
+        scheme = "https" if (part or own) in https else "http"
+        return f"start the app yourself, open {scheme}://{part or own}{path}"
 
     findings = []
     if stranger.login:
@@ -459,6 +468,11 @@ def _conclusion(report: Report) -> str:
             f"{confirmed} confirmed and {len(report.findings) - confirmed} to review, "
             f"in the {report.tested} requests we tested."
         )
+    if report.not_loaded:
+        return (
+            f"Nothing found in the {report.tested} requests we tested, but the test is not "
+            "complete: the browser could not load a part of the pages."
+        )
     return f"Nothing found in the {report.tested} requests we tested."
 
 
@@ -477,6 +491,18 @@ def _details(report: Report) -> list[str]:
         # Apart from the number of tests. These are easy, and would make a run look more complete.
         f"Well-known addresses: {report.well_known_addresses}",
     ]
+    if report.https:
+        lines.append(
+            "The app speaks HTTPS itself. The sandbox does that part, so its own address and the "
+            "commands here start with http://"
+        )
+    if report.not_loaded:
+        more = len(report.not_loaded) - 3
+        lines.append(
+            f"Careful: the pages also load {', '.join(report.not_loaded[:3])}"
+            f"{f' and {more} more' if more > 0 else ''}, and https:// does not work in the "
+            "sandbox. So a part of the app may not be tested"
+        )
     if report.crashed:
         lines.append(
             f"Careful: {', '.join(report.crashed)} stopped with an error, so pages that need it "
@@ -707,6 +733,8 @@ def to_json(report: Report) -> str:
             "untested_ports": report.untested_ports,
             "well_known_only_ports": report.well_known_only_ports,
             "crashed": report.crashed,
+            "https": report.https,
+            "not_loaded": report.not_loaded,
             "host_power": report.host_power,
             "findings": [
                 {
