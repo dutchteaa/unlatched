@@ -238,6 +238,35 @@ def test_a_400_or_redirect_to_https_switches_an_https_container_after_502(
     assert probed == [("web", 80)]
 
 
+def test_a_slow_plain_request_that_finishes_after_switching_to_https_also_gets_502(
+    proxy, monkeypatch
+):
+    probed = spy_tls(monkeypatch, proxy, True)
+    # Two requests start at the same time, before the container is known to be HTTPS.
+    fast, _ = ask(proxy, HOST, path="/fast")
+    slow, _ = ask(proxy, HOST, path="/slow")
+    assert fast.request.scheme == "http"
+    assert slow.request.scheme == "http"
+
+    assert answer(proxy, fast, 400).status_code == 502
+    assert probed == [("web", 80)]
+    # The slow one gets its 400 after the switch: it must also get 502 and not be recorded.
+    assert answer(proxy, slow, 400).status_code == 502
+    assert probed == [("web", 80)]
+    assert not any("status" in line for line in recorded_lines(proxy))
+
+    # A late plain-HTTP 200 must not undo the switch to HTTPS.
+    late_ok, _ = ask(proxy, HOST, path="/late")
+    late_ok.metadata["https"] = False
+    assert answer(proxy, late_ok, 200).status_code == 200
+    assert proxy.schemes[("web", 80)] == "https"
+
+    # A real 400 over HTTPS is passed through normally.
+    over_https, _ = ask(proxy, HOST, path="/bad")
+    assert over_https.request.scheme == "https"
+    assert answer(proxy, over_https, 400, "bad input").status_code == 400
+
+
 def test_a_failed_handshake_after_a_real_answer_marks_the_container_plain(proxy, monkeypatch):
     probed = spy_tls(monkeypatch, proxy, False)
     first, _ = ask(proxy, HOST)
@@ -362,6 +391,36 @@ def test_redirects_outside_stay_blocked_on_https_containers(proxy):
     assert response.headers["X-Unlatched-Blocked"] == "http://localhost:3000/login"
 
 
+def test_cors_allow_origin_becomes_http_for_our_hosts_on_https_containers(proxy):
+    make_https(proxy, "localhost:8000")
+    flow, _ = ask(proxy, "localhost:8000")
+    resp = answer(proxy, flow, 200, **{"Access-Control-Allow-Origin": "https://localhost:3000"})
+    assert resp.headers["Access-Control-Allow-Origin"] == "http://localhost:3000"
+    resp_line = [line for line in recorded_lines(proxy) if "response_headers" in line][-1]
+    assert dict(resp_line["response_headers"])["Access-Control-Allow-Origin"] == (
+        "http://localhost:3000"
+    )
+
+    make_https(proxy)
+    own_flow, _ = ask(proxy, HOST)
+    own_resp = answer(proxy, own_flow, 200, **{"Access-Control-Allow-Origin": f"https://{HOST}"})
+    assert own_resp.headers["Access-Control-Allow-Origin"] == f"http://{HOST}"
+
+    # Other origins and wildcards stay untouched.
+    for value in ("https://other.example.com", "*"):
+        other, _ = ask(proxy, "localhost:8000")
+        other_resp = answer(proxy, other, 200, **{"Access-Control-Allow-Origin": value})
+        assert other_resp.headers["Access-Control-Allow-Origin"] == value
+
+    # Plain HTTP containers stay untouched.
+    proxy.schemes[("web", 80)] = "http"
+    plain, _ = ask(proxy, HOST)
+    plain_resp = answer(
+        proxy, plain, 200, **{"Access-Control-Allow-Origin": "https://localhost:3000"}
+    )
+    assert plain_resp.headers["Access-Control-Allow-Origin"] == "https://localhost:3000"
+
+
 def test_redirects_are_not_rewritten_on_plain_containers(proxy):
     proxy.schemes[("web", 80)] = "http"
     flow, _ = ask(proxy, HOST)
@@ -456,10 +515,13 @@ def test_websocket_upgrades_work_on_https_containers(proxy):
 
 def test_the_addon_turns_off_upstream_certificate_checks_in_mitmproxy(proxy, monkeypatch):
     fake = ModuleType("mitmproxy")
-    fake.ctx = SimpleNamespace(options=SimpleNamespace(ssl_insecure=False))
+    fake.ctx = SimpleNamespace(
+        options=SimpleNamespace(ssl_insecure=False, connection_strategy="eager")
+    )
     monkeypatch.setitem(sys.modules, "mitmproxy", fake)
     proxy.running()
     assert fake.ctx.options.ssl_insecure is True
+    assert fake.ctx.options.connection_strategy == "lazy"
 
 
 # --- Canary -----------------------------------------------------------------

@@ -7,23 +7,6 @@ from pathlib import Path
 HERE = Path(__file__).parent
 
 
-class TLSServer(ThreadingHTTPServer):
-    """Serve HTTPS only. Plain HTTP fails the handshake and closes the connection."""
-
-    def __init__(self, address, handler, context):
-        super().__init__(address, handler)
-        self.socket = context.wrap_socket(
-            self.socket, server_side=True, do_handshake_on_connect=False
-        )
-
-    def finish_request(self, request, client_address):
-        try:
-            request.do_handshake()
-        except OSError:
-            return
-        super().finish_request(request, client_address)
-
-
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         host = self.headers.get("Host", "")
@@ -55,4 +38,6 @@ if __name__ == "__main__":
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(HERE / "test-only-cert.pem", HERE / "test-only-key.pem")
     port = int(os.environ.get("PORT", "8443"))
-    TLSServer(("", port), Handler, context).serve_forever()
+    server = ThreadingHTTPServer(("", port), Handler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.serve_forever()
