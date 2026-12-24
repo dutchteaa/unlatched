@@ -6,6 +6,7 @@
 import json
 import os
 import re
+import time
 from ipaddress import ip_interface
 
 import pytest
@@ -16,6 +17,7 @@ from unlatched.compose import (
     add_dns,
     add_proxy,
     build_sandbox,
+    check_files,
     check_raw,
     entry_candidates,
     env_file_paths,
@@ -84,6 +86,131 @@ def bind(source, target="/data", **extra):
 def test_include_is_refused(text):
     with pytest.raises(ComposeError, match="include"):
         check_raw(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "!!binary aW5jbHVkZQ==: [other.yml]\nservices: {}",
+        "%TAG !y! tag:yaml.org,2002:\n---\n!y!binary aW5jbHVkZQ==: [other.yml]\nservices: {}",
+        "services: {a: {!!binary ZXh0ZW5kcw==: {file: base.yml, service: b}}}",
+        "services: {a: {extends: {!!binary ZmlsZQ==: base.yml, service: b}}}",
+        "services: {a: {extends: {file: !!binary YmFzZS55bWw=, service: b}}}",
+        "!mine services: {}",
+        "services: {a: {? [x] : 1}}",
+    ],
+)
+def test_a_key_that_compose_can_read_in_another_way_is_refused(text):
+    with pytest.raises(ComposeError, match="unusual way"):
+        check_raw(text)
+
+
+def test_normal_keys_that_are_not_text_are_fine():
+    check_raw("services: {1: {image: a, labels: {8080: x, yes: y, 1.5: z, 2026-01-02: d, ~: n}}}")
+
+
+def test_a_small_file_can_not_keep_us_busy():
+    lines = ["x-0: &a0 {k: v}"]
+    lines += [f"x-{n}: &a{n} {{<<: [*a{n - 1}, *a{n - 1}]}}" for n in range(1, 60)]
+    started = time.monotonic()
+    check_raw("\n".join([*lines, "<<: *a59", "services: {}"]))
+    check_raw("x-a: &a {me: *a}\nservices: {}")
+    assert time.monotonic() - started < 2
+
+
+# --- Files that a compose file extends --------------------------------------
+
+
+def extending(folder, file, name="docker-compose.yml"):
+    path = folder / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"services": {"a": {"extends": {"file": file, "service": "b"}}}}))
+    return path
+
+
+@pytest.mark.parametrize("file", ["base.yml", "./base.yml", "sub/base.yml", "sub/../base.yml"])
+def test_a_file_in_the_same_folder_can_be_extended(folder, file):
+    for name in ("base.yml", "sub/base.yml"):
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_text("services: {b: {image: x}}")
+    check_files(extending(folder, file))
+    check_files(extending(folder, str(folder / "base.yml")))
+
+
+def test_a_file_that_extends_another_one_counts_from_its_own_folder(folder):
+    extending(folder, "more.yml", "sub/base.yml")
+    path = extending(folder, "sub/base.yml")
+    with pytest.raises(ComposeError, match="more.yml"):
+        check_files(path)
+    (folder / "sub" / "more.yml").write_text("services: {b: {image: x}}")
+    check_files(path)
+
+
+REMOTE = [
+    *("http://127.0.0.1:1/x.git", "https://example.com/x.git#main:sub", "git://example.com/x"),
+    *("ssh://git@example.com/x", "git@example.com:me/x.git", "oci://example.com/x"),
+    *("github.com/me/x", "GitHub.com/me/x", "${WHERE:-http://example.com/x.git}", "$WHERE"),
+]
+
+
+@pytest.mark.parametrize("file", REMOTE)
+def test_a_file_from_somewhere_else_is_never_extended(folder, file):
+    with pytest.raises(ComposeError, match="extends"):
+        check_files(extending(folder, file))
+    # Also not through a file of our own, or if there is a file with that name here.
+    extending(folder, file, "base.yml")
+    with pytest.raises(ComposeError, match="extends"):
+        check_files(extending(folder, "base.yml"))
+    (folder / "github.com" / "me").mkdir(parents=True)
+    (folder / "github.com" / "me" / "x").write_text("services: {b: {image: x}}")
+    with pytest.raises(ComposeError, match="extends"):
+        check_files(extending(folder, file))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "services: {a: {extends: !override {file: 'http://e.example/x.git', service: b}}}",
+        "x-e: &e {file: 'http://e.example/x.git'}\nservices: {a: {extends: {<<: *e, service: b}}}",
+        "x-s: &s {extends: {file: 'http://e.example/x.git'}}\nservices: {a: {<<: [*s]}}",
+        "services: {}\n---\nservices: {a: {extends: {file: 'http://e.example/x.git'}}}",
+    ],
+)
+def test_extends_is_found_however_it_is_written(folder, text):
+    path = folder / "docker-compose.yml"
+    path.write_text(text)
+    with pytest.raises(ComposeError, match="extends"):
+        check_files(path)
+
+
+def test_the_folder_of_another_app_is_not_extended(folder, tmp_path):
+    other = tmp_path / "live"
+    other.mkdir()
+    (other / "docker-compose.yml").write_text("services: {b: {image: x}}")
+    for file in ("../live/docker-compose.yml", str(other / "docker-compose.yml")):
+        with pytest.raises(ComposeError, match="outside"):
+            check_files(extending(folder, file))
+    (folder / "base.yml").symlink_to(other / "docker-compose.yml")
+    with pytest.raises(ComposeError, match="outside"):
+        check_files(extending(folder, "base.yml"))
+
+
+@pytest.mark.parametrize("file", [".env", "prod.env", ".env.local"])
+def test_an_env_file_is_not_extended(folder, file):
+    (folder / file).write_text("PASSWORD=real")
+    with pytest.raises(ComposeError, match="real secrets"):
+        check_files(extending(folder, file))
+
+
+def test_files_that_extend_each_other_do_not_keep_us_busy(folder):
+    extending(folder, "docker-compose.yml", "base.yml")
+    check_files(extending(folder, "base.yml"))
+
+
+def test_include_is_refused_in_an_extended_file_too(folder):
+    (folder / "base.yml").write_text("include: [other.yml]\nservices: {b: {image: x}}")
+    with pytest.raises(ComposeError, match="include"):
+        check_files(extending(folder, "base.yml"))
 
 
 def test_include_elsewhere_is_fine():

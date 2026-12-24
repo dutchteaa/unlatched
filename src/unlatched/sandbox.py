@@ -32,7 +32,7 @@ from unlatched.compose import (
     Change,
     ComposeError,
     FileCopy,
-    check_raw,
+    check_files,
     env_file_paths,
     use_dns,
 )
@@ -79,7 +79,14 @@ def _clean_environment():
         if plugins.is_dir():
             (Path(home) / ".docker").mkdir()
             (Path(home) / ".docker" / "cli-plugins").symlink_to(plugins)
-        yield {"PATH": os.environ.get("PATH", ""), "HOME": home}
+        yield {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": home,
+            # Compose can download a part of a compose file. We never want that, and `check_files`
+            # refuses it too, because an experimental setting can disappear.
+            "COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false",
+            "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false",
+        }
 
 
 def has_image(image: str) -> bool:
@@ -116,7 +123,7 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
     """Let Compose parse the file, without the user's `.env`, shell variables or `env_file:`s."""
     path = path.absolute()
     try:
-        check_raw(path.read_text())
+        check_files(path)
     except (OSError, UnicodeDecodeError) as error:
         raise ComposeError(f"Can't read {path}: {error}") from error
     if env_file:

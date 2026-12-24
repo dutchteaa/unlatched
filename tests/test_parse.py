@@ -1,7 +1,12 @@
 """Reading the user's compose file without touching their real settings."""
 
+import json
+import socket
+import subprocess
+
 import pytest
 
+from unlatched import sandbox
 from unlatched.compose import ComposeError
 from unlatched.sandbox import parse_compose
 
@@ -15,6 +20,7 @@ def write(tmp_path):
 
     def _write(text, name="docker-compose.yml"):
         path = folder / name
+        path.parent.mkdir(exist_ok=True)
         path.write_text(text)
         return path
 
@@ -80,6 +86,114 @@ def test_a_service_env_file_is_refused_as_test_values(write):
 def test_include_is_refused_before_compose_runs(write):
     with pytest.raises(ComposeError, match="include"):
         parse_compose(write("include: [gone.yml]\nservices: {}"))
+
+
+# Every way that we know to write a key in YAML. Our own reading must see the same as Compose.
+INCLUDE = [
+    *(
+        "include: X",
+        "!!str include: X",
+        '"\\x69nclude": X',
+        "? include\n: X",
+        "!!binary aW5jbHVkZQ==: X",
+    ),
+    *("!x include: X", "x-k: &k include\n*k : X", "!!merge <<: {include: X}", '"<<": {include: X}'),
+    *(
+        "!!binary PDw=: {include: X}",
+        "# a\u2028include: X",
+        "# a\u0085include: X",
+        "# a\rinclude: X",
+    ),
+    *("\ufeffinclude: X", "x-a: 1\n...\ninclude: X", "%YAML 1.1\n---\ninclude: X", "include:\tX"),
+    *("%TAG !y! tag:yaml.org,2002:\n---\n!y!binary aW5jbHVkZQ==: X", "include: []\ninclude: X"),
+    "x-a: &a {include: X}\nx-b: &b {<<: *a}\n<<: [*b]",
+]
+
+
+@pytest.mark.parametrize("key", INCLUDE)
+def test_the_env_file_of_another_app_never_comes_out(write, tmp_path, key):
+    live = tmp_path / "live"
+    live.mkdir()
+    (live / ".env").write_text("SECRET=from-the-real-env")
+    (live / "c.yml").write_text("services: {i: {image: a, environment: {S: '${SECRET}'}}}")
+    text = key.replace("X", "[../live/c.yml]") + "\nservices: {web: {image: a}}\n"
+    path = write("")
+    path.write_bytes(text.encode())
+    # First prove that this test can fail: Compose itself does load that file.
+    with sandbox._clean_environment() as env:
+        command = ["docker", "compose", "--env-file", "/dev/null", "-f", str(path), "config"]
+        seen = subprocess.run(command, env=env, capture_output=True, text=True)
+    if key == "include: X":
+        assert "from-the-real-env" in seen.stdout
+    try:
+        parsed = parse_compose(path)
+    except ComposeError as error:
+        assert "from-the-real-env" not in str(error)
+    else:
+        assert "from-the-real-env" not in str(parsed)
+
+
+@pytest.fixture
+def listener():
+    """A server of someone else, on this machine. Returns its port, and tells who connected."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(1)
+        yield server
+
+
+def nobody_connected(server):
+    # The kernel queues connections, so one from a moment ago is still waiting here.
+    with pytest.raises(TimeoutError):
+        server.accept()
+    return True
+
+
+ADDRESSES = ["http://HOST/x.git", "git://HOST/x.git", "ssh://git@HOST/x.git", "oci://HOST/x"]
+
+
+@pytest.mark.parametrize("address", ADDRESSES)
+def test_compose_itself_downloads_nothing(write, listener, address):
+    # Without our own check in front of it, because that one could miss something.
+    address = address.replace("HOST", f"127.0.0.1:{listener.getsockname()[1]}")
+    path = write(json.dumps({"services": {"a": {"extends": {"file": address, "service": "b"}}}}))
+    with sandbox._clean_environment() as env:
+        command = ["docker", "compose", "--env-file", "/dev/null", "-f", str(path), "config"]
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode
+    assert nobody_connected(listener)
+
+
+def test_no_key_of_a_compose_file_makes_us_contact_anyone(write, listener):
+    web = {"image": "HOST/a:1"}
+    places = [
+        *({"services": {"web": {"extends": {"file": a, "service": "b"}}}} for a in ADDRESSES),
+        *({"include": [a], "services": {"web": web}} for a in ADDRESSES),
+        *({"services": {"web": {**web, "env_file": a}}} for a in ADDRESSES),
+        *({"services": {"web": {**web, "label_file": a}}} for a in ADDRESSES),
+        *({"services": {"web": {"build": a}}} for a in ADDRESSES),
+        *({"services": {"web": {"build": {"context": ".", "dockerfile": a}}}} for a in ADDRESSES),
+        *({"services": {"web": {**web, "volumes": [f"{a}:/x"]}}} for a in ADDRESSES),
+        *({"services": {"web": web}, "configs": {"c": {"file": a}}} for a in ADDRESSES),
+        *({"services": {"web": web}, "secrets": {"c": {"file": a}}} for a in ADDRESSES),
+        {"services": {"web": web, "HOST": web, "db": {**web, "container_name": "HOST"}}},
+        {"services": {"web": web}, "networks": {"n": {"external": True, "name": "HOST"}}},
+    ]
+    for place in places:
+        text = json.dumps(place).replace("HOST", f"127.0.0.1:{listener.getsockname()[1]}")
+        try:
+            parse_compose(write(text))
+        except ComposeError:
+            pass
+    assert nobody_connected(listener)
+
+
+def test_a_local_file_is_extended_like_compose_does(write):
+    write("services: {b: {image: more, environment: {B: '1'}}}", "sub/more.yml")
+    write("services: {b: {extends: {file: more.yml, service: b}}}", "sub/base.yml")
+    path = write("services: {web: {extends: {file: sub/base.yml, service: b}, user: '1'}}")
+    service = parse_compose(path).project["services"]["web"]
+    assert (service["image"], service["user"]) == ("more", "1")
+    assert service["environment"] == {"B": "1"}
 
 
 def test_errors_from_compose_are_shown(write):
