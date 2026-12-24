@@ -96,7 +96,6 @@ Tested without a login: 1 public before login, 5 protected, 3 came with the app,
 confirmed, 1 review
 Skipped: 8 can change something
 Well-known logins: none of the 4 we tried works
-Login by header: not accepted
 Sign-up as a stranger: could not create a second account
 Second account: not tested: could not create a second account
 Well-known addresses: none of the 13 answered

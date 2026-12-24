@@ -35,7 +35,7 @@ The last command tests an app with mistakes on purpose. It should find ten.
 | Where | What |
 | --- | --- |
 | [src/unlatched](src/unlatched) | The program |
-| [tests/apps/leaky](tests/apps/leaky) | A small app with a mistake for every check. unlatched must find them all |
+| [tests/apps/leaky](tests/apps/leaky) | A small app with mistakes on purpose (checks 1 to 6). unlatched must find them all |
 | [tests/apps/tight](tests/apps/tight) | The same app without the mistakes. unlatched must stay silent. Its `trusting.yml` turns on a mistake where it believes a login header |
 | [tests/apps/awkward](tests/apps/awkward) | An app without mistakes that is hard for a browser to use |
 | [tests/apps/setup](tests/apps/setup) | An app without mistakes that needs a setup first, and then starts again. In `secret.yml`, that setup asks for a secret from a file |

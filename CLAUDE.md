@@ -87,7 +87,7 @@ src/unlatched/
   compare.py    read an earlier report and compare with it (pure functions)
   report.py     terminal, Markdown and JSON output
 tests/
-  apps/leaky/      small app with one bug per check
+  apps/leaky/      small app with bugs for checks 1 to 6
   apps/tight/      the same app done right. In trusting.yml, it believes a login header
   apps/awkward/    no bugs, but hard for a browser to use
   apps/setup/      no bugs, needs a setup first and then starts again. In secret.yml,
@@ -278,7 +278,7 @@ Some apps trust a reverse proxy in front of them to do the login, and believe a 
 - Separately, send `X-Forwarded-For` and `X-Real-IP` set to `127.0.0.1`, because some apps refuse requests with untrusted place headers.
 - Only the canary (not just repeating the address) counts, and then it is **confirmed**. No review. If a group works on the first page, narrow it down to a single header if one is enough, and reuse that header on the rest.
 - Two separate findings and `--compare` checks: "Anyone can say that they are you" and "Anyone can pretend to be on this computer". With `--manual`, the name check says `not accepted for admin, the only name that we tried` and never marks an earlier finding "gone".
-- The list in `login_headers.py` is fixed and users can't add to it (rule 8). Pages that don't answer or return 429 don't count as tried. The account name is in the finding and its `curl` command (also from `--user`), because the command needs it.
+- The list in `login_headers.py` is fixed and users can't add to it. A header gets in if it belongs to a proxy or login tool that many apps support, never because one app has it (rule 8). Pages that don't answer or return 429 don't count as tried. The account name is in the finding and its `curl` command (also from `--user`), because the command needs it.
 
 ## Report
 
@@ -308,7 +308,7 @@ Some apps trust a reverse proxy in front of them to do the login, and believe a 
 
 ## Testing
 
-- Every check needs both sides: it finds the bug in `leaky` and stays silent on `tight`. A false alarm is as serious as a missed bug.
+- Every check needs both sides: it finds the bug in `leaky` (or in `tight/trusting.yml` for check 7, because a new bug in `leaky` means the example on the website has to change too) and stays silent on `tight`. A false alarm is as serious as a missed bug.
 - `tight` includes the hard cases: 200 for unknown paths, a login page that returns 200, public pages, and responses that change on every request.
 - Sandbox tests prove that the app can't reach the internet, DNS or a service on the host, and that cleanup also works after Ctrl+C and after a crash.
 - Compose tests cover each row of the table above, including symlinks that lead outside the folder, a refused `include:` and addresses of the real app.
