@@ -332,8 +332,8 @@ def build_sandbox(
 
 
 def one_line(text: str) -> str:
-    """Return this text without new lines or anything else that nobody can see."""
-    return "".join(c if c.isprintable() else " " for c in " ".join(text.split()))
+    """Return this text without new lines, control characters or anything that nobody can see."""
+    return "".join(c for c in " ".join(text.split()) if c.isprintable())
 
 
 def _gives_power(key: str, value) -> bool:

@@ -5,13 +5,13 @@ without going through `Private`. Nothing here runs Docker or sends anything.
 """
 
 import re
-import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import groupby
 from urllib.parse import unquote, urlsplit
 
 from unlatched.compare import is_made_up
+from unlatched.compose import one_line
 
 NAME = "unlatched-help.md"
 MAX_LINES = 80
@@ -162,12 +162,6 @@ class Private:
         inside = {small[i:j] for i in range(len(small)) for j in range(i + 4, len(small) + 1)}
         found = next((w for w in (small, *sorted(inside)) if w in self.words), None)
         return f"<{self.words[found]}>" if found else word
-
-
-def one_line(text: str) -> str:
-    """Leave out control characters, and the ones that nobody can see."""
-    text = " ".join(text.split())
-    return "".join(c for c in text if not unicodedata.category(c).startswith("C"))
 
 
 def _words(text: str) -> list[str]:

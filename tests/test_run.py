@@ -12,6 +12,7 @@ from conftest import TINY, FakePerson, docker_objects, eventually
 
 from unlatched import run, sandbox
 from unlatched.cli import _stoppable
+from unlatched.compose import RealAddress, one_line
 from unlatched.run import Options, run_app
 from unlatched.sandbox import Parsed, SandboxError
 
@@ -179,3 +180,24 @@ def test_a_cleanup_that_fails_does_not_hide_a_finished_report(docker_calls, monk
 def test_every_way_to_stop_from_the_keyboard_cleans_up_first(name):
     with pytest.raises(KeyboardInterrupt), _stoppable():
         os.kill(os.getpid(), getattr(signal, name))
+
+
+def test_a_setting_is_shown_on_one_line_but_keeps_its_real_name():
+    name = "APP_URL\n  web  OTHER"
+    addresses = [RealAddress("web", name, "https://cloud.example.com", "http://127.0.0.1:4000")]
+    person = FakePerson()
+    run._show_replacements(person, addresses)
+    assert run._ask_replacements(person, addresses) == {("web", name): "http://127.0.0.1:4000"}
+    assert person.screen.count("  web  APP_URL web OTHER") == 2
+    assert name not in person.screen
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [("a\n  b\tc", "a b c"), ("a\x1b[31mb\x07", "a[31mb"), ("pay\u200bpal\u202e", "paypal")],
+)
+def test_text_is_on_one_line_everywhere(text, shown):
+    from unlatched import compose, help, report
+
+    assert one_line(text) == shown
+    assert help.one_line is report.one_line is compose.one_line

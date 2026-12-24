@@ -29,6 +29,7 @@ from unlatched.compose import (
     entry_candidates,
     find_real_addresses,
     local_places,
+    one_line,
     other_ports,
     own_names,
     own_ports,
@@ -813,7 +814,7 @@ def _show_replacements(person: Person, addresses: list[RealAddress]) -> None:
         person.show("These look like addresses of your real app or other servers, so the sandbox")
         person.show("uses its own address instead:")
         for address in addresses:
-            person.show(f"  {address.service}  {address.key}: {address.value}")
+            person.show(f"  {address.service}  {one_line(address.key)}: {address.value}")
         person.show()
 
 
@@ -824,7 +825,7 @@ def _ask_replacements(person: Person, addresses: list[RealAddress]) -> dict:
         person.show("the suggestion. The new address does not work yet: the app starts after this.")
     replacements = {}
     for address in addresses:
-        person.show(f"\n  {address.service}  {address.key} = {address.value}")
+        person.show(f"\n  {address.service}  {one_line(address.key)} = {address.value}")
         replacements[address.service, address.key] = person.ask("  Use", address.suggestion)
     return replacements
 

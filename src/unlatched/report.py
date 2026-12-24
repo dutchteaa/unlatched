@@ -16,8 +16,7 @@ from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED
 from unlatched.classify import Result, Verdict
 from unlatched.compare import FORMAT, Check, Comparison, Page
-from unlatched.compose import Change
-from unlatched.help import one_line
+from unlatched.compose import Change, one_line
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
     OUR_PASSWORD,
