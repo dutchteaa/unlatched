@@ -180,7 +180,7 @@ Exit codes: `0` nothing found, `1` something found, `2` the test failed, got no 
 - Live connections, such as WebSockets.
 - Whether one user can see the data of another user, if the app doesn't let a second person sign up.
 - Pages that the browser didn't open, apart from [13 well-known addresses](https://unlatched.dev/docs/limits/#pages-it-didnt-open) such as `/metrics`.
-- Other ports in the compose file, if the pages of the app don't use them. The report names them, and you can test them one at a time.
+- Other ports in the compose file that the pages don't use: on other web ports, unlatched only takes a quick look at those 13 fixed addresses, and the usual ports of databases or non-web ports are not asked at all. The report says which ports only got this quick look and which were not tested, and you can test another web page with `--service` and `--port`.
 - Known vulnerabilities in the software. Use a scanner such as [Trivy](https://github.com/aquasecurity/trivy) for that.
 
 ## How the sandbox protects you

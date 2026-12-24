@@ -2,6 +2,10 @@
 
 Status: built. `CLAUDE.md` describes how it works now, under check 6.
 
+Different from this plan:
+
+- Other ports: check 6 now also takes a quick look at the 13 fixed addresses on every other web port in the compose file, not only the ports that the pages use. The report says which ports only got this quick look (`well_known_only_ports` in JSON), and skips the usual ports of databases and ports that seem to only speak HTTPS.
+
 ## Why
 
 Check 1 only repeats pages that the browser opened. Nobody clicks on `/metrics` or `/.git/config`, so unlatched never sees them, but the scanners that visit every new server on the internet ask for them first.

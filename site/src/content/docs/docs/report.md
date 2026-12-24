@@ -99,7 +99,7 @@ Does it say **Too little was tested**? Then the browser got no further than the 
 
 Does it say **A part of the app stopped with an error**? Often that is a database without a password. The last messages of that part are on your screen, above the report. If it misses a value, pass a made-up one with [`--env-file`](../options/#--env-file) and test again. If it needs something that the sandbox never gives, such as `docker.sock`, then unlatched can't test the pages that use it.
 
-If more was skipped than tested, the report warns you. It also names the ports in your compose file that were not tested, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
+If more was skipped than tested, the report warns you. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses, and which were not tested at all. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
 ## Compare with an earlier report
 

@@ -1,5 +1,9 @@
 # Changelog
 
+**Not released yet**
+
+- Also tries the 13 fixed well-known addresses, such as `/metrics`, on the other web ports in your compose file. This is only a quick look, not a test of that port, and the usual ports of databases or ports that seem to only speak HTTPS are skipped. The report says which ports only got this quick look and which were not tested.
+
 ## 0.2.2 - 2026-12-24
 
 - Stops before it starts an app if a filter in Linux (`rp_filter`) is off, and shows the command that turns it on. Without that filter, an app in the sandbox could send packets to services on your computer. It never got an answer.

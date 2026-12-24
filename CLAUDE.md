@@ -92,7 +92,7 @@ tests/
                    that setup asks for a secret from a file
   apps/lobby/      no bugs, wants a new password first and hides if you are logged in
   apps/homebound/  only works on its own address on localhost
-  apps/apart/      a page, and an API on another port
+  apps/apart/      a page, an API on another port, and two ports that the pages don't use
   apps/tiny/       for the tests of the sandbox and the recorder
   data/            an earlier report on `leaky`, for the tests of `--compare`
 docs/plans/        ideas that were worked out first, and what became different
@@ -177,7 +177,7 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - A request to another part is recorded with its full address, such as `http://localhost:8000/notes`, because two parts can have the same path. The part that we open keeps the short one.
 - Don't record the question that a browser asks before some of these requests (`OPTIONS` with `Access-Control-Request-Method`). It isn't a request of the app.
 - A redirect from one part to another is only allowed for the automatic browser. In someone's own browser it stays blocked, because that port can be the live app.
-- The report lists every port that the pages didn't use as not tested.
+- For other web ports that the pages don't use, check 6 still takes a quick look at its 13 addresses (see check 6).
 
 Some apps won't start like this. Show the container logs and say which removed setting is the likely cause.
 
@@ -248,7 +248,7 @@ A page can ask for a login and still not check whose login it is. The second acc
 
 ### 6. Well-known addresses
 
-Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, but scanners ask every new server for them first. This is the only check that doesn't use recorded requests. Right after check 1, send one GET without a login to each of these. Do the same for every other part of the app that the pages use:
+Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, but scanners ask every new server for them first. This is the only check that doesn't use recorded requests. Right after check 1, send one GET without a login to each of these. Do the same for every other web port in the compose file (`other_ports()`):
 
 | Kind | Addresses | Result |
 |---|---|---|
@@ -258,6 +258,9 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 | A description of the API | `/openapi.json`, `/swagger.json`, `/api-docs` | Review |
 
 - A 200 alone is never enough. The answer must contain a text that only the real thing has, and must not be the login page or the page for an address that doesn't exist.
+- Ask each container port once, even if it is published twice or already used by the pages, with addresses such as `http://localhost:9090/metrics`. Only ports with a fixed published number count (`other_ports()`); the usual ports of databases and other ports in `NOT_A_WEBSITE`, and UDP ports, are never asked.
+- We only ask in plain HTTP. No answer, a 400 or a redirect to `https://` tells us nothing, because everything can still be open over HTTPS. On a port where the pages got no other answer than that, never count it as closed. If it is the first answer, skip the rest and list the port as not tested.
+- For ports that the pages don't use, this is only a quick look and not a test of that port. The report says which ports only got this quick look and points to `--service` and `--port`.
 - If the browser opened the address itself, leave it to check 1, so nothing is reported twice.
 - From `/.env`, report only the names of the settings, never a value.
 - The list is fixed and users can't add to it. An address gets in if it belongs to a tool or framework that many apps use, never because one app has it (rule 8).
@@ -268,6 +271,7 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - Confirmed findings first, then review. Each has a plain title, why it matters in one or two sentences, and a `curl` command to reproduce it. One command can't fill in a form, so the findings of check 4 say what to do in a private window instead.
 - If a confirmed address has a long random code in it, say "anyone with the link" instead of "anyone". It stays confirmed.
 - If more was skipped than tested (writing requests and live connections, including Socket.IO polling), say that only a small part of the app was tested.
+- Other published ports that the pages didn't use go in `well_known_only_ports` if check 6 got an answer that it can use, and otherwise in `untested_ports` (`format` stays `2`).
 - Replace credentials with `<your-session-cookie>` or similar, in every output format.
 - Text from an app can have control characters that change the user's terminal. Use `printable` before showing it.
 - Save the report as `unlatched-report.md` and `unlatched-report.json` in this folder or the one from `--output`, readable only by the user. The JSON also has every tested address, the version of each image, and which check a finding comes from.
