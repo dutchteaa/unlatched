@@ -168,8 +168,11 @@ class Replayer:
             ) as response:
                 if "event-stream" in response.headers.get("content-type", ""):
                     self.live.add(page)
+                # Packed twice, a few hundred bytes can fill the memory, and nobody asked for that.
+                packed_twice = "," in response.headers.get("content-encoding", "")
+                chunks = response.iter_raw() if packed_twice else response.iter_bytes()
                 # A page can be endless, such as live updates. The start is enough.
-                for chunk in response.iter_bytes():
+                for chunk in chunks:
                     body += chunk
                     if len(body) > self.max_size or time.monotonic() > deadline:
                         break

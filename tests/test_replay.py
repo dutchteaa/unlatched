@@ -1,6 +1,7 @@
 """Sending requests again. A small web server on this machine plays the sandbox."""
 
 import base64
+import gzip
 import re
 import threading
 import time
@@ -68,7 +69,7 @@ class App:
                 for name, value in headers.items():
                     self.send_header(name, value)
                 self.end_headers()
-                self.wfile.write(body.encode())
+                self.wfile.write(body if isinstance(body, bytes) else body.encode())
 
             def log_message(self, *args):
                 pass
@@ -721,3 +722,25 @@ def test_simple_words_are_not_treated_as_private_passwords():
     words = ["admin", "demo", "test", "changeme", "password", "1234", ""]
     real = ["hunter22", "Walrus-9", "correcthorsebattery"]
     assert private_passwords([("bob", word) for word in words + real]) == set(real)
+
+
+# --- Answers that get much bigger -------------------------------------------
+
+
+def test_an_answer_that_is_packed_twice_does_not_fill_the_memory(web):
+    # A few hundred bytes that become 200 MB. We never ask for a packed answer.
+    bomb = gzip.compress(gzip.compress(bytes(200_000_000), 1))
+    web.pages["/"] = 200, {"Content-Encoding": "gzip, gzip"}, bomb
+    assert Replayer(web.url).get("/", []).body == bomb
+
+
+def test_a_page_that_is_packed_twice_is_not_called_closed(web):
+    # We can't look for our text in it, but we do see that everyone gets the same.
+    page = gzip.compress(gzip.compress(b"private"))
+    web.pages["/a"] = 200, {"Content-Encoding": "gzip, gzip"}, page
+    assert verdicts(check(web, [get("/a", COOKIE)])) == {"/a": Verdict.REVIEW}
+
+
+def test_an_answer_that_is_packed_once_is_read_as_usual(web):
+    web.pages["/a"] = 200, {"Content-Encoding": "gzip"}, gzip.compress(CANARY.encode())
+    assert verdicts(check(web, [get("/a", COOKIE)])) == {"/a": Verdict.CONFIRMED}
