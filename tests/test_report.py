@@ -6,6 +6,7 @@ import re
 import shlex
 import time
 from collections import Counter
+from urllib.parse import quote, quote_plus
 
 import pytest
 
@@ -814,3 +815,25 @@ def test_a_run_that_was_cut_short_is_not_a_clean_result(write):
 def test_uploads_that_all_failed_are_mentioned(write):
     assert "every upload failed" in write(report([FINE], uploads_failed=True))
     assert "upload failed" not in write(report([FINE]))
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
+def test_a_password_that_we_used_is_never_in_the_report(write):
+    marks = ["Heron 9&/x", "Unlatched-0123456789ab-7", "Unlatched-0123456789ab-8"]
+    forms = [f(mark) for mark in marks for f in (str, quote, quote_plus, lambda m: quote(m, "/&"))]
+    pages = [result(f"/{kind}/{form}/x", kind, form) for form in forms for kind in Verdict]
+    text = write(
+        report(
+            pages,
+            listings=ListingCheck(pages, forms),
+            logout=LogoutCheck(1, forms, "x".join(forms)),
+            stranger=StrangerCheck("a / b", f"/{forms[1]}", 1, "", forms[0], forms[2], forms[3]),
+            contacted=Contacted({"web": forms}, forms),
+            not_loaded=forms,
+            crashed=forms,
+            passwords={marks[0]},
+        )
+    )
+    assert "/<your-password>/x" in text
+    assert "Heron" not in text
+    assert "0123456789ab" not in text

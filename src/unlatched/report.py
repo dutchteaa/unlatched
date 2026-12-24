@@ -11,7 +11,6 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import quote
 
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED
@@ -21,6 +20,7 @@ from unlatched.compose import Change
 from unlatched.help import one_line
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
+    OUR_PASSWORD,
     Believed,
     ListingCheck,
     LoggedOutCheck,
@@ -234,6 +234,7 @@ def build_report(
     not_loaded: Iterable[str] = (),
     own: str = "",
     setup_code: str = "",
+    passwords: Iterable[str] = (),
 ) -> Report:
     login = _other_login(others.credential)
     by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
@@ -307,7 +308,10 @@ def build_report(
         closed=_closed(logout, stranger, others, login_headers),
         images=images,
     )
-    return _change_texts(report, lambda text: _without_code(text, setup_code))
+    names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
+    secrets = [(_written(secret), name) for secret, name in names.items() if secret]
+    secrets.append((OUR_PASSWORD, "<your-password>"))
+    return _change_texts(report, lambda text: _without_secrets(text, secrets))
 
 
 def _change_texts(value, change: Callable[[str], str]):
@@ -325,14 +329,24 @@ def _change_texts(value, change: Callable[[str], str]):
     return value
 
 
-def _without_code(text: str, code: str) -> str:
-    """Take out the setup code, because an app can use it anywhere.
+def _without_secrets(text: str, secrets: list[tuple[re.Pattern, str]]) -> str:
+    """Take out the setup code and passwords, because an app can use those anywhere.
 
-    It is often a part of an address, and not only a parameter.
+    They are often a part of an address, and not only a parameter.
     """
-    for written in filter(None, (code, quote(code), quote(code, safe=""))):
-        text = text.replace(written, "<setup-code>")
+    for written, name in secrets:
+        text = written.sub(name, text)
     return text
+
+
+def _written(secret: str) -> re.Pattern:
+    """Match a text in every way that an address can have it. A browser only escapes some of it."""
+
+    def forms(character: str) -> str:
+        escaped = "".join(f"%{byte:02x}" for byte in character.encode())
+        return f"(?:{re.escape(character)}|(?i:{escaped}){'|[+]' if character == ' ' else ''})"
+
+    return re.compile("".join(map(forms, secret)))
 
 
 def _pages(check: Check, results: list[Result], closed: Iterable[str] = ()) -> list[Page]:
@@ -824,6 +838,8 @@ def save_private(path: Path, text: str) -> Path:
     with tempfile.TemporaryDirectory(dir=path.parent) as folder:
         new = Path(folder) / path.name
         # "x" never opens something that is there already, so not a link either.
-        with open(new, "x", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
+        opener = {"opener": lambda name, flags: os.open(name, flags, 0o600)}
+        # Not in the language settings of the user, because those can't always write everything.
+        with open(new, "x", encoding="utf-8", **opener) as file:
             file.write(text)
         return new.replace(path)

@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import product
-from urllib.parse import quote, unquote, urljoin, urlsplit
+from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit
 
 import httpx
 
@@ -62,9 +62,11 @@ NOT_REPEATED = {
 }
 CREDENTIAL_PARAMETERS = re.compile(
     r"(access|auth|refresh|id|session|api|x)?[_-]?(token|api[_-]?key|apikey|jwt|sig|signature)"
-    r"|auth|session|session[_-]?id|sid|password|secret",
+    r"|auth|session|session[_-]?id|sid|password|passwd|passphrase|pass|pwd|pw|secret",
     re.IGNORECASE,
 )
+# The ones that the automatic browser makes up, also for the second account.
+OUR_PASSWORD = re.compile(r"Unlatched-[0-9a-f]{12}-\d")
 LOGOUT = re.compile(r"(?<![a-z])(log|sign)[-_]?(out|off)(?![a-z])", re.IGNORECASE)
 
 Recorded = dict[Phase, list[Exchange]]
@@ -286,9 +288,21 @@ def without_credentials(path: str, *, secrets: set[str]) -> str:
         name, _, value = parameter.partition("=")
         if music_api and name in ("u", "p", "t", "s"):
             continue
-        if not CREDENTIAL_PARAMETERS.fullmatch(unquote(name)) and unquote(value) not in secrets:
+        # A form writes a space as `+`.
+        if {unquote(value), unquote_plus(value)} & secrets or OUR_PASSWORD.search(value):
+            continue
+        if not CREDENTIAL_PARAMETERS.fullmatch(unquote(name)):
             kept.append(parameter)
     return base + question + "&".join(kept) if any(kept) else base
+
+
+def private_passwords(logins: Iterable[tuple[str, str]]) -> set[str]:
+    """Return the passwords that may not be in the report, or in a request without a login.
+
+    A simple one, such as `admin` or `demo`, is a normal word. An address can have that for another
+    reason, and hiding it everywhere would give it away.
+    """
+    return {p for _, p in logins if len(p) >= (12 if p.isalpha() else 6)}
 
 
 def without_login(exchange: Exchange, before: list[Exchange]) -> list[tuple[str, str]]:
@@ -412,11 +426,17 @@ class LoggedOutCheck:
 
 
 def check_logged_out(
-    replayer: Replayer, recorded: Recorded, *, canary: str, started: float, setup_code: str = ""
+    replayer: Replayer,
+    recorded: Recorded,
+    *,
+    canary: str,
+    started: float,
+    setup_code: str = "",
+    passwords: Iterable[str] = (),
 ) -> LoggedOutCheck:
     """Request every page that was opened while logged in once more, with and without a login.
 
-    A stranger doesn't know the setup code, so it counts as a credential.
+    A stranger doesn't know the setup code or the passwords, so those count as credentials.
     """
     before = before_login(recorded)
     public = {e.path for e in before if e.method == "GET" and (e.status or 500) < 300}
@@ -432,7 +452,7 @@ def check_logged_out(
             control = replayer.get(exchange.path, session.headers(exchange))
             if control:
                 session.learn(control.headers)
-            known_secrets = session.secrets | ({setup_code} if setup_code else set())
+            known_secrets = session.secrets | {*passwords, setup_code} - {""}
             path = without_credentials(exchange.path, secrets=known_secrets)
             headers = without_login(exchange, before)
             anonymous = known = None

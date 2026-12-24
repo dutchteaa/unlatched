@@ -67,6 +67,7 @@ from unlatched.replay import (
     find_own_address,
     find_way_out,
     look_again,
+    private_passwords,
 )
 from unlatched.report import Report, build_report, save_private, to_text
 from unlatched.sandbox import Parsed, SandboxError
@@ -369,8 +370,15 @@ class _Test:
             recorded = self.recording.split()
             self.person.show("\nAsking for the same pages without a login...")
             code = visitor.setup_code.code
+            passwords = private_passwords(
+                [*self.compose_logins, *filter(None, [self.options.login])]
+            )
             logged_out = check_logged_out(
-                replayer, recorded, canary=self.canary, started=started, setup_code=code
+                *(replayer, recorded),
+                canary=self.canary,
+                started=started,
+                setup_code=code,
+                passwords=passwords,
             )
             listings = check_listings(replayer, recorded, canary=self.canary)
             well_known = check_well_known(replayer, recorded, self.parts.others)
@@ -430,6 +438,7 @@ class _Test:
             not_loaded=sorted(visitor.not_loaded),
             own=visitor.own or "",
             setup_code=code,
+            passwords=passwords,
         )
         if old := self.options.compare:
             report.comparison = compare(

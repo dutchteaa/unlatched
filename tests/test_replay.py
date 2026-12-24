@@ -25,6 +25,7 @@ from unlatched.replay import (
     find_way_out,
     is_logout,
     look_again,
+    private_passwords,
     token_expiry,
     with_login,
     without_credentials,
@@ -694,3 +695,29 @@ def test_a_file_name_can_not_look_like_a_command_of_ours(web):
     [found] = check_listings(Replayer(web.url), recorded, canary=CANARY).results
     assert found.verdict == Verdict.CONFIRMED
     assert " | " not in found.reason and "\n" not in found.reason
+
+
+@pytest.mark.parametrize("name", ["pass", "pwd", "passwd", "PASS", "pw", "passphrase", "password"])
+def test_a_password_in_an_address_is_left_out(name):
+    path = f"/feed?user=bob&{name}=hunter22&page=2"
+    assert without_credentials(path, secrets=set()) == "/feed?user=bob&page=2"
+
+
+@pytest.mark.parametrize("name", ["passenger", "compass", "bypass", "boarding-pass"])
+def test_other_words_with_pass_in_them_are_kept(name):
+    assert without_credentials(f"/a?{name}=1", secrets=set()) == f"/a?{name}=1"
+
+
+@pytest.mark.parametrize("written", ["hunter 22%26", "hunter%2022%26", "hunter+22%26"])
+def test_a_password_that_we_know_is_not_sent_without_a_login(web, written):
+    # The app calls it something else. With the password, the page is not open to everyone.
+    path = f"/feed?x={written}&page=2".replace(" ", "%20")
+    web.pages[path] = f"mine {CANARY}"
+    report = check(web, [get(path, COOKIE)], passwords={"hunter 22&"})
+    assert verdicts(report) == {"/feed?page=2": Verdict.PROTECTED}
+
+
+def test_simple_words_are_not_treated_as_private_passwords():
+    words = ["admin", "demo", "test", "changeme", "password", "1234", ""]
+    real = ["hunter22", "Walrus-9", "correcthorsebattery"]
+    assert private_passwords([("bob", word) for word in words + real]) == set(real)
