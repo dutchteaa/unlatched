@@ -624,7 +624,8 @@ class Visitor:
             if self.passwords() == 1 and not self.is_sign_up():
                 break  # we have an account, and now the app wants us to log in
             more = self.find(SEND, avoid=NOT_SEND) or self.find(NEXT, avoid=NOT_SEND)
-            if not self.passwords() and not more:
+            # In a setup, the button can be off until you choose something.
+            if not self.passwords() and not more and not self.is_sign_up():
                 break
             if self.find(LOG_OUT, visible=False):
                 break
