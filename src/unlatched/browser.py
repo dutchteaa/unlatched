@@ -5,6 +5,7 @@ JSON. It has never seen the app before, so everything here is a guess based on w
 most apps share. It only ever talks to the sandbox.
 """
 
+import ipaddress
 import json
 import re
 import secrets
@@ -137,6 +138,12 @@ READ_ERRORS = (
 )
 
 
+# This container is on the network of the app, but a page may not use that. The browser of the user
+# can't do that either, and what goes around our proxy is not in the recording.
+ONLY_LOCALHOST = "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
+ARGUMENTS = ["--disable-dev-shm-usage", f"--host-resolver-rules={ONLY_LOCALHOST}"]
+
+
 def on_http(address: str) -> str:
     """Return the same address without HTTPS."""
     return re.sub(r"^(http|ws)s:", r"\1:", address, flags=re.I)
@@ -215,6 +222,8 @@ class Visitor:
         self.asked = set()  # other addresses of the app that the pages ask for
         self.missing = set()  # the same, but these are not in the compose file
         self.not_loaded = set()  # the same, but with https://, which doesn't work in the sandbox
+        self.not_reached = set()  # addresses of containers that the pages load something from
+        self.network = ipaddress.ip_network(config["network"])  # of all containers of the app
         self.last_change = 0.0
         self.context = self.new_context()
         self.page = self.context.new_page()
@@ -228,6 +237,7 @@ class Visitor:
     # The port inside the container for each published port, but not for the one that we open.
     container_ports: dict[str, int] = {}
     sent = ()  # the addresses that got the last form, and their status
+    pages_left = False  # True: there was no time to open every page
     noting = False  # tell each step, for the file that people can share when we can't get in
     https_port = None  # the one of those where the pages send us with https://
     https = ()  # the addresses of the app, such as `localhost:8443`, where it speaks HTTPS itself
@@ -243,13 +253,14 @@ class Visitor:
         context.set_default_timeout(4000)
         context.set_default_navigation_timeout(15000)
         context.on("page", self.on_page)
+        # Not for each page, because a new window can fail before we know that it is there.
+        context.on("requestfailed", self.on_failure)
         return context
 
     def on_page(self, page):
         page.on("request", self.on_request)
         page.on("response", self.on_response)
         page.on("requestfinished", self.on_answer)
-        page.on("requestfailed", self.on_failure)
         page.on("websocket", lambda socket: self.remember_server(socket.url))
         page.on("dialog", self.on_dialog)
         page.on("filechooser", lambda chooser: self.choose_files(chooser))
@@ -271,6 +282,9 @@ class Visitor:
         if blocked := response.headers.get("x-unlatched-blocked"):
             self.remember_part(blocked)
             self.remember_https_port(blocked)
+            with suppress(ValueError):  # an app can have broken links
+                if self.is_container(urlsplit(blocked).hostname):
+                    self.remember_server(blocked)
         if self.noting and response.request.method not in ("GET", "HEAD", "OPTIONS"):
             self.sent.append((response.url, response.status))
         # Live updates stay open for as long as the page does, so don't wait for the end.
@@ -296,15 +310,27 @@ class Visitor:
     def remember_server(self, address: str):
         url = urlsplit(address)
         if url.scheme in ("http", "https", "ws", "wss"):
+            # Without a name and password.
+            place = f"{url.scheme}://{url.netloc.rpartition('@')[2]}"
             if url.hostname not in (None, "127.0.0.1", "localhost"):
-                self.contacted.add(url.hostname)
+                if self.is_container(url.hostname):
+                    self.not_reached.add(place + url.path)
+                else:
+                    self.contacted.add(url.hostname)
             elif url.hostname and not self.is_ours(address):
-                # Without a name and password.
-                place = f"{url.scheme}://{url.netloc.rpartition('@')[2]}"
                 if self.is_ours(on_http(address)):
                     self.not_loaded.add(place + url.path)
                 else:
                     self.missing.add(place)
+
+    def is_container(self, name: str) -> bool:
+        """Tell if this name or address leads to a container of the app.
+
+        Docker gives each one a few names, so ask it. Other names only go to our own DNS server.
+        """
+        with suppress(OSError, ValueError):
+            return ipaddress.ip_address(socket.gethostbyname(name)) in self.network
+        return False
 
     def remember_part(self, address: str):
         address = on_http(address)
@@ -756,6 +782,8 @@ class Visitor:
             why += f". It needs {min(self.not_loaded)}, and https:// doesn't work in the sandbox"
             if not self.https:
                 why += ". If the app has another port for HTTPS, choose that one with --port"
+        if self.not_reached:
+            why += f". It needs {min(self.not_reached)}, and no browser can reach a container"
         return {"ok": False, "why": why}
 
     def find_a_way_in(self) -> dict:
@@ -991,6 +1019,7 @@ class Visitor:
         # Once more, because the lists now show what we made.
         self.visit_pages([self.start, *seen], create=False, limit=60)
         counts = {"uploads": self.uploads, "failed_uploads": self.failed_uploads}
+        counts["pages_left"] = self.pages_left
         return {"ok": True, "pages": len(seen), "made": self.made, **counts}
 
     def clear_the_way(self):
@@ -1020,6 +1049,8 @@ class Visitor:
             if create:
                 self.create_things(address)
             queue += [link for link in self.links() if link not in seen]
+        if not self.time_left() and any(link not in seen for link in queue):
+            self.pages_left = True
         return seen
 
     def links(self) -> list[str]:
@@ -1201,6 +1232,7 @@ class Visitor:
         other.taken = {self.user, self.email, self.full_name, *self.names}
         other.endless, other.contacted = self.endless, self.contacted
         other.https, other.not_loaded = self.https, self.not_loaded
+        other.not_reached = self.not_reached
         other.deadline = time.monotonic() + 90
         return other
 
@@ -1280,7 +1312,7 @@ def main():
     config = json.loads(sys.stdin.readline())
     forward_all(config["address"], config["places"], (config["proxy"], config["proxy_port"]))
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(args=["--disable-dev-shm-usage"])
+        browser = playwright.chromium.launch(args=ARGUMENTS)
         visitor = Visitor(browser, config)
         visitor.noting = True
         commands = {
@@ -1301,10 +1333,12 @@ def main():
             try:
                 answer = commands[values.pop("do")](**values)
             except Exception as error:
-                answer = {"ok": False, "why": f"the automatic browser failed: {error}"}
+                why = f"the automatic browser failed: {error}"
+                answer = {"ok": False, "why": why, "broken": True}
             answer["contacted"] = sorted(visitor.contacted)
             answer["asked"] = sorted(visitor.asked)
             answer["not_loaded"] = sorted(visitor.not_loaded)
+            answer["not_reached"] = sorted(visitor.not_reached)
             answer["names"] = visitor.known_as()
             print(json.dumps(answer), flush=True)
 

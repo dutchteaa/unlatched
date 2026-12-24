@@ -1,22 +1,38 @@
 """An app can try to keep a run busy forever, on purpose or not."""
 
 import contextlib
+import gzip
+import ipaddress
 import sys
 import time
 from dataclasses import replace
+from itertools import pairwise
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from conftest import FakePerson
 from test_replay import ALICE, BEFORE, CANARY, COOKIE, SECRET, get, web  # noqa: F401
 
-from unlatched import automatic
-from unlatched.automatic import AutomaticBrowser, code_files_from_logs, logins_from_logs
+from unlatched import automatic, run, sandbox
+from unlatched.automatic import (
+    COMMON_LOGINS,
+    AutomaticBrowser,
+    StrangerCheck,
+    code_files_from_logs,
+    logins_from_logs,
+)
+from unlatched.browser import Visitor
 from unlatched.classify import Answer, is_listing, same_page
+from unlatched.compare import Check
 from unlatched.compose import local_address
-from unlatched.record import LOGGED_IN, Phase
+from unlatched.record import LOGGED_IN, Phase, RecordingError
 from unlatched.replay import (
     TIME_IS_UP,
+    LoggedOutCheck,
+    LoginHeaderCheck,
+    LogoutCheck,
+    OtherAccountCheck,
     Replayer,
     TimeLimit,
     _removes_cookie,
@@ -29,7 +45,9 @@ from unlatched.replay import (
     look_again,
     without_credentials,
 )
-from unlatched.run import ByHand, Recording
+from unlatched.report import _closed, to_json
+from unlatched.run import ByHand, Options, Recording
+from unlatched.sandbox import SandboxError
 from unlatched.well_known import ADDRESSES, what_it_shows
 
 # Each of these made at least one pattern slow, or could do so.
@@ -91,7 +109,7 @@ def test_nothing_more_is_tested_when_the_time_is_up(web):  # noqa: F811
     first, replayer, others = run_all_checks(web, limit)
     assert first.results == []
     assert others == [[], 0]
-    assert limit.cut_short
+    assert limit.not_complete == [TIME_IS_UP]
     # We never looked for private pages, so we can't say that there are none.
     assert check_after_logout(replayer, first, [get("/logout")]).not_tested == TIME_IS_UP
     assert check_login_headers(replayer, first, ["bob"], canary=CANARY).not_tested == TIME_IS_UP
@@ -101,7 +119,7 @@ def test_what_was_not_reached_is_not_called_closed(web):  # noqa: F811
     limit = TimeLimit()
     first, replayer, others = run_all_checks(web, limit)
     assert first.private and first.protected and all(others[1:])
-    assert not limit.cut_short
+    assert not limit.not_complete
     limit.end = 0
     look_again(replayer, first)
     assert not first.session_ended
@@ -112,7 +130,7 @@ def test_what_was_not_reached_is_not_called_closed(web):  # noqa: F811
         check_login_headers(replayer, first, ["bob"], canary=CANARY),
     ):
         assert check.not_tested == TIME_IS_UP
-    assert limit.cut_short
+    assert limit.not_complete == [TIME_IS_UP]
 
 
 def test_time_for_the_user_does_not_count():
@@ -178,7 +196,7 @@ def slow_browser(tmp_path, monkeypatch, limit=None):
     monkeypatch.setattr(automatic, "run_dir", lambda run_id: tmp_path)
     monkeypatch.setattr(automatic.os, "getuid", lambda: 1, raising=False)
     monkeypatch.setattr(automatic.os, "getgid", lambda: 1, raising=False)
-    address = SimpleNamespace(ip="192.0.2.53")
+    address = ipaddress.ip_interface("192.0.2.53/24")
     monkeypatch.setattr(automatic.sandbox, "dns_address", lambda run_id: address)
     browser = AutomaticBrowser("0123456789ab", 4000, CANARY, limit=limit)
     browser.docker_command = browser.command
@@ -193,6 +211,15 @@ def test_the_browser_can_not_start_endless_programs(tmp_path, monkeypatch):
     assert int(command[command.index("--pids-limit") + 1]) >= 2048  # one page can have many
 
 
+def test_a_proxy_in_the_settings_of_docker_does_not_reach_the_browser(tmp_path, monkeypatch):
+    with slow_browser(tmp_path, monkeypatch) as (browser, _):
+        command = browser.docker_command
+    empty = {value for flag, value in pairwise(command) if flag == "--env" and value[-1] == "="}
+    names = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"]
+    assert empty == {f"{name}=" for upper in names for name in (upper, upper.lower())}
+    assert command.index(automatic.IMAGE) > max(command.index(value) for value in empty)
+
+
 def test_an_answer_that_comes_too_late_is_not_the_one_to_the_next_command(tmp_path, monkeypatch):
     with slow_browser(tmp_path, monkeypatch) as (browser, removed):
         assert browser.do("fast")["was"] == 0
@@ -201,7 +228,8 @@ def test_an_answer_that_comes_too_late_is_not_the_one_to_the_next_command(tmp_pa
         # It could still click around in the app while we go on with the second account.
         assert removed == [("rm", "--force", "--volumes", "unlatched-0123456789ab-browser")]
         time.sleep(1)
-        assert not browser.do("fast")["ok"]
+        # The report has one reason for this, and not another one for every next command.
+        assert browser.do("fast") == late
 
 
 def test_the_browser_stops_when_the_time_of_the_run_is_up(tmp_path, monkeypatch):
@@ -209,5 +237,311 @@ def test_the_browser_stops_when_the_time_of_the_run_is_up(tmp_path, monkeypatch)
     with slow_browser(tmp_path, monkeypatch, limit) as (browser, removed):
         limit.end = time.monotonic() + 0.3
         for command in ("slow", "fast"):
-            assert browser.do(command) == {"ok": False, "why": TIME_IS_UP}
-        assert limit.cut_short and removed
+            answer = browser.do(command)
+            assert not answer["ok"] and answer["why"] == TIME_IS_UP
+        assert limit.not_complete == [TIME_IS_UP] and removed
+
+
+# --- Something breaks after we already have results -------------------------
+
+
+class FakeBrowser:
+    """The automatic browser, but one of its commands can go wrong."""
+
+    contacted, not_loaded, not_reached, names = (), (), (), ("bob",)
+
+    def __init__(self, broken=None):
+        self.broken, self.asked = broken, []
+
+    def do(self, command, **_):
+        self.asked.append(command)
+        if command == self.broken:
+            return {"ok": False, "why": "the automatic browser failed: <b>", "broken": True}
+        if command == "leave" and self.no_button:
+            return {"ok": False, "why": "found no logout button"}
+        return {
+            "pause": {"ok": True},
+            "second": {"ok": True, "sign_up": "yes", "no_sign_up": "", "sign_up_page": "/join"},
+            "leave": {"ok": True},
+            "stranger": {"ok": True, "login": "", "no_login": "", "tried": 4, "login_page": "/"},
+        }[command]
+
+
+@pytest.fixture
+def whole_run(web, monkeypatch):  # noqa: F811
+    """Everything that a run does after the browser used the app. `/note` is a leak."""
+    web.pages["/note"] = CANARY
+    web.pages["/me"] = lambda request: CANARY if "Cookie" in request.headers else (401, {}, "")
+    opened = [get(path, COOKIE, canary_received=True) for path in ("/note", "/me")]
+    recording = SimpleNamespace(
+        start=lambda *_: None,
+        split=lambda: {BEFORE: [get("/")], ALICE: opened},
+        current=lambda: [get("/me", ("Cookie", "session=other")), get("/logout")],
+    )
+    monkeypatch.setattr(sandbox, "crashed_services", lambda run_id: [])
+    monkeypatch.setattr(sandbox, "image_digest", lambda image: "sha256:1")
+    monkeypatch.setattr(sandbox, "lookups_file", lambda run_id: None)
+    monkeypatch.setattr(run, "load_lookups", lambda *_: {})
+    replayer = Replayer(web.url, SECRET, pause=0)
+    parts = SimpleNamespace(replayer=replayer, own=None, others={}, https=set)
+    parts.not_used = lambda *_: ([], [])
+    person = FakePerson(interactive=False)
+
+    def start(broken=None):
+        images = {"web": ("a", "a")}
+        test = run._Test(person, "0123456789ab", 4000, CANARY, Options(), [], [], images, parts)
+        test.recording = recording
+        browser = FakeBrowser(broken)
+        browser.no_button = start.no_button
+        test.get_in = lambda stack: run.ByBrowser(person, recording, browser, parts)
+        report = test.run(Path("a.yml"), SimpleNamespace(changes=[]), time.time())
+        return report, browser, person.screen
+
+    start.recording, start.replayer, start.no_button = recording, replayer, False
+    return start
+
+
+def test_a_run_in_which_nothing_breaks_is_complete(whole_run):
+    report, browser, _ = whole_run()
+    assert report.confirmed and not report.not_complete
+    assert browser.asked == ["pause", "second", "leave", "stranger"]
+
+
+@pytest.mark.parametrize("command", ["pause", "second", "leave", "stranger"])
+def test_a_browser_that_fails_makes_the_run_incomplete(whole_run, command):
+    report, _, screen = whole_run(command)
+    assert report.not_complete == ["the automatic browser failed"]
+    assert report.incomplete and report.confirmed
+    assert "<b>" in screen and "<b>" not in to_json(report)
+
+
+def test_pages_that_ask_for_a_container_make_the_run_incomplete(whole_run, monkeypatch):
+    monkeypatch.setattr(FakeBrowser, "not_reached", {"http://notes:8000/open"})
+    report, _, _ = whole_run()
+    assert report.incomplete and report.not_reached == ["http://notes:8000/open"]
+    [reason] = report.not_complete
+    assert "container" in reason
+
+
+def test_not_finding_a_button_is_not_a_browser_that_fails(whole_run):
+    whole_run.no_button = True
+    report, _, _ = whole_run()
+    assert report.logout == "not tested: found no logout button"
+    assert not report.not_complete
+
+
+def breaks(error):
+    def step(*_, **__):
+        raise error
+
+    return step
+
+
+FULL = RecordingError("too many")
+GONE = SandboxError("Docker is busy")
+
+
+@pytest.mark.parametrize("error", [FULL, GONE])
+def test_a_recording_that_breaks_does_not_hide_what_we_found(whole_run, error):
+    whole_run.recording.current = breaks(error)
+    report, browser, screen = whole_run()
+    assert ["/note"] in [finding.paths for finding in report.findings]
+    [reason] = report.not_complete
+    assert reason in report.other_accounts and reason in report.logout and reason in report.logins
+    assert str(error) in screen
+    # Nothing more is sent, also not by the browser.
+    assert browser.asked == ["pause", "second"]
+    assert not report.closed
+
+
+def test_an_error_of_docker_does_not_hide_what_we_found(whole_run, monkeypatch):
+    monkeypatch.setattr(sandbox, "crashed_services", breaks(GONE))
+    report, _, screen = whole_run()
+    assert ["/note"] in [finding.paths for finding in report.findings]
+    assert report.incomplete and "Docker is busy" in screen
+
+
+def test_whenever_the_proxy_stops_we_keep_what_we_found(web, whole_run):  # noqa: F811
+    # Stop it at every request once. Never an error after the first result, and never a false alarm.
+    real, whole = Replayer._get_once, whole_run()[0]
+    expected = {(f.check, path) for f in whole.findings for path in f.paths}
+    total = len(web.seen)
+    kept = 0
+    for number in range(1, total):
+        limit = whole_run.replayer.limit = TimeLimit()
+        asked = []
+
+        def once(self, path, headers, asked=asked, number=number, limit=limit):
+            asked.append(path)
+            if len(asked) == number:
+                raise self._stop("the proxy of the sandbox stopped")
+            return real(self, path, headers)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Replayer, "_get_once", once)
+            try:
+                report = whole_run()[0]
+            except SandboxError:
+                assert not kept, number  # only before the first result
+                continue
+        kept += 1
+        found = {(f.check, path) for f in report.findings for path in f.paths}
+        assert found <= expected and (Check.LOGGED_OUT, "/note") in found
+        if len(asked) >= number:
+            assert len(asked) == number, "it still asked something"
+            assert report.not_complete == ["the proxy of the sandbox stopped"]
+            assert report.incomplete
+    assert kept > 20
+
+
+def test_the_browser_gets_no_commands_after_an_error_in_the_first_check(web, whole_run):  # noqa: F811
+    def last_answer(request):
+        web.secret = "someone else"
+        return 401, {}, ""
+
+    # A page that answers with a login, and then another program takes over.
+    web.pages["/me"] = lambda request: (
+        CANARY if "Cookie" in request.headers else last_answer(request)
+    )
+    report, browser, screen = whole_run()
+    assert ["/note"] in [finding.paths for finding in report.findings]
+    assert report.not_complete == ["another program answered in place of the sandbox"]
+    assert browser.asked == []
+    assert "Another program answered" in screen
+
+
+def test_without_any_result_it_stays_an_error(web, whole_run):  # noqa: F811
+    web.secret = "someone else"
+    with pytest.raises(SandboxError, match="Another program"):
+        whole_run()
+
+
+def test_a_header_that_works_is_kept_if_the_proxy_stops_after_it(web):  # noqa: F811
+    first, replayer, _ = run_all_checks(web, TimeLimit())
+    first.protected[0] = replace(first.protected[0], has_canary=True)
+
+    def me(request):
+        if "X-Real-IP" in request.headers and "X-Forwarded-For" not in request.headers:
+            web.secret = "someone else"
+        if "Remote-User" in request.headers and len(request.headers) < 10:
+            web.secret = "someone else"
+        return CANARY if "Remote-User" in request.headers else (401, {}, "")
+
+    web.pages["/me"] = me
+    check = check_login_headers(replayer, first, ["bob"], canary=CANARY)
+    assert check.user.paths == ["/me"]
+    assert check.unanswered and not check.place
+
+
+# --- Closed means that we asked everything ----------------------------------
+
+
+@pytest.mark.parametrize("answer", [(429, {}, ""), (502, {"Server": "mitmproxy 1"}, "")])
+def test_a_check_that_got_only_a_part_of_the_answers_is_not_closed(web, answer):  # noqa: F811
+    def private(request):
+        return CANARY + request.path if "Cookie" in request.headers else (401, {}, "")
+
+    paths = ["/a", "/b", "/c"]
+    web.pages.update(dict.fromkeys(paths, private))
+    opened = [get(path, COOKIE) for path in paths]
+    replayer = Replayer(web.url, SECRET, pause=0)
+    recorded = {BEFORE: [get("/")], ALICE: opened}
+    first = check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
+    other = ("Cookie", "session=other")
+
+    def checks():
+        web.pages["/a"] = lambda request: (
+            (200, {}, "nothing") if other[1] in str(request.headers) else private(request)
+        )
+        others = check_other_account(replayer, first, [get("/a", other)], canary=CANARY)
+        headers = check_login_headers(replayer, first, ["bob"], canary=CANARY)
+        web.pages["/a"] = 401, {}, ""
+        return others, headers, check_after_logout(replayer, first, [get("/logout")])
+
+    def closed(others, headers, logout):
+        return _closed(first, logout, StrangerCheck(tried=0), others, headers)
+
+    def for_us_only(request):
+        return private(request) if COOKIE[1] in str(request.headers) else answer
+
+    web.pages.update({"/b": for_us_only, "/c": for_us_only})
+    some = checks()
+    assert all(check.tested for check in (some[0], some[2]))
+    assert {Check.SHARING, Check.LOGIN_HEADER, Check.LOCAL_HEADER}.isdisjoint(closed(*some))
+
+    web.pages.update(dict.fromkeys(paths, answer))
+    web.pages["/a"] = 401, {}, ""
+    logout = check_after_logout(replayer, first, [get("/logout")])
+    assert logout.tested == 1 and Check.LOGOUT not in closed(some[0], some[1], logout)
+    web.pages.update(dict.fromkeys(paths, (401, {}, "")))
+    logout = check_after_logout(replayer, first, [get("/logout")])
+    assert Check.LOGOUT in closed(some[0], some[1], logout)
+    # If the session ended by itself, the logout did not close anything.
+    first.session_ended = True
+    assert Check.LOGOUT not in closed(some[0], some[1], logout)
+
+
+def test_an_app_that_accepts_every_login_did_not_close_the_well_known_ones():
+    every = StrangerCheck(tried=len(COMMON_LOGINS), no_login="every name and password works")
+    none = StrangerCheck(tried=len(COMMON_LOGINS))
+    rest = LoggedOutCheck(), LogoutCheck()
+    others = OtherAccountCheck(), LoginHeaderCheck()
+    assert Check.LOGIN not in _closed(*rest, every, *others)
+    assert Check.LOGIN in _closed(*rest, none, *others)
+
+
+def test_a_folder_that_was_refused_for_asking_too_much_is_not_closed(web):  # noqa: F811
+    web.pages["/files/"] = 429, {}, ""
+    replayer = Replayer(web.url, SECRET, pause=0)
+    check = check_listings(replayer, {ALICE: [get("/files/a.txt", COOKIE)]}, canary=CANARY)
+    assert check.closed == []
+
+
+# --- What we can't read, or had no time for ---------------------------------
+
+
+@pytest.mark.parametrize(
+    ("packed", "open_to_all", "reasons"),
+    [("gzip, gzip", False, 1), ("gzip", False, 0), ("gzip, gzip", True, 0)],
+)
+def test_a_private_page_that_is_packed_twice_is_not_a_clean_result(
+    web,  # noqa: F811
+    packed,
+    open_to_all,
+    reasons,
+):
+    body = gzip.compress(b"mine")
+    page = 200, {"Content-Encoding": packed}, gzip.compress(body) if "," in packed else body
+    web.pages["/me"] = lambda request: (
+        page if open_to_all or "Cookie" in request.headers else (401, {}, "")
+    )
+    replayer = Replayer(web.url, SECRET, pause=0)
+    recorded = {BEFORE: [get("/")], ALICE: [get("/me", COOKIE)]}
+    check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
+    assert len(replayer.limit.not_complete) == reasons
+
+
+@pytest.mark.parametrize(("seconds", "left"), [(60, False), (0, True)])
+def test_the_browser_says_if_it_had_no_time_for_every_page(seconds, left):
+    visitor = object.__new__(Visitor)
+    visitor.canary, visitor.deadline = CANARY, time.monotonic() + seconds
+    visitor.is_file, visitor.open, visitor.links = (lambda _: False), (lambda _: True), list
+    visitor.visit_pages(["/a", "/b"], create=False, limit=5)
+    assert visitor.pages_left == left
+
+
+def test_a_listing_can_come_after_a_lot_of_other_text():
+    for listing in ("<h1>Index of /files", '<a href="x">Parent Directory</a>', '<a href="../">'):
+        assert is_listing(page("<p>hello</p>" * 50_000 + listing + " \n"))
+
+
+BIG = ["<h1> ", "<h1>", " ", "<a ", "<a href=", "href=", "<a href=>", "<a href=..", ">", "<", "a"]
+
+
+@pytest.mark.parametrize("start", ["", "<h1>", "<a ", "<a href=", "<a href=>", '<a href="../'])
+def test_a_listing_is_found_fast_in_the_biggest_answer(start):
+    for piece in BIG:
+        text = start + piece * (5_000_000 // len(piece))
+        started = time.perf_counter()
+        is_listing(page(text))
+        assert time.perf_counter() - started < 5, piece

@@ -27,6 +27,7 @@ from unlatched.replay import (
     LogoutCheck,
     OtherAccountCheck,
     WellKnownCheck,
+    private_passwords,
     without_credentials,
 )
 from unlatched.well_known import KINDS, Kind
@@ -174,10 +175,12 @@ class Report:
     untested_ports: list[str] = field(default_factory=list)
     well_known_only_ports: list[str] = field(default_factory=list)  # they only got check 6
     crashed: list[str] = field(default_factory=list)  # parts that stopped with an error
-    cut_short: bool = False  # the time was up, so a part was not tested
+    not_complete: list[str] = field(default_factory=list)  # why a part was not tested
+    pages_left: bool = False  # the browser had no time to open every page
     uploads_failed: bool = False  # the app has a field for files, but no file got in
     https: bool = False  # the part that we opened speaks HTTPS itself
     not_loaded: list[str] = field(default_factory=list)  # https addresses the browser can't open
+    not_reached: list[str] = field(default_factory=list)  # what the pages ask from a container
     host_power: list[str] = field(default_factory=list)
     pages: list[Page] = field(default_factory=list)  # every address we tested
     closed: set[Check] = field(default_factory=set)  # checks of the whole app that found nothing
@@ -201,7 +204,7 @@ class Report:
     @property
     def incomplete(self) -> bool:
         """Tell if a script may not take this for a clean result."""
-        return bool(self.too_little or self.crashed or self.not_loaded or self.cut_short)
+        return bool(self.too_little or self.crashed or self.not_loaded or self.not_complete)
 
     @property
     def confirmed(self) -> bool:
@@ -227,14 +230,20 @@ def build_report(
     well_known_only_ports: list[str],
     images: list[dict[str, str]],
     crashed: list[str],
-    cut_short: bool = False,
+    not_complete: Iterable[str] = (),
+    pages_left: bool = False,
     uploads_failed: bool = False,
     https: Iterable[str] = (),
     not_loaded: Iterable[str] = (),
+    not_reached: Iterable[str] = (),
     own: str = "",
     setup_code: str = "",
     passwords: Iterable[str] = (),
 ) -> Report:
+    names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
+    # An app chooses its own code, also one that looks like an address.
+    codes = {s: n for s, n in names.items() if s and not s.lower().startswith(("/", "http"))}
+    stranger = _hide(stranger, codes)
     login = _other_login(others.credential)
     by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
     shared = [r for r in others.results if r.verdict == Verdict.REVIEW]
@@ -293,10 +302,12 @@ def build_report(
         untested_ports=untested_ports,
         well_known_only_ports=well_known_only_ports,
         crashed=crashed,
-        cut_short=cut_short,
+        not_complete=[*not_complete],
+        pages_left=pages_left,
         uploads_failed=uploads_failed,
         https=url.removeprefix("http://") in https,
         not_loaded=[*not_loaded],
+        not_reached=[*not_reached],
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
         pages=[
             *_pages(Check.LOGGED_OUT, logged_out.results),
@@ -304,26 +315,54 @@ def build_report(
             *_pages(Check.OTHER_ACCOUNT, others.results, others.closed),
             *_pages(Check.WELL_KNOWN, well_known.results, well_known.closed),
         ],
-        closed=_closed(logout, stranger, others, login_headers),
+        closed=_closed(logged_out, logout, stranger, others, login_headers),
         images=images,
     )
-    names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
-    secrets = [(_written(secret), name) for secret, name in names.items() if secret]
-    secrets.append((OUR_PASSWORD, "<your-password>"))
-    return _change_texts(report, lambda text: _without_secrets(text, secrets))
+    return _hide(report, codes)
 
 
-def _change_texts(value, change: Callable[[str], str]):
-    """Change every text in the report, also in the parts that someone adds later."""
+ADDRESSES = {"path", "paths", "sign_up_page", "login_page", "not_loaded", "not_reached"}
+ALWAYS_OURS = {"title", "why"}
+
+
+def _hide(value, secrets: dict[str, str]):
+    """Take out the secrets, which can be anywhere in an address.
+
+    An app can choose a code such as `without`. Other texts have sentences of ours in them, so there
+    we only look for the ones that are not a normal word.
+    """
+    patterns = {s: (_written(s), name) for s, name in secrets.items()}
+    ours = [(OUR_PASSWORD, "<your-password>")]
+    clear = private_passwords(("", s) for s in secrets)
+
+    def change(text: str, field: str) -> str:
+        if field in ALWAYS_OURS:
+            return text
+        wanted = secrets if field in ADDRESSES else clear
+        return _without_secrets(text, [patterns[s] for s in wanted] + ours)
+
+    return _change_texts(value, change)
+
+
+def _change_texts(value, change: Callable[[str, str], str], field: str = ""):
+    """Change every text in the report, also in the parts that someone adds later.
+
+    `change` gets the text and the name of the field that it is in.
+    """
     if type(value) is str:
-        return change(value)
+        return change(value, field)
     if isinstance(value, list | set):
-        return type(value)(_change_texts(part, change) for part in value)
+        return type(value)(_change_texts(part, change, field) for part in value)
     if isinstance(value, dict):
-        pairs = {_change_texts(k, change): _change_texts(v, change) for k, v in value.items()}
+        pairs = {
+            _change_texts(k, change, field): _change_texts(v, change, field)
+            for k, v in value.items()
+        }
         return type(value)(pairs)
     if is_dataclass(value):
-        parts = {f.name: _change_texts(getattr(value, f.name), change) for f in fields(value)}
+        parts = {
+            f.name: _change_texts(getattr(value, f.name), change, f.name) for f in fields(value)
+        }
         return replace(value, **parts)
     return value
 
@@ -356,22 +395,28 @@ def _pages(check: Check, results: list[Result], closed: Iterable[str] = ()) -> l
 
 
 def _closed(
+    logged_out: LoggedOutCheck,
     logout: LogoutCheck,
     stranger: StrangerCheck,
     others: OtherAccountCheck,
     headers: LoginHeaderCheck,
 ) -> set[Check]:
-    """List the checks of the whole app that really ran, and found nothing."""
+    """List the checks of the whole app that really asked everything, and found nothing."""
+    asked_all = headers.tried and not headers.unanswered
     closed = {
-        Check.LOGOUT: logout.tested and not logout.still_open,
-        # Only if we tried them all. The one that worked last time can be the last one.
-        Check.LOGIN: not stranger.login and stranger.tried >= len(COMMON_LOGINS),
+        # If the session ended by itself, the logout did not do that.
+        Check.LOGOUT: logout.tested
+        and not (logout.still_open or logout.unanswered or logged_out.session_ended),
+        # Only if we tried them all. The one that worked last time can be the last one. If every
+        # login works, `no_login` says that.
+        Check.LOGIN: not (stranger.login or stranger.no_login)
+        and stranger.tried >= len(COMMON_LOGINS),
         # Only if it was refused. Not finding the page can be our own mistake.
         Check.SIGN_UP: stranger.no_sign_up == REFUSED,
-        Check.SHARING: others.tested and not others.results,
+        Check.SHARING: others.tested and not (others.results or others.unanswered),
         # Only with our own name. That can be the only one that works.
-        Check.LOGIN_HEADER: headers.tried and not headers.user and not headers.only_admin,
-        Check.LOCAL_HEADER: headers.tried and not headers.place,
+        Check.LOGIN_HEADER: asked_all and not headers.user and not headers.only_admin,
+        Check.LOCAL_HEADER: asked_all and not headers.place,
     }
     return {check for check, is_closed in closed.items() if is_closed}
 
@@ -503,15 +548,18 @@ def _conclusion(report: Report) -> str:
             f"{confirmed} confirmed and {len(report.findings) - confirmed} to review, "
             f"in the {report.tested} requests we tested."
         )
-    if report.not_loaded or report.cut_short:
-        why = "the browser could not load a part of the pages"
-        if report.cut_short:
-            why = "it took too long, so we stopped before the end"
+    if report.not_loaded or report.not_complete:
+        why = ", and ".join(report.not_complete) or "the browser could not load a part of the pages"
         return (
             f"Nothing found in the {report.tested} requests we tested, but the test is not "
             f"complete: {why}."
         )
     return f"Nothing found in the {report.tested} requests we tested."
+
+
+def _first(addresses: list[str]) -> str:
+    more = len(addresses) - 3
+    return ", ".join(addresses[:3]) + (f" and {more} more" if more > 0 else "")
 
 
 def _details(report: Report) -> list[str]:
@@ -535,16 +583,25 @@ def _details(report: Report) -> list[str]:
             "start with http://"
         )
     if report.not_loaded:
-        more = len(report.not_loaded) - 3
         lines.append(
-            f"Careful: the pages also load {', '.join(report.not_loaded[:3])}"
-            f"{f' and {more} more' if more > 0 else ''}, and https:// does not work in the "
-            "sandbox. So a part of the app may not be tested"
+            f"Careful: the pages also load {_first(report.not_loaded)}, and https:// does not work "
+            "in the sandbox. So a part of the app may not be tested"
         )
-    if report.cut_short:
+    if report.not_reached:
         lines.append(
-            "Careful: the test took too long, so we stopped before the end. A part of the app was "
-            "not tested"
+            f"Careful: the pages also load {_first(report.not_reached)}. That is the address of a "
+            "container, so your own browser can't reach it either. Look in the settings of the app "
+            "if it should use another address. We did not test what is there"
+        )
+    if report.not_complete:
+        lines.append(
+            f"Careful: the test is not complete: {', and '.join(report.not_complete)}. A part of "
+            "the app was not tested"
+        )
+    if report.pages_left:
+        lines.append(
+            "Careful: the automatic browser stopped clicking around, because the time for that "
+            "was up. It did not open every page. With --manual, you can open more pages yourself"
         )
     if report.uploads_failed:
         lines.append(
@@ -673,7 +730,7 @@ KEEP = "You can only try these while the sandbox runs. Use --keep to leave it on
 
 
 def to_text(report: Report) -> str:
-    report = _change_texts(report, one_line)
+    report = _change_texts(report, lambda text, _: one_line(text))
     comparison = report.comparison
     lines = [f"Result: {_conclusion(report)}"]
     if comparison:
@@ -726,7 +783,7 @@ def _wrap(text: str, indent: str = "") -> str:
 
 
 def to_markdown(report: Report) -> str:
-    report = _change_texts(report, one_line)
+    report = _change_texts(report, lambda text, _: one_line(text))
     lines = [f"# unlatched report: {_code(report.app)}", "", f"{report.created}", ""]
     lines += [f"**{_conclusion(report)}**", ""]
     if report.comparison:
@@ -770,7 +827,7 @@ def _plain(text: str) -> str:
 
 
 def to_json(report: Report) -> str:
-    report = _change_texts(report, one_line)
+    report = _change_texts(report, lambda text, _: one_line(text))
     return json.dumps(
         {
             "format": FORMAT,
@@ -795,10 +852,12 @@ def to_json(report: Report) -> str:
             "untested_ports": report.untested_ports,
             "well_known_only_ports": report.well_known_only_ports,
             "crashed": report.crashed,
-            "cut_short": report.cut_short,
+            "not_complete": report.not_complete,
+            "pages_left": report.pages_left,
             "uploads_failed": report.uploads_failed,
             "https": report.https,
             "not_loaded": report.not_loaded,
+            "not_reached": report.not_reached,
             "host_power": report.host_power,
             "findings": [
                 {

@@ -804,11 +804,56 @@ def test_code_in_markdown_is_never_closed_by_the_text(text):
 @pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_a_run_that_was_cut_short_is_not_a_clean_result(write):
     assert not report([FINE]).incomplete
-    built = report([FINE], cut_short=True)
+    built = report([FINE], not_complete=["the time was up", "the browser stopped"])
     text = " ".join(write(built).split())
-    assert "but the test is not complete: it took too long, so we stopped before the end." in text
+    assert "but the test is not complete: the time was up, and the browser stopped." in text
     assert "A part of the app was not tested" in text
     assert built.incomplete
+    # With a finding, only this line says that there can be more.
+    assert "the time was up, and the browser stopped" in " ".join(
+        write(report([LEAK], not_complete=built.not_complete)).split()
+    )
+    assert json.loads(to_json(built))["not_complete"] == built.not_complete
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_pages_that_we_had_no_time_for_are_mentioned_but_are_no_failure(write):
+    built = report([FINE], pages_left=True)
+    assert "stopped clicking around" in " ".join(write(built).split())
+    assert "clicking around" not in write(report([FINE]))
+    assert not built.incomplete
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_what_no_browser_can_reach_is_named(write):
+    many = [f"http://notes:8000/{number}" for number in range(5)]
+    text = " ".join(write(report([FINE], not_reached=many)).split())
+    assert "http://notes:8000/2 and 2 more" in text
+    assert "address of a container" in text
+    assert "address of a container" not in write(report([FINE]))
+
+
+@pytest.mark.parametrize(
+    "code", ["without", "a", "well-known", "/api/notes", "http://127.0.0.1:4000"]
+)
+def test_an_app_can_not_change_our_own_sentences_with_a_code(code):
+    page = result("/api/notes", Verdict.CONFIRMED, "the answer contains unlatched-1")
+    logout = LogoutCheck(1, ["/api/notes"])
+    normal, built = (
+        report([page, FINE], logout=logout, stranger=StrangerCheck("a / b"), **values)
+        for values in ({}, {"setup_code": code})
+    )
+    ours = [[(f.title, f.why, f.reason) for f in r.findings] for r in (normal, built)]
+    assert ours[0] == ours[1]
+    if code.startswith(("/", "http")):
+        assert [f.curl for f in normal.findings] == [f.curl for f in built.findings]
+
+
+def test_a_short_code_is_still_hidden_in_an_address():
+    text = to_text(
+        report([result("/join/without/x", Verdict.REVIEW, "same")], setup_code="without")
+    )
+    assert "/join/<setup-code>/x" in text
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
