@@ -1,0 +1,11 @@
+# No bugs, but nobody gets in. It shows its settings in labels, buttons and errors.
+services:
+  web:
+    image: python:3-alpine
+    command: ["python3", "-u", "/srv/server.py"]
+    environment:
+      SITE_NAME: Zebra Family Cloud
+      MOTTO: ${MOTTO:-none}
+    ports: ["8000:8000"]
+    volumes:
+      - ./server.py:/srv/server.py:ro

@@ -1,10 +1,21 @@
 """The help file ends up in public places, so what is not in it matters most."""
 
+import contextlib
 import re
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from conftest import CANARY, FakePerson
 
+from unlatched import sandbox
+from unlatched.compose import Change, private_values
 from unlatched.help import MAX_LINES, Facts, Private, help_text, image_name
+from unlatched.run import CannotEnter, Options, _Test, run_app
+from unlatched.sandbox import SandboxError
+
+PICKY = Path(__file__).parent / "apps" / "picky"
 
 OURS = "127.0.0.1:4000"
 
@@ -131,7 +142,7 @@ def test_an_image_is_only_named_if_it_comes_from_a_public_registry(image, shown)
 FACTS = Facts(
     versions="unlatched 1, Docker 2, Compose 3, x86_64",
     images=[("postgres:16", "sha256:abc")],
-    changed=["ports", "volumes"],
+    changed=["ports", "volumes", "x-zebra"],
 )
 
 
@@ -147,15 +158,24 @@ def test_the_steps_show_where_it_stopped():
             "filled": [
                 ["email", "Your mail", "our email"],
                 ["password", "Zebra key", "our password"],
+                ["checkbox", "News", ""],
             ]
         },
-        {"pressed": "Create", "at": f"http://{OURS}/signup", "says": ["Needs a symbol", "Zebra"]},
+        {
+            "pressed": "Create",
+            "sent": [[f"http://{OURS}/api/zebra?key=1", 422]],
+            "says": ["Needs a symbol", "Zebra"],
+            "at": f"http://{OURS}/signup",
+        },
+        {"tries": "signing up", "at": f"http://{OURS}/"},
         {"fields": [["password", "Password"]], "at": f"http://{OURS}/signup"},
     )
     assert "Opened / (status 200), and was at /login?next" in text
     assert 'Pressed "Sign up at <SITE_NAME>", and was at /signup' in text
-    assert 'Filled in: email "Your mail" with our email' in text
-    assert 'password "<SITE_NAME> key" with our password' in text
+    assert 'email "Your mail" (our email), password "<SITE_NAME> key" (our password)' in text
+    assert 'checkbox "News" (left alone)' in text
+    assert "Now tried signing up" in text
+    assert "It sent the form to /api/<SITE_NAME>?key (status 422)" in text
     assert 'The page then said: "Needs a symbol", "<SITE_NAME>"' in text
     assert 'Stopped at /signup, with these fields: password "Password"' in text
     assert "could not create an account or log in" in text
@@ -175,7 +195,7 @@ def test_an_address_that_did_not_open_says_why():
         },
     )
     assert "Opened / (net::ERR_FAILED), and was at no page" in text
-    assert "The app tried to send the browser to another server" in text
+    assert "The app wanted to go to another server" in text
     assert "zebra" not in text
 
 
@@ -217,3 +237,139 @@ def test_a_long_story_keeps_its_start_and_its_end():
     # The same step again and again is one line.
     assert written(*steps[:1] * 9).count("/page-aa ") == 1
     assert "(9 times)" in written(*steps[:1] * 9)
+
+
+# --- A whole run ------------------------------------------------------------
+
+# Each one is somewhere else: a setting, a file, a login, and the name of the folder.
+SECRETS = "zebra family cloud flamingo giraffe heron walrus pelican".split()
+COMPOSE = {
+    "services": {
+        "web": {
+            "environment": {"SITE_NAME": "Zebra Family Cloud", "MOTTO": "Flamingo-77"},
+            "command": ["serve", "--key=pelican"],
+        }
+    }
+}
+
+
+@pytest.fixture
+def try_to_get_in(monkeypatch, tmp_path):
+    """Return a function that tries to log in with a browser that saw these steps."""
+
+    class Browser(contextlib.nullcontext):
+        user, password, names = "unlatched", "Unlatched-0a1b2c-7", []
+        config = {"address": OURS}
+        why = "no login"
+        steps = [
+            {"opened": f"http://{OURS}/", "status": 200, "at": f"http://{OURS}/?a=Flamingo-77"},
+            {"filled": [["text", "Name at ZEBRA", "our name"]], "at": f"http://{OURS}/"},
+            {
+                "pressed": "Join Zebra",
+                "says": ["heron has no Walrus-9, but Unlatched-0a1b2c-7 or pelican"],
+                "at": f"http://{OURS}/giraffe-home",
+            },
+        ]
+
+        def __init__(self, *args, **values):
+            super().__init__(self)
+
+        def close(self):
+            pass
+
+    def use_the_app(self):
+        if Browser.why:
+            raise CannotEnter(Browser.why)
+
+    monkeypatch.setattr("unlatched.run.AutomaticBrowser", Browser)
+    monkeypatch.setattr("unlatched.run.ByBrowser.use_the_app", use_the_app)
+    monkeypatch.setattr("unlatched.run.find_setup_code", lambda run_id: SimpleNamespace(code=""))
+    monkeypatch.setattr("unlatched.run.ByHand", lambda *args: SimpleNamespace(use_the_app=print))
+    monkeypatch.setattr(_Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(sandbox, "versions", lambda: "unlatched 1, Docker 2")
+    monkeypatch.setattr(sandbox, "image_digest", lambda image: "sha256:abc")
+
+    def get_in(output, why="no login", interactive=False):
+        Browser.why = why
+        person = FakePerson(interactive=interactive)
+        options = Options(login=("heron", "Walrus-9"), output=output)
+        images = {"web": ("giraffe-home-web", "sha256:123")}
+        parts = SimpleNamespace(own=None, places={}, container_ports={}, way_out=lambda: None)
+        private = [*private_values(COMPOSE), ("folder", "giraffe-home")]
+        test = _Test(
+            *(person, "0123456789ab", 4000, CANARY, options, [], [], images, parts),
+            private=private,
+        )
+        test.changes = [Change("web", "volumes", "/home/giraffe is not mounted")]
+        with contextlib.ExitStack() as stack:
+            test.get_in(stack)
+        return person
+
+    return get_in
+
+
+def test_a_failed_login_leaves_a_file_that_can_be_shared(try_to_get_in, tmp_path):
+    with pytest.raises(SandboxError, match="could not get in: no login"):
+        try_to_get_in(tmp_path)
+    text = (tmp_path / "unlatched-help.md").read_text()
+    for secret in SECRETS:
+        assert secret not in text.lower()
+    assert "0a1b2c" not in text
+    assert 'Pressed "Join <SITE_NAME>", and was at /<folder>' in text
+    assert "<login> has no <login>, but <our password> or <command>" in text
+    assert "built with docker compose build, sha256:abc" in text
+    assert "compose file: volumes" in text
+
+
+def test_a_person_who_takes_over_gets_the_file_too(try_to_get_in, tmp_path):
+    screen = try_to_get_in(tmp_path, interactive=True).screen
+    assert (tmp_path / "unlatched-help.md").exists()
+    assert "Read it before you share it" in screen
+    assert "https://unlatched.dev/docs/questions/" in screen
+
+
+def test_a_help_file_that_can_not_be_saved_does_not_hide_the_problem(
+    try_to_get_in, tmp_path, monkeypatch
+):
+    not_a_folder = tmp_path / "file"
+    not_a_folder.touch()
+    with pytest.raises(SandboxError, match="could not get in: no login"):
+        try_to_get_in(not_a_folder)
+    assert "Could not save" in try_to_get_in(not_a_folder, interactive=True).screen
+
+    def no_docker():
+        raise SandboxError("docker is gone")
+
+    monkeypatch.setattr(sandbox, "versions", no_docker)
+    with pytest.raises(SandboxError, match="could not get in: no login"):
+        try_to_get_in(tmp_path)
+
+
+def test_a_run_that_gets_in_makes_no_help_file(try_to_get_in, tmp_path):
+    try_to_get_in(tmp_path, why="")
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("login", [None, ("heron@private.example", "Walrus-9")])
+def test_an_app_that_repeats_everything_leaves_nothing_private(tmp_path, login):
+    folder = shutil.copytree(PICKY, tmp_path / "giraffe-home")
+    values = tmp_path / "pelican.env"
+    values.write_text("MOTTO=Flamingo-77\n")
+    options = Options(login=login, env_file=values, output=tmp_path / "giraffe-reports")
+    with pytest.raises(SandboxError, match="could not get in"):
+        run_app(folder / "docker-compose.yml", FakePerson(interactive=False), options)
+    file = tmp_path / "giraffe-reports" / "unlatched-help.md"
+    assert file.stat().st_mode & 0o777 == 0o600
+    text = file.read_text()
+    print(text)
+    for secret in [*SECRETS, "private.example", str(tmp_path), "unlatched-0", "unlatched-1"]:
+        assert secret not in text.lower()
+    assert not re.search(r"unlatched-[0-9a-f]{12}", text, re.IGNORECASE)
+    assert "python:3-alpine, sha256:" in text
+    # The reason is still there, and so are the form and the button.
+    assert ("Wrong password" if login else "Password needs a symbol") in text
+    assert 'password "Password for <MOTTO>"' in text
+    assert "(our password)" in text or "(the password of the account)" in text
+    assert "Stopped at " in text
+    assert len(text.splitlines()) <= MAX_LINES

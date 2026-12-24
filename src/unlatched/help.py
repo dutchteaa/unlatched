@@ -16,6 +16,7 @@ from unlatched.compare import is_made_up
 NAME = "unlatched-help.md"
 MAX_LINES = 80
 FIRST, LAST = 15, 40  # steps that we keep of a long story
+MAX_FIELDS = 15  # of one form
 MAX_TEXT = 200  # the browser cuts off longer texts of the app
 
 # Everyone can download from these, so the name of an image there is not a private address.
@@ -194,12 +195,14 @@ def help_text(facts: Facts, reason: str, steps: list[dict], private: Private) ->
     # What comes after this can be an error with a path of this computer in it.
     broken = re.match(r"the automatic browser (stopped|failed)", reason)
     reason = broken[0] if broken else URL.sub(lambda url: private.address(url[0]), reason)
+    # People can make up keys that start with `x-`.
+    changed = [key for key in facts.changed if not key.startswith("x-")]
     lines = [
         facts.versions,
         "",
         "Images:",
         *(f"  {name}, {digest}" for name, digest in facts.images[:10]),
-        f"Changed or removed in the compose file: {', '.join(facts.changed) or 'nothing'}",
+        f"Changed or removed in the compose file: {', '.join(changed) or 'nothing'}",
         "",
         f"The browser could not get in: {reason}",
         "",
@@ -229,29 +232,35 @@ def _shorten(lines: list[str]) -> list[str]:
 
 def _line(step: dict, private: Private) -> str:
     """Write one step of the browser. See `note()` in browser.py."""
-
-    def fields(found: list) -> str:
-        # The kind is a word of the browser itself, such as `email`.
-        shown = [
-            f'{kind} "{private.clean(label)}"' + (f" with {ours[0]}" if ours else "")
-            for kind, label, *ours in found[:20]
-        ]
-        return ", ".join(shown) or "none"
-
+    # These are words of ours.
+    if "tries" in step:
+        return f"Now tried {step['tries']}"
     if "filled" in step:
-        return f"Filled in: {fields(step['filled'])}"
+        return f"Form: {_fields(step['filled'], private)}"
     at = private.address(step["at"])
     if "fields" in step:
-        return f"Stopped at {at}, with these fields: {fields(step['fields'])}"
+        return f"Stopped at {at}, with these fields: {_fields(step['fields'], private)}"
     if "opened" in step:
         result = step.get("error") or f"status {step.get('status')}"
         line = f"Opened {private.address(step['opened'])} ({result}), and was at {at}"
         if step.get("blocked"):
-            to = private.address(step["blocked"])
-            line += f". The app tried to send the browser to {to}"
+            line += f". The app wanted to go to {private.address(step['blocked'])}"
         return line
-    line = f'Pressed "{private.clean(step["pressed"])}", and was at {at}'
-    if says := [private.clean(text) for text in step.get("says", [])[:3]]:
+    did = "Could not press" if step.get("failed") else "Pressed"
+    line = f'{did} "{private.clean(step["pressed"])}", and was at {at}'
+    for address, status in step.get("sent", [])[:3]:
+        line += f". It sent the form to {private.address(address)} (status {status})"
+    if says := [private.clean(text) for text in step.get("says", [])]:
         quoted = ", ".join(f'"{text}"' for text in says)
         line += f". The page then said: {quoted}"
     return line
+
+
+def _fields(fields: list, private: Private) -> str:
+    # The kind is a word of the browser itself, such as `email`, and what we did is one of ours.
+    shown = [
+        f'{kind} "{private.clean(label)}"' + "".join(f" ({did or 'left alone'})" for did in done)
+        for kind, label, *done in fields[:MAX_FIELDS]
+    ]
+    more = [f"and {len(fields) - MAX_FIELDS} more"] if len(fields) > MAX_FIELDS else []
+    return ", ".join([*shown, *more]) or "none"

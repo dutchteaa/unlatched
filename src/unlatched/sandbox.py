@@ -4,6 +4,7 @@ import contextlib
 import ipaddress
 import json
 import os
+import platform
 import re
 import secrets
 import shlex
@@ -15,6 +16,7 @@ import tempfile
 import time
 from collections.abc import Container
 from dataclasses import dataclass, field
+from importlib.metadata import version
 from pathlib import Path
 
 import httpx
@@ -104,6 +106,14 @@ def pull_images(images: list[str]) -> None:
                 else " If you build it yourself, build it with `docker compose build` first."
             )
             raise SandboxError(f"Could not download the image {image}.{hint}")
+
+
+def versions() -> str:
+    """Return the versions that matter for a problem, on one line."""
+    server = docker("version", "--format", "{{.Server.Version}}")
+    compose = docker("compose", "version", "--short")
+    unlatched = version("unlatched")
+    return f"unlatched {unlatched}, Docker {server}, Compose {compose}, {platform.machine()}"
 
 
 def image_digest(image: str) -> str:

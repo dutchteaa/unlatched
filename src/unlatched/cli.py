@@ -150,6 +150,7 @@ def run(
             keep=keep,
             manual=manual,
             login=(user, password) if user else None,
+            output=output,
             # Now, because the new report can have the same name and replace it.
             compare=load_report(compare) if compare else None,
         )

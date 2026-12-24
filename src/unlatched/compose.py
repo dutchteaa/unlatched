@@ -684,9 +684,27 @@ def use_dns(compose: dict, address: str) -> dict:
 
 def all_settings(compose: dict) -> str:
     """Return the values of all environment variables, to search in."""
-    services = compose["services"].values()
-    values = [v for s in services for v in (s.get("environment") or {}).values()]
-    return _unescape("\n".join(map(str, values)))
+    return "\n".join(value for _, value in named_settings(compose))
+
+
+def named_settings(compose: dict) -> list[tuple[str, str]]:
+    """Return the name and the value of every environment variable."""
+    return [
+        (name, _unescape(str(value)))
+        for service in compose["services"].values()
+        for name, value in (service.get("environment") or {}).items()
+    ]
+
+
+def private_values(compose: dict) -> list[tuple[str, str]]:
+    """Return everything from the user's file that the app can show, with a name for it."""
+    values = named_settings(compose)
+    for service in compose["services"].values():
+        test = (service.get("healthcheck") or {}).get("test")
+        for command in (service.get("command"), service.get("entrypoint"), test):
+            words = command if isinstance(command, list) else [command or ""]
+            values += [("command", _unescape(word)) for word in words]
+    return values
 
 
 def own_names(compose: dict) -> set[str]:
