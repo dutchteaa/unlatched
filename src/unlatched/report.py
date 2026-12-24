@@ -1,8 +1,10 @@
 """Turn the results into a report for the terminal, Markdown and JSON."""
 
 import json
+import os
 import re
 import shlex
+import tempfile
 import textwrap
 from collections import Counter
 from collections.abc import Iterable
@@ -666,8 +668,19 @@ def save_report(report: Report, folder: Path) -> list[Path]:
     files = {"unlatched-report.md": to_markdown, "unlatched-report.json": to_json}
     paths = []
     for name, write in files.items():
-        path = folder / name
-        path.touch(mode=0o600)
-        path.write_text(write(report) + "\n")
-        paths.append(path)
+        paths.append(save_private(folder / name, write(report) + "\n"))
     return paths
+
+
+def save_private(path: Path, text: str) -> Path:
+    """Save a file that only the user can read, also if there is one with this name already.
+
+    An old file can be open for others, and a link can lead to any other file of the user. So write
+    a new file in a folder that nobody else can open, and then put it in the place of the old one.
+    """
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        new = Path(folder) / path.name
+        # "x" never opens something that is there already, so not a link either.
+        with open(new, "x", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
+            file.write(text)
+        return new.replace(path)

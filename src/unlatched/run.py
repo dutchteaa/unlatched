@@ -159,17 +159,27 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         report = test.run(compose_file, preview, started)
         finished = True
     finally:
-        if options.keep and finished:
-            person.show(f"\nThe app keeps running on http://{public}")
-            if parts.own:
-                person.show("Only use the commands from the report there.")
-                _show_other_place(person, parts.own)
+        kept = False
+        try:
+            if options.keep and finished:
+                person.show(f"\nThe app keeps running on http://{public}")
+                if parts.own:
+                    person.show("Only use the commands from the report there.")
+                    _show_other_place(person, parts.own)
+                else:
+                    _show_tunnel(person, port)
+                person.show(f"Remove it with: unlatched clean {run_id}")
+                kept = True
             else:
-                _show_tunnel(person, port)
-            person.show(f"Remove it with: unlatched clean {run_id}")
-        else:
-            person.show("\nRemoving the sandbox...")
-            clean_up(run_id)
+                person.show("\nRemoving the sandbox...")
+        finally:
+            # A message can fail, for example because the terminal is closed. That may not stop
+            # this. The app only keeps running if the user could read how to remove it.
+            if not kept:
+                try:
+                    clean_up(run_id)
+                except KeyboardInterrupt:
+                    clean_up(run_id)  # the first Ctrl+C came just now, and the next are ignored
     return report
 
 
