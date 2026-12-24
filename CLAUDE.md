@@ -86,6 +86,7 @@ src/unlatched/
   login_headers.py the fixed list of headers for check 7 (pure functions)
   compare.py    read an earlier report and compare with it (pure functions)
   report.py     terminal, Markdown and JSON output
+  help.py       the file to share when the automatic browser can't get in (pure functions)
 tests/
   apps/leaky/      small app with bugs for checks 1 to 6
   apps/tight/      the same app done right. In trusting.yml, it believes a login header;
@@ -98,6 +99,7 @@ tests/
   apps/homebound/  only works on its own address on localhost
   apps/apart/      a page, an API on another port, and two ports that the pages don't use
   apps/homemade/   a tiny app built from a Dockerfile, with no `image:` line
+  apps/picky/      nobody can get in; repeats settings and input, for tests of help.py
   apps/tiny/       for the tests of the sandbox and the recorder
   data/            an earlier report on `leaky`, for the tests of `--compare`
 docs/plans/        ideas that were worked out first, and what became different
@@ -308,6 +310,14 @@ Some apps trust a reverse proxy in front of them to do the login, and believe a 
 - If something is confirmed, tell the user to first look in the settings and the documentation if it is meant to be open, because confirmed doesn't mean that it is a mistake. If it isn't, they can report it privately to the project. Link to its security policy if known. Don't suggest a public issue.
 - Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed, tested nothing behind the start page, a part of the app stopped with an error, or pages could not load part of the app over `https://`. A finding is never hidden by that: then it is `1`. With `--compare`, `1` means that something new was found.
 - Recordings contain working sessions. Store them in a `0700` folder and delete them on cleanup.
+
+### Help file when the browser can't get in
+
+When the automatic browser can't get into an app (`CannotEnter`), save `unlatched-help.md` (`0600`) in the current folder or `--output`. It is never sent anywhere.
+
+- The file ends up in public places (GitHub issues, Discord), so `help.py` chooses what goes in, runs every text of the app through `Private`, and hides too much rather than too little.
+- Never include: passwords, logins, setup codes, compose or `--env-file` settings (also in capitals, shortened, inside longer words or in addresses), words from copied files, folder, project or container names, `x-` keys, private registry names, query values, or server and email addresses.
+- Self-built images are written as `built with docker compose build`, never with their local name. Always tell the user to read the file before sharing, because we can't know about private text baked into a self-built image.
 
 ### Compare with an earlier report
 

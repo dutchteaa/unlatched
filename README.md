@@ -99,7 +99,7 @@ Every finding has a label:
 - Signs up, logs in, finishes setup pages and logs out by itself.
 - Finds the login in your compose file, the password that some apps print in their log, or the code for their setup that they save in a file.
 - Works with apps that only speak HTTPS, apps you built with `docker compose build`, apps that need their own address on `localhost`, and apps whose pages and API are on different ports.
-- Lets you take over in your own browser if the automatic one can't get in.
+- Lets you take over in your own browser if the automatic one can't get in, and saves `unlatched-help.md` so you can share where it got stuck.
 - Says how to check every finding yourself, mostly with one `curl` command.
 - Writes the report to your screen, to Markdown and to JSON.
 - Shows what is new since an earlier report, for example after an update of the app.
@@ -167,7 +167,7 @@ It is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
 | `--env-file` | Test values for variables in the compose file. **Never use your real `.env`** |
 | `--keep` | Leave the app running, so you can try the `curl` commands. `unlatched clean` removes it |
 | `--compare` | An earlier `unlatched-report.json`, to see what is new since then. For example after an update |
-| `--output` | Folder for the report |
+| `--output` | Folder for the report and `unlatched-help.md` |
 | `--yes` | Don't ask any questions, for example in a script |
 | `--version` | Show which version you have |
 

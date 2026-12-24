@@ -15,7 +15,7 @@ Found a way around the sandbox, or another security problem in unlatched itself?
 - The message on your screen, without passwords, your own addresses and what unlatched found.
 - Your version of unlatched (`unlatched --version`) and of Docker (`docker version`).
 
-Is an app hard to get into? Then name it and describe its login page, such as "the password field is on a second page".
+Is an app hard to get into? Then paste `unlatched-help.md` into the form (read it first to check that nothing private is in it), or describe its login page, such as "the password field is on a second page".
 
 ## Set up
 
@@ -44,6 +44,7 @@ The last command tests an app with mistakes on purpose. It should find ten.
 | [tests/apps/homebound](tests/apps/homebound) | An app with one mistake that only works on its own address, `http://localhost:3000` |
 | [tests/apps/apart](tests/apps/apart) | A page, an API on another port, and two ports that the pages don't use. It has two mistakes: one in the API, and an open `/metrics` on another port |
 | [tests/apps/homemade](tests/apps/homemade) | A tiny app built from a Dockerfile, with no `image:` line |
+| [tests/apps/picky](tests/apps/picky) | An app that nobody can get into and that repeats settings and input, to test `unlatched-help.md` |
 | [docs/plans](docs/plans) | Plans for what may come next |
 | [site](site) | The website and the docs |
 | [CLAUDE.md](CLAUDE.md) | The design, and the rules that keep users safe |

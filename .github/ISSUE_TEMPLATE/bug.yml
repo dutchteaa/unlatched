@@ -16,13 +16,16 @@ body:
     validations:
       required: true
   - type: textarea
+    id: help
+    attributes:
+      label: Help file (unlatched-help.md)
+      description: If the automatic browser could not get into an app, paste `unlatched-help.md` here. Read it first to make sure nothing private is in it. It already has the versions of unlatched and Docker, so you can leave those fields empty below.
+  - type: textarea
     id: screen
     attributes:
       label: What is on your screen?
-      description: Copy the text from the terminal. Take out passwords, your own addresses and what unlatched found.
+      description: Copy the text from the terminal (optional if you pasted `unlatched-help.md` above). Take out passwords, your own addresses and what unlatched found.
       render: text
-    validations:
-      required: true
   - type: textarea
     id: compose
     attributes:
@@ -33,18 +36,14 @@ body:
     id: unlatched
     attributes:
       label: Version of unlatched
-      description: Run `unlatched --version`. Is that not an option? Then you have 0.2.0 or older, and `uv tool list` shows it.
-      placeholder: unlatched 0.2.0
-    validations:
-      required: true
+      description: Leave empty if you pasted `unlatched-help.md` above. Otherwise run `unlatched --version` (or `uv tool list` on 0.2.0 and older).
+      placeholder: unlatched 0.3.0
   - type: input
     id: docker
     attributes:
       label: Version of Docker
-      description: Run `docker --version`.
+      description: Leave empty if you pasted `unlatched-help.md` above. Otherwise run `docker --version`.
       placeholder: Docker version 29.1.0
-    validations:
-      required: true
   - type: input
     id: linux
     attributes:

@@ -87,7 +87,7 @@ With this option, the exit code is only `1` if something **new** was found. [Com
 
 ### `--output`
 
-The folder for the report. Without this, it is the folder you are in.
+The folder for the report, and for `unlatched-help.md` if the browser can't get in. Without this, it is the folder you are in.
 
 ```bash
 unlatched docker-compose.yml --output reports
