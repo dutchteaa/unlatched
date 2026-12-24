@@ -183,6 +183,39 @@ def test_a_port_that_never_answers_is_asked_once(web):
     assert result.asked == 2 * len(ADDRESSES)
 
 
+HTTPS_ONLY = [
+    (400, {}, "Client sent an HTTP request to an HTTPS server.\n"),
+    (301, {"Location": "https://localhost:9090/.git/config"}, ""),
+    (308, {"Location": "HTTPS://localhost:9090/"}, ""),
+]
+
+
+@pytest.mark.parametrize("answer", HTTPS_ONLY)
+def test_a_port_that_only_speaks_https_is_not_called_closed(web, answer):
+    # Over HTTPS, all of them can be open.
+    web.default = only_on("localhost:9090", answer)
+    result = run(web, others=MONITOR)
+    assert hosts_asked(web).count("localhost:9090") == 1
+    assert not any("9090" in path for path in result.closed)
+    assert result.asked == len(ADDRESSES)
+
+
+@pytest.mark.parametrize("answer", HTTPS_ONLY)
+def test_a_part_that_the_pages_use_is_always_asked_everything(web, answer):
+    # There we know that plain HTTP works.
+    web.default = only_on("localhost:9090", answer)
+    result = run(web, logged_in=[get("http://localhost:9090/a", COOKIE)], others=MONITOR)
+    assert result.asked == 2 * len(ADDRESSES)
+
+
+@pytest.mark.parametrize("place", ["/login", "http://localhost:9090/login?next=https://a"])
+def test_a_port_that_sends_everyone_to_its_login_page_is_closed(web, place):
+    web.default = only_on("localhost:9090", (302, {"Location": place}, ""))
+    result = run(web, others=MONITOR)
+    assert "http://localhost:9090/metrics" in result.closed
+    assert result.asked == 2 * len(ADDRESSES)
+
+
 @pytest.mark.parametrize("used", ["localhost:8000", "127.0.0.1:8000", "localhost:8001"])
 def test_a_container_that_the_pages_use_is_not_asked_twice(web, used):
     # One container can have two published ports, and each of those has two addresses.

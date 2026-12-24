@@ -703,6 +703,18 @@ class WellKnownCheck:
     closed: list[str] = field(default_factory=list)
 
 
+def _is_no_use(answer: Answer | None) -> bool:
+    """Tell if a port doesn't answer, or probably only speaks HTTPS. We only speak plain HTTP.
+
+    Such a port refuses everything we ask, but over HTTPS all of it can be open. So this is not
+    the same as closed.
+    """
+    if answer is None or answer.status == 400:
+        return True
+    location = answer.header("Location").lower()
+    return answer.status in REDIRECTS and location.startswith("https://")
+
+
 def check_well_known(
     replayer: Replayer, recorded: Recorded, others: dict[str, tuple[str, int]]
 ) -> WellKnownCheck:
@@ -724,15 +736,16 @@ def check_well_known(
     before = before_login(recorded)
     headers = without_login(before[0], []) if before else []
     check, pages = WellKnownCheck(), None
-    silent = set()
+    skipped = set()
     for (container, host), address in product(hosts.items(), ADDRESSES):
-        if host in silent or (container, address.path) in opened:
+        if host in skipped or (container, address.path) in opened:
             continue
         path = (f"http://{host}" if host else "") + address.path
         answer = replayer.get(path, headers)
-        if answer is None and address == ADDRESSES[0] and host not in used:
-            # Nobody knows if this port ever answers, and waiting for all of them takes minutes.
-            silent.add(host)
+        if host not in used and address == ADDRESSES[0] and _is_no_use(answer):
+            # Waiting for the other addresses can take minutes, and would tell us nothing.
+            skipped.add(host)
+            continue
         if answer is None or answer.status == 429:
             continue
         check.asked += 1
