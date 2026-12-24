@@ -245,6 +245,7 @@ class AutomaticBrowser:
         self.names: list[str] = []  # what our account is called in the app
         self.log = run_dir(run_id) / "browser.log"
         self.answers: queue.Queue = queue.Queue()
+        self.steps: list[dict] = []  # what the browser did to get in, for the help file
         self.contacted: set[str] = set()  # other servers that the pages load something from
         self.asked: set[str] = set()  # the ones in `places` that the pages asked for
         self.not_loaded: set[str] = set()  # what the pages asked for with https:// on our address
@@ -279,6 +280,8 @@ class AutomaticBrowser:
 
     def do(self, command: str, timeout: float = 300, **values) -> dict:
         """Run one command. The answer always has `ok`, and `why` if it did not work."""
+        if command == "start over":
+            self.steps.clear()
         answer = self._send({"do": command, **values}, timeout)
         self.contacted.update(answer.pop("contacted", []))
         self.asked.update(answer.pop("asked", []))
@@ -302,5 +305,8 @@ class AutomaticBrowser:
 
     def _read(self) -> None:
         for line in self.process.stdout:
-            self.answers.put(line)
+            if line.startswith('{"step":'):
+                self.steps.append(json.loads(line)["step"])
+            else:
+                self.answers.put(line)
         self.answers.put("")
