@@ -1,8 +1,9 @@
 """An app without mistakes that already has an account, and that hides if you are logged in.
 
 Everyone knows its first login, admin / admin. So it shows nothing until that has a new password,
-and then asks to log in again. Its start page is the same for everyone, also after logging in. Only
-someone who used a wrong password sees the page about that, and it doesn't mean that they got in.
+and then asks to log in again. Its start page is the same for everyone, also after logging in. The
+page after that has a password field too, but not for logging in. Only someone who used a wrong
+password sees the page about that, and it doesn't mean that they got in.
 """
 
 import re
@@ -27,6 +28,9 @@ NEW_PASSWORD = """<h1>Choose a new password first</h1><form method="post" action
 <button>Change password</button></form>"""
 DESK = """<form method="post" action="/rooms"><input name="title" placeholder="Title">
 <button>Add</button></form>{rooms}
+<form method="post" action="/email"><p>Add your email address, if you like.</p>
+<input type="email" name="email" placeholder="Email">
+<input type="password" name="current" placeholder="Current password"><button>Save</button></form>
 <form method="post" action="/logout"><button>Log out</button></form>"""
 
 

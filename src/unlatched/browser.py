@@ -505,7 +505,7 @@ class Visitor:
 
     def got_in(self) -> bool:
         """Tell if the form that we just sent let us in."""
-        landed = "/" if self.passwords() else self.here()
+        landed = "/" if self.wants_password() else self.here()
         if self.logged_in():
             return True
         # Some start pages are the same for everyone. Then look at the page where we ended up.
@@ -514,9 +514,18 @@ class Visitor:
         self.home = landed
         return True
 
+    def wants_password(self) -> bool:
+        """Tell if this page is for logging in, or for choosing a new password.
+
+        Where you can log out, a password field is for something else, such as a new email address.
+        """
+        if self.asks_new_password():
+            return True
+        return bool(self.passwords()) and not self.find(LOG_OUT, visible=False)
+
     def logged_in(self, landed: str | None = None) -> bool:
         """Compare what we see with what a new visitor sees."""
-        if not self.open(landed or self.home) or self.passwords():
+        if not self.open(landed or self.home) or self.wants_password():
             return False
         mine = self.look(self.page)
         # The header keeps this visit out of the recording, because it is not ours.
@@ -527,7 +536,7 @@ class Visitor:
             if self.find(LOG_OUT, visible=False) and not self.find(LOG_OUT, page, visible=False):
                 return True
             theirs = self.look(page)
-            if mine == theirs:
+            if mine == theirs or self.passwords():
                 return False
             # On some start pages, only a button to log in shows that you are a visitor.
             asks = self.find(LOG_IN, page) and not self.find(LOG_IN)

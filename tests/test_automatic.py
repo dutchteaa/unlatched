@@ -352,6 +352,13 @@ class Compared(browser.Visitor):
         ("/desk", {"/desk": ("My rooms", "password")}, "/desk"),
         ("/desk", {"/desk": ("My rooms", "Sign in with a link")}, "/desk"),
         ("/desk", {"/desk": ("Log out", "Welcome")}, "/desk"),
+        # Where you can log out, a password field is for something else.
+        ("/desk", {"/desk": ("Log out, password", "password")}, "/desk"),
+        ("/", {"/": ("Log out, password", "password")}, "/"),
+        # But the app can want a new password before it shows anything.
+        ("/change", {"/change": ("Log out, password, new password", "password")}, None),
+        # Some pages always have a hidden button to log out.
+        ("/login", {"/login": ("Log out, password, hello", "Log out, password")}, None),
         # The start page already shows enough.
         ("/desk", {"/": ("Log out", "Sign in"), "/desk": ("My rooms", "password")}, "/"),
         # We are still at the login page, or at a page that everyone can see.
