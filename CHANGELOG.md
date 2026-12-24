@@ -6,6 +6,7 @@
 - Checks if an app believes request headers that say who is asking or where the request comes from, such as `Remote-User` or `X-Forwarded-For`, without a login.
 - Works with compose files that use `build:` without an `image:` line, using the image you built with `docker compose build`. unlatched never builds apps itself, and warns that copied files such as `.env` can be inside the image.
 - Tests apps and other web ports that only speak HTTPS, including ones with a self-signed certificate. The sandbox handles HTTPS, so you open the app and run the `curl` commands with `http://`. If pages try to load scripts or requests from a full `https://` address of the app, the report warns that the test is not complete (exit code `2`, unless something was found).
+- Saves `unlatched-help.md` when the automatic browser can't get into an app, with the steps it took and without passwords, settings or addresses, so you can share it when asking for help.
 
 ## 0.2.2 - 2026-12-24
 
