@@ -265,6 +265,7 @@ def test_report_shows_readable_name_while_docker_only_gets_the_id(tmp_path, monk
     pulled, started = [], []
     monkeypatch.setattr(sandbox, "pull_images", lambda imgs: pulled.extend(imgs))
     monkeypatch.setattr(sandbox, "check_isolation", lambda run_id: None)
+    monkeypatch.setattr(run.Replayer, "get", lambda *args: None)  # there is no proxy
 
     def fake_start(run_id, comp, copies):
         started.append(comp)

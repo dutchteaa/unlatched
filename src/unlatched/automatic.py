@@ -22,6 +22,7 @@ from pathlib import Path
 import httpx
 
 from unlatched import sandbox
+from unlatched.addon import browser_value
 from unlatched.compose import APP_NETWORK, LABEL, PROXY_PORT, PROXY_SERVICE
 from unlatched.replay import TimeLimit
 from unlatched.sandbox import SandboxError, run_dir
@@ -243,6 +244,7 @@ class AutomaticBrowser:
             "proxy": proxy_address(run_id),
             "proxy_port": PROXY_PORT,
             "canary": canary,
+            "not_recorded": browser_value(sandbox.secret(run_id)),
             "password": f"Unlatched-{secrets.token_hex(6)}-7",
             "given_logins": [login] if login else compose_logins or [],
             "only_given": login is not None,

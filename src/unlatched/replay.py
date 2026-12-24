@@ -10,14 +10,14 @@ import secrets
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from itertools import product
 from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit
 
 import httpx
 
-from unlatched.addon import HTTPS_HEADER, REPLAY_HEADER
+from unlatched.addon import ANSWER_HEADER, HTTPS_HEADER, REPLAY_HEADER
 from unlatched.classify import (
     REDIRECTS,
     Answer,
@@ -31,6 +31,7 @@ from unlatched.classify import (
 from unlatched.compose import local_address, local_host
 from unlatched.login_headers import Headers, from_this_computer, usable, who_is_asking
 from unlatched.record import BEFORE_LOGIN, Exchange, Phase, split_address
+from unlatched.sandbox import SandboxError
 from unlatched.well_known import ADDRESSES, Kind, what_it_shows
 
 HARMLESS_HEADERS = {
@@ -103,12 +104,21 @@ class TimeLimit:
             self.end += time.monotonic() - started
 
 
+class _NoAnswer(Exception):
+    """Our proxy is there, but it got no answer from the app."""
+
+
 class Replayer:
-    """Sends one GET request at a time to the sandbox."""
+    """Sends one GET request at a time to the sandbox.
+
+    `secret` is only known to us and our proxy. If the proxy stops, another program can get its
+    port, and that one would get our requests and give us its pages.
+    """
 
     def __init__(
         self,
         url: str,
+        secret: str,
         *,
         timeout: float = 10,
         live_timeout: float = 4,
@@ -120,6 +130,7 @@ class Replayer:
         if urlsplit(url).hostname != "127.0.0.1":
             raise ValueError(f"not a sandbox address: {url}")
         self.url = httpx.URL(url)
+        self.secret = secret
         self.limit = limit or TimeLimit()
         self.timeout = timeout
         self.live_timeout = live_timeout
@@ -130,19 +141,20 @@ class Replayer:
 
     def get(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
         """Return the answer, or None if there was none."""
-        # The app can close a connection at the moment that the proxy wants to use it again. That is
-        # an error from the proxy and says nothing about the app, so ask again.
-        for _ in range(3):
-            answer = self._get_once(path, headers)
-            if not (answer and _is_from_the_proxy(answer)):
-                break
-        else:
-            return None
+        answer = self._ask(path, headers)
         if answer and answer.status == 429:
             wait = re.fullmatch("[0-9]{1,6}", answer.header("Retry-After"))
             time.sleep(min(int(wait[0]), 30) if wait else self.pause)
-            answer = self._get_once(path, headers)
+            answer = self._ask(path, headers)
         return answer
+
+    def _ask(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
+        # The app can close a connection at the moment that the proxy wants to use it again. That is
+        # an error from the proxy and says nothing about the app, so ask again.
+        for _ in range(3):
+            with suppress(_NoAnswer):
+                return self._get_once(path, headers)
+        return None
 
     def _get_once(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
         # Another part of the app is on the same port of this machine. The proxy looks at `Host`.
@@ -162,10 +174,11 @@ class Replayer:
             with self.client.stream(
                 "GET",
                 self.url,
-                headers=[(_raw(n), _raw(v)) for n, v in [*headers, (REPLAY_HEADER, "1")]],
+                headers=[(_raw(n), _raw(v)) for n, v in [*headers, (REPLAY_HEADER, self.secret)]],
                 extensions=exact,
                 timeout=timeout,
             ) as response:
+                self._check(response)
                 if "event-stream" in response.headers.get("content-type", ""):
                     self.live.add(page)
                 # Packed twice, a few hundred bytes can fill the memory, and nobody asked for that.
@@ -176,6 +189,10 @@ class Replayer:
                     body += chunk
                     if len(body) > self.max_size or time.monotonic() > deadline:
                         break
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            raise SandboxError(
+                "The proxy of the sandbox stopped, so the test can't go on."
+            ) from None
         except (httpx.TransportError, httpx.DecodingError):
             if response is None:
                 return None
@@ -183,7 +200,20 @@ class Replayer:
             # httpx remembers cookies, which would turn the next request into a logged-in one.
             self.client.cookies.clear()
         received = [(_text(name).lower(), _text(value)) for name, value in response.headers.raw]
+        received = [(name, value) for name, value in received if name != ANSWER_HEADER.lower()]
         return Answer(path, response.status_code, received, body)
+
+    def _check(self, response: httpx.Response) -> None:
+        """Stop if this is not from our proxy. Don't try again, because someone else gets it."""
+        if response.headers.get(ANSWER_HEADER) == self.secret:
+            return
+        # The proxy makes this error itself, and then it can't add our header.
+        made_by_proxy = response.headers.get("server", "").startswith("mitmproxy")
+        if response.status_code == 502 and made_by_proxy:
+            raise _NoAnswer
+        raise SandboxError(
+            "Another program answered in place of the sandbox, so we stopped and don't use it."
+        )
 
 
 # An app can send any byte. The proxy writes down addresses and headers in the same way.
@@ -195,10 +225,6 @@ def _raw(text: str) -> bytes:
 
 def _text(raw: bytes) -> str:
     return raw.decode("utf-8", "surrogateescape")
-
-
-def _is_from_the_proxy(answer: Answer) -> bool:
-    return answer.status == 502 and answer.header("Server").startswith("mitmproxy")
 
 
 # --- The address of the app itself ------------------------------------------

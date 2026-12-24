@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import FakePerson
-from test_replay import ALICE, BEFORE, CANARY, COOKIE, get, web  # noqa: F401
+from test_replay import ALICE, BEFORE, CANARY, COOKIE, SECRET, get, web  # noqa: F401
 
 from unlatched import automatic
 from unlatched.automatic import AutomaticBrowser, code_files_from_logs, logins_from_logs
@@ -76,7 +76,7 @@ def run_all_checks(web, limit):  # noqa: F811
     web.pages["/me"] = lambda request: "me" if "Cookie" in request.headers else (401, {}, "")
     opened = [get(path, COOKIE) for path in ("/me", "/files/a.txt")]
     recorded = {BEFORE: [get("/")], ALICE: opened, Phase(LOGGED_IN, "account 2", 20.0): opened}
-    replayer = Replayer(web.url, pause=0, limit=limit)
+    replayer = Replayer(web.url, SECRET, pause=0, limit=limit)
     first = check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
     return first, replayer, [
         check_listings(replayer, recorded, canary=CANARY).closed,
@@ -127,8 +127,7 @@ def test_the_user_can_take_as_long_as_they_want(state_dir, monkeypatch):
 def test_a_page_that_does_not_answer_after_the_logout_is_not_closed(web, answers):  # noqa: F811
     first, replayer, _ = run_all_checks(web, TimeLimit())
     if answers == "nothing":
-        web.server.shutdown()
-        web.server.server_close()
+        web.pages["/me"] = 502, {"Server": "mitmproxy 1"}, ""
     else:
         web.pages["/me"] = 429, {}, ""
     check = check_after_logout(replayer, first, [get("/logout")])
@@ -157,6 +156,7 @@ def slow_browser(tmp_path, monkeypatch, limit=None):
     monkeypatch.setattr(automatic.sandbox, "docker", docker)
     monkeypatch.setattr(automatic, "download_packages", lambda: "")
     monkeypatch.setattr(automatic, "proxy_address", lambda run_id: "192.0.2.80")
+    monkeypatch.setattr(automatic.sandbox, "secret", lambda run_id: SECRET)
     monkeypatch.setattr(automatic, "run_dir", lambda run_id: tmp_path)
     monkeypatch.setattr(automatic.os, "getuid", lambda: 1, raising=False)
     monkeypatch.setattr(automatic.os, "getgid", lambda: 1, raising=False)

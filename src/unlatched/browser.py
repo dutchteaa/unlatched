@@ -687,8 +687,8 @@ class Visitor:
         if not self.open(landed or self.home) or self.wants_password():
             return False
         mine = self.look(self.page)
-        # The header keeps this visit out of the recording, because it is not ours.
-        stranger = self.new_context(extra_http_headers={"X-Unlatched-Replay": "1"})
+        stranger = self.new_context()
+        stranger.route("**/*", self.keep_out)
         try:
             page = stranger.new_page()
             self.open(landed or self.home, page)
@@ -705,6 +705,19 @@ class Visitor:
             return bool(self.passwords(page) or mine[0] != theirs[0] or asks)
         finally:
             stranger.close()
+
+    def keep_out(self, route):
+        """Keep a request out of the recording, because this visit is not ours.
+
+        Only our proxy may see the header, or the app could hide its own requests with it. A
+        redirect takes it along, but the proxy blocks each one that leads somewhere else.
+        """
+        ours = {"X-Unlatched-Replay": self.config["not_recorded"]}
+        changes = {}
+        if self.is_ours(route.request.url):
+            changes["headers"] = {**route.request.headers, **ours}
+        with suppress(Exception):  # the page can be closed by now
+            route.continue_(**changes)
 
     def look(self, page) -> tuple[str, str]:
         with suppress(Exception):

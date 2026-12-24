@@ -4,7 +4,7 @@ import base64
 import json
 
 import pytest
-from test_replay import COOKIE, App, check, get, private
+from test_replay import COOKIE, SECRET, App, check, get, private
 
 from unlatched.record import AFTER_LOGOUT, Exchange, Phase
 from unlatched.replay import Replayer, Session, check_after_logout, token_expiry
@@ -28,7 +28,7 @@ def logout(path="/logout", **fields):
 def run(web, after, change=lambda: None):
     first = check(web, [get(p, COOKIE) for p in ("/a", "/b", "/about")])
     change()
-    return check_after_logout(Replayer(web.url, pause=0), first, after)
+    return check_after_logout(Replayer(web.url, SECRET, pause=0), first, after)
 
 
 def test_a_session_that_survives_logout_is_one_finding(web):

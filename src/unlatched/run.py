@@ -234,7 +234,7 @@ class Parts:
         self, run_id: str, port: int, project: dict, entry: tuple[str, int], settings: str
     ):
         self.run_id = run_id
-        self.replayer = Replayer(f"http://127.0.0.1:{port}")
+        self.replayer = Replayer(f"http://127.0.0.1:{port}", sandbox.secret(run_id))
         self.url = f"http://127.0.0.1:{port}"
         self.project = project
         self.entry = entry
