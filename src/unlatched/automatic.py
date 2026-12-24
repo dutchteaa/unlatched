@@ -260,6 +260,7 @@ class AutomaticBrowser:
             *("--dns", str(sandbox.dns_address(run_id).ip), "--dns-search", "."),
             *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
             *("--memory", "2g", "--shm-size", "512m", "--pull", "never"),
+            *("--pids-limit", "4096"),  # programs and threads together
             *("--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp"),
             *("--env", "PYTHONPATH=/unlatched/packages"),
             # Docker gives the proxy from the user's settings to every container that it starts.

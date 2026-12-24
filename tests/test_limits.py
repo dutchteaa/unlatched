@@ -181,9 +181,16 @@ def slow_browser(tmp_path, monkeypatch, limit=None):
     address = SimpleNamespace(ip="192.0.2.53")
     monkeypatch.setattr(automatic.sandbox, "dns_address", lambda run_id: address)
     browser = AutomaticBrowser("0123456789ab", 4000, CANARY, limit=limit)
+    browser.docker_command = browser.command
     browser.command = [sys.executable, "-c", SLOW]
     with browser:
         yield browser, removed
+
+
+def test_the_browser_can_not_start_endless_programs(tmp_path, monkeypatch):
+    with slow_browser(tmp_path, monkeypatch) as (browser, _):
+        command = browser.docker_command
+    assert int(command[command.index("--pids-limit") + 1]) >= 2048  # one page can have many
 
 
 def test_an_answer_that_comes_too_late_is_not_the_one_to_the_next_command(tmp_path, monkeypatch):
