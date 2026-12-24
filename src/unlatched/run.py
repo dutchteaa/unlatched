@@ -25,6 +25,7 @@ from unlatched.compose import (
     add_proxy,
     all_settings,
     build_sandbox,
+    container_ports,
     entry_candidates,
     find_real_addresses,
     local_places,
@@ -186,6 +187,10 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
 class CannotEnter(Exception):
     """The automatic browser found no way in."""
 
+    def __init__(self, why: str, other_port: bool = False):
+        super().__init__(why)
+        self.other_port = other_port  # it can only work on another port
+
 
 class Parts:
     """The addresses on localhost that lead to the app. It can have more than one part.
@@ -202,6 +207,7 @@ class Parts:
         self.entry = entry
         self.settings = settings  # the values of all environment variables
         self.places = local_places(project, entry)
+        self.container_ports = container_ports(project, entry)
         self.ready: set[str] = set()
         self.own: str | None = None  # what the browser has to open, if our address is not enough
         self.find_own()
@@ -413,6 +419,7 @@ class _Test:
                 self.canary,
                 own=self.parts.own,
                 places=self.parts.places,
+                container_ports=self.parts.container_ports,
                 login=self.options.login,
                 compose_logins=self.compose_logins,
             )
@@ -424,9 +431,10 @@ class _Test:
             except CannotEnter as problem:
                 self.explain_crashes()
                 if not self.person.interactive:
+                    advice = " Pass a login with --user and --password, or use --manual."
                     raise SandboxError(
-                        f"The automatic browser could not get in: {problem}. Nothing was tested. "
-                        "Pass a login with --user and --password, or use --manual."
+                        f"The automatic browser could not get in: {problem}. Nothing was tested."
+                        + ("" if problem.other_port else advice)
                     ) from None
                 # An open page can keep sending requests, and those are not the user's.
                 browser.close()
@@ -487,7 +495,7 @@ class ByBrowser:
     def do(self, command: str, **values) -> dict:
         answer = self.browser.do(command, **values)
         if not answer["ok"]:
-            raise CannotEnter(answer["why"])
+            raise CannotEnter(answer["why"], answer.get("other_port", False))
         return answer
 
     def use_the_app(self) -> None:

@@ -449,6 +449,15 @@ def _websites(containers: list[tuple[str, int]]) -> list[tuple[str, int]]:
     return [c for c in pages if not (c[1] in HTTPS_PORTS and c[0] in has_http)]
 
 
+def container_ports(project: dict, entry: tuple[str, int]) -> dict[int, int]:
+    """Return the port inside the container for each published port, except the one that we open."""
+    return {
+        port: container[1]
+        for port, container in reversed(_published(project))  # the first one wins
+        if container != entry and container[1] not in NOT_A_WEBSITE
+    }
+
+
 def published_ports(project: dict) -> set[int]:
     return {port for port, _ in _published(project)}
 
