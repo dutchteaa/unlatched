@@ -27,7 +27,7 @@ Other programs on your computer can see a password in a command. Set `UNLATCHED_
 
 Use the app yourself, in your own browser. unlatched tells you what to do in three steps, and asks you to press Enter after each one. Use a private window, so cookies from your other apps stay out of the sandbox.
 
-Unlike the automatic browser, your own browser can still reach the internet and other servers on your network. unlatched blocks redirects that lead out of the sandbox, but a page can still send your browser elsewhere through a script or a link, so use `--manual` only for an app you would also open normally.
+Unlike the automatic browser, your own browser can still reach the internet and other servers on your network. unlatched blocks redirects that lead out of the sandbox, but a page can still send your browser elsewhere through a script or a link, so use `--manual` only for an app you would also open normally. A very large upload, such as a video, can stop the test.
 
 ```bash
 unlatched docker-compose.yml --manual
@@ -123,4 +123,4 @@ For use in scripts:
 | --- | --- |
 | `0` | Nothing found in the requests that were tested. With `--compare`: nothing new |
 | `1` | Something was found, confirmed or review. With `--compare`: something new |
-| `2` | The test failed, got no further than the start page, a part of the app stopped with an error, pages could not load part of the app over `https://`, or it took too long. It says nothing about the app |
+| `2` | The test failed or was not complete (for example nothing behind the start page, a part stopped, or the run ended early). It says nothing about the app |
