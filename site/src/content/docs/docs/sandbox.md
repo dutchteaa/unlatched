@@ -27,7 +27,7 @@ Nothing outside the sandbox. The app can't reach the internet, your network or s
 
 With [`--manual`](../options/#--manual), your own browser can still reach the internet and other servers on your network. unlatched stops redirects out of the sandbox, but a page can still send your browser elsewhere through a script or a link, so use `--manual` only for an app you would also open normally.
 
-Every container also gets wide limits for memory, processes and logs so a runaway app can't take down your computer. Starting the containers stops after 15 minutes, and testing stops after one hour (time waiting for you in your own browser doesn't count).
+Every container also gets wide limits for memory, processes and logs, to limit what one container can use (an app with many parts can still use a lot). Starting the containers stops after 15 minutes, and testing stops after one hour (time waiting for you in your own browser doesn't count).
 
 unlatched tests this before it starts an app. If your version of Docker can't isolate it, unlatched stops and tells you to update.
 
