@@ -28,6 +28,7 @@ from unlatched.compare import Check
 from unlatched.compose import local_address
 from unlatched.record import LOGGED_IN, Phase, RecordingError
 from unlatched.replay import (
+    PROXY_STOPPED,
     TIME_IS_UP,
     LoggedOutCheck,
     LoginHeaderCheck,
@@ -45,7 +46,7 @@ from unlatched.replay import (
     look_again,
     without_credentials,
 )
-from unlatched.report import _closed, to_json
+from unlatched.report import _closed, to_json, to_text
 from unlatched.run import ByHand, Options, Recording
 from unlatched.sandbox import SandboxError
 from unlatched.well_known import ADDRESSES, what_it_shows
@@ -374,7 +375,7 @@ def test_whenever_the_proxy_stops_we_keep_what_we_found(web, whole_run):  # noqa
         def once(self, path, headers, asked=asked, number=number, limit=limit):
             asked.append(path)
             if len(asked) == number:
-                raise self._stop("the proxy of the sandbox stopped")
+                raise self._stop(PROXY_STOPPED)
             return real(self, path, headers)
 
         with pytest.MonkeyPatch.context() as patch:
@@ -389,9 +390,54 @@ def test_whenever_the_proxy_stops_we_keep_what_we_found(web, whole_run):  # noqa
         assert found <= expected and (Check.LOGGED_OUT, "/note") in found
         if len(asked) >= number:
             assert len(asked) == number, "it still asked something"
-            assert report.not_complete == ["the proxy of the sandbox stopped"]
+            assert report.not_complete == [PROXY_STOPPED]
             assert report.incomplete
     assert kept > 20
+
+
+@pytest.mark.parametrize("when", ["listings", "pause", "leave", "stranger", "crashes"])
+def test_a_program_that_copies_the_error_of_our_proxy_never_hides_a_thing(
+    web,  # noqa: F811
+    whole_run,
+    monkeypatch,
+    when,
+):
+    # Our proxy stops, and someone else takes its port. The browser never uses that port, so to us
+    # it looks as if the app has no logout button and no login that works.
+    runs = [True]
+
+    def proxy_stops(*_, **__):
+        web.pages = {}
+        web.default = 502, {"Server": "mitmproxy 1.0"}, ""
+        runs[0] = False
+        return []
+
+    def do(self, command, real=FakeBrowser.do, **_):
+        if command == when:
+            proxy_stops()
+        if runs[0]:
+            return real(self, command)
+        self.asked.append(command)
+        if command == "stranger":
+            return {"ok": True, "login": "", "no_login": "", "tried": 99, "login_page": "/"}
+        return {"ok": False, "why": "found no button for this"}
+
+    monkeypatch.setattr(FakeBrowser, "do", do)
+    if when == "listings":
+        real = run.check_listings
+        monkeypatch.setattr(run, "check_listings", lambda *a, **k: proxy_stops() or real(*a, **k))
+    if when == "crashes":
+        monkeypatch.setattr(sandbox, "crashed_services", proxy_stops)
+    whole_run.replayer.proxy_runs = lambda: runs[0]
+    report, browser, screen = whole_run()
+    assert ["/note"] in [finding.paths for finding in report.findings]
+    assert report.not_complete == [PROXY_STOPPED] and report.incomplete
+    assert "very large upload" in screen
+    text = to_text(report)
+    assert "found no button" not in text
+    if when != "crashes":
+        assert Check.LOGIN not in report.closed
+        assert browser.asked[-1:] == [when] * (when != "listings")
 
 
 def test_the_browser_gets_no_commands_after_an_error_in_the_first_check(web, whole_run):  # noqa: F811

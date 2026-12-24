@@ -3,6 +3,7 @@
 import base64
 import gzip
 import re
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,7 @@ from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER, request_value
 from unlatched.classify import Answer, Verdict
 from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, Phase
 from unlatched.replay import (
+    PROXY_STOPPED,
     Replayer,
     Session,
     check_after_logout,
@@ -809,6 +811,22 @@ def test_an_error_of_the_proxy_itself_is_never_a_result(web):
     web.pages["/"] = 502, {"Server": "mitmproxy 1.0"}, CANARY
     assert Replayer(web.url, SECRET, pause=0).get("/", []) is None
     assert len(web.headers_for("/")) == 3
+
+
+@pytest.mark.parametrize("copies_the_error", [True, False])
+def test_no_answer_only_counts_if_our_own_proxy_still_runs(web, copies_the_error):
+    def hangs_up(request):
+        request.close_connection = True
+        request.connection.shutdown(socket.SHUT_RDWR)
+        return 200, {}, ""
+
+    web.pages["/"] = (502, {"Server": "mitmproxy 1.0"}, "") if copies_the_error else hangs_up
+    replayer = Replayer(web.url, SECRET, pause=0, proxy_runs=lambda: False)
+    with pytest.raises(SandboxError, match="proxy of the sandbox stopped"):
+        replayer.get("/", [COOKIE])
+    assert len(web.headers_for("/")) == 1  # another program has the port, so don't go on
+    assert replayer.limit.not_complete == [PROXY_STOPPED]
+    assert Replayer(web.url, SECRET, pause=0, proxy_runs=lambda: True).get("/", []) is None
 
 
 def test_an_app_can_have_the_same_error_as_the_proxy(web):

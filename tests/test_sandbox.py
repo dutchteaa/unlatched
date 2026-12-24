@@ -534,6 +534,12 @@ def test_another_program_on_our_port_is_never_the_app(wait, headers):
         wait(NOT_YET, (200, headers))
 
 
+def test_we_can_see_if_our_own_proxy_still_runs(monkeypatch):
+    for states, runs in (["running"], True), (["exited"], False), (["dead"], False), ([], False):
+        monkeypatch.setattr(sandbox, "_states", lambda run_id, name, now=states: now)
+        assert sandbox.proxy_runs("0123456789ab") == runs
+
+
 def test_a_proxy_that_never_gets_an_answer_is_not_ready(wait):
     with pytest.raises(SandboxError, match="did not answer"):
         wait(NOT_YET, timeout=1)

@@ -580,6 +580,11 @@ def wait_until_ready(
     raise SandboxError(f"The app did not answer within {timeout:.0f} seconds.")
 
 
+def proxy_runs(run_id: str) -> bool:
+    """Tell if our own proxy still runs. If not, another program can have its port now."""
+    return _states(run_id, PROXY_SERVICE) == ["running"]
+
+
 def _states(run_id: str, service: str) -> list[str]:
     return docker(
         *("ps", "--all", "--format", "{{.State}}"),

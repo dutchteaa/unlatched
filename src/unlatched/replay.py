@@ -74,6 +74,7 @@ Recorded = dict[Phase, list[Exchange]]
 
 
 TIME_IS_UP = "the time for this test was up"
+PROXY_STOPPED = "the proxy of the sandbox stopped (a very large upload can cause that)"
 PACKED_TWICE = "some private pages are packed twice, so we can't look for our text in them"
 
 
@@ -157,6 +158,7 @@ class Replayer:
         max_size: int = 5 * 1024 * 1024,
         pause: float = 5,
         limit: TimeLimit | None = None,
+        proxy_runs: Callable[[], bool] = lambda: True,
     ):
         # Hard rule 1: only test what we started. The sandbox always listens on this address.
         if urlsplit(url).hostname != "127.0.0.1":
@@ -164,6 +166,7 @@ class Replayer:
         self.url = httpx.URL(url)
         self.secret = secret
         self.limit = limit or TimeLimit()
+        self.proxy_runs = proxy_runs
         self.timeout = timeout
         self.live_timeout = live_timeout
         self.live: set[str] = set()  # pages that never end, such as live updates
@@ -225,9 +228,10 @@ class Replayer:
                     if len(body) > self.max_size or time.monotonic() > deadline:
                         break
         except (httpx.ConnectError, httpx.ConnectTimeout):
-            raise self._stop("the proxy of the sandbox stopped") from None
+            raise self._stop(PROXY_STOPPED) from None
         except (httpx.TransportError, httpx.DecodingError):
             if response is None:
+                self.check_proxy()
                 return None
         finally:
             # httpx remembers cookies, which would turn the next request into a logged-in one.
@@ -243,8 +247,14 @@ class Replayer:
         # The proxy makes this error itself, and then it can't add our header.
         made_by_proxy = response.headers.get("server", "").startswith("mitmproxy")
         if response.status_code == 502 and made_by_proxy:
+            self.check_proxy()
             raise _NoAnswer
         raise self._stop("another program answered in place of the sandbox")
+
+    def check_proxy(self) -> None:
+        """Stop if our proxy is gone. Another program can have its port, and copy its errors."""
+        if not self.proxy_runs():
+            raise self._stop(PROXY_STOPPED)
 
     def _stop(self, reason: str) -> SandboxError:
         self.limit.stop(reason)

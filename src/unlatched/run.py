@@ -235,7 +235,10 @@ class Parts:
         self, run_id: str, port: int, project: dict, entry: tuple[str, int], settings: str
     ):
         self.run_id = run_id
-        self.replayer = Replayer(f"http://127.0.0.1:{port}", sandbox.secret(run_id))
+        self.replayer = Replayer(
+            *(f"http://127.0.0.1:{port}", sandbox.secret(run_id)),
+            proxy_runs=lambda: sandbox.proxy_runs(run_id),
+        )
         self.url = f"http://127.0.0.1:{port}"
         self.project = project
         self.entry = entry
@@ -401,7 +404,9 @@ class _Test:
 
             # Before the logout, because this check needs both sessions.
             # After an error, nothing may be sent anymore, so then we leave the browser alone too.
-            stranger = not_tested(limit.stopped) if limit.error else visitor.second_account()
+            stranger = StrangerCheck() if limit.error else visitor.second_account()
+            if not stranger.sign_up and self.has_stopped():
+                stranger = not_tested(limit.stopped)
             if stranger.sign_up:
                 second = self.recorded_now()
                 others = check_other_account(replayer, logged_out, second, canary=self.canary)
@@ -411,19 +416,21 @@ class _Test:
                 others = OtherAccountCheck(not_tested=why)
 
             self.recording.start(AFTER_LOGOUT)
-            problem = limit.stopped if limit.error else None
+            problem = None
             if not limit.error:
                 with limit.keep_results():
                     problem = visitor.log_out()
+            if (problem or limit.error) and self.has_stopped():
+                problem = limit.stopped
             if problem:
                 logout = LogoutCheck(not_tested=problem)
             else:
                 logout = check_after_logout(replayer, logged_out, self.recorded_now())
             # At the end, because this fails to log in on purpose.
-            if limit.error:
-                stranger = replace(stranger, no_login=NOT_TESTED + limit.stopped)
-            else:
+            if not limit.error:
                 stranger = visitor.come_back_as_a_stranger(stranger)
+            if not stranger.login and self.has_stopped():
+                stranger = replace(stranger, no_login=NOT_TESTED + limit.stopped)
             self.person.show("Trying to get in with a header that says who we are...")
             login_headers = check_login_headers(
                 replayer, logged_out, visitor.names, canary=self.canary
@@ -435,7 +442,7 @@ class _Test:
                 crashed = self.explain_crashes()
             if visitor.not_reached:
                 limit.missed(CONTAINER)
-            if limit.error:
+            if self.has_stopped():
                 self.person.show(f"\nCareful: the test stopped early. {limit.error}")
 
         used = [e for phase, group in recorded.items() if phase.account for e in group]
@@ -480,6 +487,17 @@ class _Test:
         with self.parts.replayer.limit.keep_results():
             return self.recording.current()
         return []
+
+    def has_stopped(self) -> bool:
+        """Tell if the test had to stop, also if only the browser could have noticed it.
+
+        To the browser, an app without our proxy looks like one without a button to log out.
+        """
+        limit = self.parts.replayer.limit
+        if not limit.error:
+            with limit.keep_results():
+                self.parts.replayer.check_proxy()
+        return bool(limit.error)
 
     def explain_crashes(self) -> list[str]:
         """Show why a part of the app stopped with an error, if that happened. Return the parts.
