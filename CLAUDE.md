@@ -11,7 +11,7 @@ These protect the person running the tool. Don't work around them, even to make 
 1. **Only test what we started.** Requests go only to containers from the current run. There is no option to scan a URL, IP address or running app, and we don't add one.
 2. **Never run the user's compose file directly.** Build a new one from an allowlist of keys (see Sandbox).
 3. **Never touch their real data.** Don't mount their folders, reuse their volumes or load their `.env`.
-4. **Only delete what we created.** Everything gets the label `dev.unlatched.run=<run-id>`, and cleanup filters on it. Volumes from an image's own `VOLUME` line don't get the label, so remove containers with `docker rm -f -v`. No `docker system prune`, ever.
+4. **Only delete what we created.** Everything gets the label `dev.unlatched.run=<run-id>` and a name that starts with `unlatched-<run-id>`, and cleanup looks at both. A label alone proves nothing, because an image can have one too. `unlatched clean` only knows the runs that have a folder in our own state folder: each run makes that first and removes it last. Volumes from an image's own `VOLUME` line don't get the label, so remove containers with `docker rm -f -v`. No `docker system prune`, ever.
 5. **Listen on `127.0.0.1` by default.**
 6. **Replay only GET and HEAD.** Never replay login, logout or anything that writes.
 7. **Never call an app "safe" or "secure".** The best result is "Nothing found in the N requests we tested". Always show what was skipped.
@@ -134,6 +134,8 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - Without `--env-file`, Compose loads the user's real `.env`. Without the clean environment, their shell variables end up in the app.
 - Run `config --variables` first. If required variables are missing, list them and ask for `--env-file` with test values.
 - Refuse files with a top-level `include:`, and check this in the raw YAML before calling Compose. An included file loads the `.env` from its own folder, even with the command above.
+- Reading the file must not contact anyone. Compose can download the file of an `extends`, so allow only files in the folder of the compose file, and check those in the same way (`check_files`). Also turn it off in Compose itself (`_clean_environment`).
+- Refuse keys that we can't read in the same way as Compose, such as a `!!binary` one. Otherwise it can see an `include` that we don't.
 - `--no-env-resolution` keeps service-level `env_file:` entries from being read. List them and ask for test values too.
 - Refuse a service that is named after an address, such as `172.17.0.1`, `127.1`, `2886795265` or `localhost`. Compose accepts those, but they don't lead to the container.
 - Refuse an `--env-file` that is the app's own `.env`, or one that is listed in `env_file`, because it holds real secrets (rule 3).
@@ -296,7 +298,7 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - `tight` includes the hard cases: 200 for unknown paths, a login page that returns 200, public pages, and responses that change on every request.
 - Sandbox tests prove that the app can't reach the internet, DNS or a service on the host, and that cleanup also works after Ctrl+C and after a crash.
 - Sandbox tests must also show where our own containers can go, not only the app. The proxy must send nothing to another app with the same name.
-- Compose tests cover each row of the table above, including symlinks that lead outside the folder, a refused `include:` and addresses of the real app.
+- Compose tests cover each row of the table above, including symlinks that lead outside the folder, a refused `include:` and addresses of the real app. For strange files, compare our reading with what Compose itself does.
 - If a test fails, fix the cause. Don't loosen a check or change the expected result without asking.
 
 ## Website and releases
