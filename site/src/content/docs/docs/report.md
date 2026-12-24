@@ -36,6 +36,8 @@ CONFIRMED: Anyone can list the uploaded files
 | **Anyone can read the description of the API** | A list of all addresses of the app. Often on purpose |
 | **You stay logged in after logging out** | The old session still works. Someone who copied it stays logged in |
 | **Anyone can log in with a well-known name and password** | The app has a login such as `admin / admin`, and nobody had to change it |
+| **Anyone can say that they are you** | The app believes a line in the request such as `Remote-User` from everyone, instead of only from a proxy |
+| **Anyone can pretend to be on this computer** | The app skips the login if a request sends `X-Forwarded-For: 127.0.0.1` or `X-Real-IP: 127.0.0.1` |
 | **Strangers can create an account** | After the first account was made, a second visitor could make one too |
 
 ## Is it a real problem?
@@ -73,6 +75,10 @@ That is normal for an app that is meant for others, such as a forum. If the app 
 
 That is how a wiki or a family photo album should work. But if you want to give someone an account and keep your own things private, look for a setting first, or make something and look at it from the other account.
 
+### Anyone can say that they are you
+
+Some apps let a reverse proxy in front of them do the login, and believe a line in the request such as `Remote-User` or `X-Forwarded-For`. If anyone can reach the app's port directly, they can send that line themselves. Make sure that only the proxy can reach the app, or turn this setting off.
+
 ## You found something real
 
 **First check that it isn't meant to be this way.** Confirmed means that unlatched saw it happen, not that it is a mistake. Many apps make new things public unless you choose otherwise. Look in the settings and the documentation of the app, or search its issues for words such as "public" or "guest".
@@ -90,6 +96,7 @@ Tested without a login: 1 public before login, 5 protected, 3 came with the app,
 confirmed, 1 review
 Skipped: 8 can change something
 Well-known logins: none of the 4 we tried works
+Login by header: not accepted
 Sign-up as a stranger: could not create a second account
 Second account: not tested: could not create a second account
 Well-known addresses: none of the 13 answered
@@ -135,4 +142,4 @@ An empty list doesn't mean that the app contacts nobody. unlatched can't see ser
 
 ## Before you share a report
 
-Your session is replaced with `<your-session-cookie>`, and a code from the setup of the app with `<setup-code>`. The names and addresses inside the app are still in the report, so read it before you send it to someone. The JSON file even has every address that was opened, also the ones without a problem.
+Your session is replaced with `<your-session-cookie>`, and a code from the setup of the app with `<setup-code>`. If a login header worked, the name of the test account is in the finding and its `curl` command, also if it came from `--user`. The names and addresses inside the app are still in the report, so read it before you send it to someone. The JSON file even has every address that was opened, also the ones without a problem.

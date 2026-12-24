@@ -25,7 +25,7 @@ Give it a login with `--user` and `--password`, or use the app yourself with `--
 
 ## My compose file builds the image itself. Does that work?
 
-Not yet. The app needs a published image.
+Yes, if you run `docker compose build` first. unlatched never builds apps itself, because a build runs code of the app with internet access. See [The sandbox](../sandbox/#the-app-wont-start) for details and tips on `.env` files.
 
 ## Can I use it on a server over SSH?
 

@@ -84,6 +84,7 @@ flowchart LR
 | **Addresses that scanners try first** | `/.git/config` gives away the source code, and nobody noticed because no page links to it |
 | **Sessions that survive a logout** | Someone with a copied cookie is still logged in after you log out |
 | **Well-known logins** | `admin / admin` works, and the app never asked you to change it |
+| **Apps that believe who you say you are** | Sending `Remote-User: admin` or `X-Forwarded-For: 127.0.0.1` opens private pages without a login |
 | **Sign-up that stays open** | You made your account, and the next stranger can make one too |
 
 It also shows **which other servers the app tried to contact**, such as one for updates or statistics. The sandbox has no internet, so nothing is sent.
@@ -207,7 +208,7 @@ No, and that won't be added. unlatched only sends requests to containers it star
 <details>
 <summary><strong>My compose file builds the image itself. Does that work?</strong></summary>
 
-Not yet. The app needs a published image.
+Yes, if you run `docker compose build` first. unlatched never builds apps itself, because a build runs code of the app with internet access. See [The sandbox](https://unlatched.dev/docs/sandbox/#the-app-wont-start) for details.
 </details>
 
 <details>

@@ -41,6 +41,10 @@ The report shows which names the app looked up during the test. It misses server
 
 unlatched only tries a few logins that many apps start with, such as `admin / admin`. It doesn't guess passwords.
 
+## Login by header
+
+unlatched tries 10 fixed headers, such as `Remote-User` and `X-Forwarded-For`, on up to 5 private pages that have our test text on them. You can't add your own, so an app that only listens to another header name won't show up. With [`--manual`](../options/#--manual), unlatched doesn't know the name of your account and only tries `admin`. If an app blocks our address after the wrong logins earlier in the run, this check can look like "not accepted" even when a header would work.
+
 ## Known vulnerabilities
 
 unlatched doesn't check if the software has known problems. Use a scanner such as [Trivy](https://github.com/aquasecurity/trivy) for that.
