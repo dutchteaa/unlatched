@@ -304,7 +304,7 @@ def build_report(
             *_pages(Check.OTHER_ACCOUNT, others.results, others.closed),
             *_pages(Check.WELL_KNOWN, well_known.results, well_known.closed),
         ],
-        closed=_closed(logout, stranger, others, login_headers),
+        closed=_closed(logged_out, logout, stranger, others, login_headers),
         images=images,
     )
     names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
@@ -356,22 +356,28 @@ def _pages(check: Check, results: list[Result], closed: Iterable[str] = ()) -> l
 
 
 def _closed(
+    logged_out: LoggedOutCheck,
     logout: LogoutCheck,
     stranger: StrangerCheck,
     others: OtherAccountCheck,
     headers: LoginHeaderCheck,
 ) -> set[Check]:
-    """List the checks of the whole app that really ran, and found nothing."""
+    """List the checks of the whole app that really asked everything, and found nothing."""
+    asked_all = headers.tried and not headers.unanswered
     closed = {
-        Check.LOGOUT: logout.tested and not logout.still_open,
-        # Only if we tried them all. The one that worked last time can be the last one.
-        Check.LOGIN: not stranger.login and stranger.tried >= len(COMMON_LOGINS),
+        # If the session ended by itself, the logout did not do that.
+        Check.LOGOUT: logout.tested
+        and not (logout.still_open or logout.unanswered or logged_out.session_ended),
+        # Only if we tried them all. The one that worked last time can be the last one. If every
+        # login works, `no_login` says that.
+        Check.LOGIN: not (stranger.login or stranger.no_login)
+        and stranger.tried >= len(COMMON_LOGINS),
         # Only if it was refused. Not finding the page can be our own mistake.
         Check.SIGN_UP: stranger.no_sign_up == REFUSED,
-        Check.SHARING: others.tested and not others.results,
+        Check.SHARING: others.tested and not (others.results or others.unanswered),
         # Only with our own name. That can be the only one that works.
-        Check.LOGIN_HEADER: headers.tried and not headers.user and not headers.only_admin,
-        Check.LOCAL_HEADER: headers.tried and not headers.place,
+        Check.LOGIN_HEADER: asked_all and not headers.user and not headers.only_admin,
+        Check.LOCAL_HEADER: asked_all and not headers.place,
     }
     return {check for check, is_closed in closed.items() if is_closed}
 

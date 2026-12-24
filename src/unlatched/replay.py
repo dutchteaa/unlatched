@@ -686,7 +686,7 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
             in_order = sorted(folders.items(), key=lambda item: item[0])
             for folder, file in replayer.limit.each(in_order):
                 answer = replayer.get(folder, without_login(file, before))
-                if answer is None:
+                if answer is None or answer.status == 429:
                     continue
                 if not is_listing(answer):
                     check.closed.append(folder)
@@ -714,6 +714,7 @@ def _folders_above(path: str) -> list[str]:
 @dataclass
 class LogoutCheck:
     tested: int = 0
+    unanswered: int = 0  # private pages that we know nothing about
     still_open: list[str] = field(default_factory=list)
     not_tested: str | None = None  # why
     token_expires: float | None = None
@@ -748,6 +749,7 @@ def check_after_logout(
                 check.token_expires = token_expiry(page.session)
                 if page.session.authorization:
                     check.credential = "Authorization"
+    check.unanswered = len(first.private) - check.tested
     if not check.tested:
         check.not_tested = replayer.limit.why("the private pages did not answer")
     return check
@@ -794,6 +796,7 @@ def token_expiry(session: Session) -> float | None:
 class OtherAccountCheck:
     results: list[Result] = field(default_factory=list)  # only the pages that the other can open
     tested: int = 0  # private pages with our text in them
+    unanswered: int = 0  # the ones that we know nothing about
     closed: list[str] = field(default_factory=list)  # the ones that stayed private
     not_tested: str | None = None  # why
     credential: str = "Cookie"  # the header that keeps the other account logged in
@@ -842,6 +845,8 @@ def check_other_account(
             else:
                 verdict, reason = Verdict.CONFIRMED, f"the second account can read {canary}"
             check.results.append(Result(page.path, verdict, reason, page.account))
+    known = {*check.closed, *(result.path for result in check.results)}
+    check.unanswered = len({p.path for p in first.protected if p.has_canary} - known)
     if not check.tested:
         check.not_tested = replayer.limit.why("no private page had our test text in it")
     if session.authorization:
@@ -964,6 +969,7 @@ class LoginHeaderCheck:
     user: Believed | None = None  # headers that say who is asking
     place: Believed | None = None  # headers that say where the request comes from
     tried: int = 0  # private pages that answered every time
+    unanswered: int = 0  # the ones that we know nothing about
     only_admin: bool = False  # we don't know what our own account is called
     not_tested: str | None = None  # why
 
@@ -1005,6 +1011,7 @@ def check_login_headers(
         check.place = _believed(limit, closed, from_this_computer(), opens)
         if not limit.error:
             check.tried = sum(page.path not in no_answer for page in closed)
+    check.unanswered = len(private) - check.tried
     if not (check.tried or check.user or check.place):
         check.not_tested = replayer.limit.why("the private pages did not answer like before")
     return check

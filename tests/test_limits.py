@@ -14,7 +14,9 @@ from test_replay import ALICE, BEFORE, CANARY, COOKIE, SECRET, get, web  # noqa:
 
 from unlatched import automatic, run, sandbox
 from unlatched.automatic import (
+    COMMON_LOGINS,
     AutomaticBrowser,
+    StrangerCheck,
     code_files_from_logs,
     logins_from_logs,
 )
@@ -24,6 +26,10 @@ from unlatched.compose import local_address
 from unlatched.record import LOGGED_IN, Phase, RecordingError
 from unlatched.replay import (
     TIME_IS_UP,
+    LoggedOutCheck,
+    LoginHeaderCheck,
+    LogoutCheck,
+    OtherAccountCheck,
     Replayer,
     TimeLimit,
     _removes_cookie,
@@ -36,7 +42,7 @@ from unlatched.replay import (
     look_again,
     without_credentials,
 )
-from unlatched.report import to_json
+from unlatched.report import _closed, to_json
 from unlatched.run import ByHand, Options, Recording
 from unlatched.sandbox import SandboxError
 from unlatched.well_known import ADDRESSES, what_it_shows
@@ -403,7 +409,71 @@ def test_a_header_that_works_is_kept_if_the_proxy_stops_after_it(web):  # noqa: 
     web.pages["/me"] = me
     check = check_login_headers(replayer, first, ["bob"], canary=CANARY)
     assert check.user.paths == ["/me"]
-    assert not check.place
+    assert check.unanswered and not check.place
+
+
+# --- Closed means that we asked everything ----------------------------------
+
+
+@pytest.mark.parametrize("answer", [(429, {}, ""), (502, {"Server": "mitmproxy 1"}, "")])
+def test_a_check_that_got_only_a_part_of_the_answers_is_not_closed(web, answer):  # noqa: F811
+    def private(request):
+        return CANARY + request.path if "Cookie" in request.headers else (401, {}, "")
+
+    paths = ["/a", "/b", "/c"]
+    web.pages.update(dict.fromkeys(paths, private))
+    opened = [get(path, COOKIE) for path in paths]
+    replayer = Replayer(web.url, SECRET, pause=0)
+    recorded = {BEFORE: [get("/")], ALICE: opened}
+    first = check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
+    other = ("Cookie", "session=other")
+
+    def checks():
+        web.pages["/a"] = lambda request: (
+            (200, {}, "nothing") if other[1] in str(request.headers) else private(request)
+        )
+        others = check_other_account(replayer, first, [get("/a", other)], canary=CANARY)
+        headers = check_login_headers(replayer, first, ["bob"], canary=CANARY)
+        web.pages["/a"] = 401, {}, ""
+        return others, headers, check_after_logout(replayer, first, [get("/logout")])
+
+    def closed(others, headers, logout):
+        return _closed(first, logout, StrangerCheck(tried=0), others, headers)
+
+    def for_us_only(request):
+        return private(request) if COOKIE[1] in str(request.headers) else answer
+
+    web.pages.update({"/b": for_us_only, "/c": for_us_only})
+    some = checks()
+    assert all(check.tested for check in (some[0], some[2]))
+    assert {Check.SHARING, Check.LOGIN_HEADER, Check.LOCAL_HEADER}.isdisjoint(closed(*some))
+
+    web.pages.update(dict.fromkeys(paths, answer))
+    web.pages["/a"] = 401, {}, ""
+    logout = check_after_logout(replayer, first, [get("/logout")])
+    assert logout.tested == 1 and Check.LOGOUT not in closed(some[0], some[1], logout)
+    web.pages.update(dict.fromkeys(paths, (401, {}, "")))
+    logout = check_after_logout(replayer, first, [get("/logout")])
+    assert Check.LOGOUT in closed(some[0], some[1], logout)
+    # If the session ended by itself, the logout did not close anything.
+    first.session_ended = True
+    assert Check.LOGOUT not in closed(some[0], some[1], logout)
+
+
+def test_an_app_that_accepts_every_login_did_not_close_the_well_known_ones():
+    every = StrangerCheck(tried=len(COMMON_LOGINS), no_login="every name and password works")
+    none = StrangerCheck(tried=len(COMMON_LOGINS))
+    rest = LoggedOutCheck(), LogoutCheck()
+    others = OtherAccountCheck(), LoginHeaderCheck()
+    assert Check.LOGIN not in _closed(*rest, every, *others)
+    assert Check.LOGIN in _closed(*rest, none, *others)
+
+
+def test_a_folder_that_was_refused_for_asking_too_much_is_not_closed(web):  # noqa: F811
+    web.pages["/files/"] = 429, {}, ""
+    replayer = Replayer(web.url, SECRET, pause=0)
+    check = check_listings(replayer, {ALICE: [get("/files/a.txt", COOKIE)]}, canary=CANARY)
+    assert check.closed == []
 
 
 # --- What we can't read, or had no time for ---------------------------------
