@@ -25,7 +25,7 @@ def test_an_https_only_app_answers_through_the_proxy(run_id):
     assert "hello from sealed" in page.text
     assert "x-unlatched-https" not in page.headers
 
-    replay = httpx.get(url, headers={"X-Unlatched-Replay": "1"})
+    replay = httpx.get(url, headers={"X-Unlatched-Replay": sandbox.secret(run_id)})
     assert replay.status_code == 200
     assert replay.headers.get("x-unlatched-https") == "1"
 

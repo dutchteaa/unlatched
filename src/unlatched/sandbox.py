@@ -23,7 +23,7 @@ from pathlib import Path
 
 import httpx
 
-from unlatched.addon import REPLAY_HEADER
+from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER
 from unlatched.compose import (
     COPIES_NAME,
     DNS_SERVICE,
@@ -39,6 +39,7 @@ from unlatched.compose import (
     Change,
     ComposeError,
     FileCopy,
+    add_limits,
     check_files,
     env_file_paths,
     is_an_address,
@@ -308,7 +309,17 @@ def create_run_dir(run_id: str) -> Path:
     path.mkdir(mode=0o700)
     recording_file(run_id).parent.mkdir(mode=0o700)
     lookups_file(run_id).parent.mkdir(mode=0o700)
+    with open(path / "secret", "x", opener=lambda *args: os.open(*args, 0o600)) as file:
+        file.write(secrets.token_hex(32))
     return path
+
+
+def secret(run_id: str) -> str:
+    """Return the secret of this run. Only we and our proxy know it, and never the app.
+
+    It proves to the proxy that a request is ours, and to us that an answer comes from the proxy.
+    """
+    return (run_dir(run_id) / "secret").read_text()
 
 
 def recording_file(run_id: str) -> Path:
@@ -445,6 +456,7 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
     for copy in copies:
         copy_file(copy)
     file = folder / "compose.json"
+    compose = add_limits(compose, os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
 
     with _clean_environment() as env:
         # The clean environment also hides which Docker the user has selected.
@@ -463,7 +475,7 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
         # user's network. So that one starts first, and then the app is told where it is.
         file.write_text(json.dumps(compose, indent=2))
         up(DNS_SERVICE)
-        compose = use_dns(compose, dns_address(run_id))
+        compose = use_dns(compose, dns_address(run_id), secret(run_id))
         file.write_text(json.dumps(compose, indent=2))
         up("--no-start")
         _make_volumes_writable(run_id)
@@ -520,16 +532,24 @@ def wait_until_ready(
     `host` is the address of another part of the app, such as `localhost:8000`.
     """
     deadline = time.monotonic() + timeout
+    ours = secret(run_id)
     # The first header keeps our own requests out of the recording.
-    headers = {REPLAY_HEADER: "1", **({"Host": host} if host else {})}
+    headers = {REPLAY_HEADER: ours, **({"Host": host} if host else {})}
     while time.monotonic() < deadline:
         with contextlib.suppress(httpx.TransportError):
             # trust_env=False: never send this through a proxy from the user's settings. And read
             # nothing of the page itself, because it can be endless.
             options = {"timeout": 5, "trust_env": False, "headers": headers}
             with httpx.stream("GET", url, **options) as response:
-                if response.status_code not in (502, 503, 504):
-                    return
+                status, server = response.status_code, response.headers.get("Server", "")
+                if response.headers.get(ANSWER_HEADER) == ours:
+                    if status not in (502, 503, 504):
+                        return
+                # The proxy can't put our header on the page that it makes without an answer.
+                elif status != 502 or not server.startswith("mitmproxy"):
+                    raise SandboxError(
+                        "The proxy of the sandbox stopped, and another program has its port now."
+                    )
         for name in (service, PROXY_SERVICE):
             if any(state in ("exited", "dead") for state in _states(run_id, name)):
                 raise SandboxError(f"Service `{name}` stopped, so the app can't be used.")

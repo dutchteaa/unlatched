@@ -1,7 +1,9 @@
 """The isolation check and cleanup."""
 
 import contextlib
+import json
 import os
+import re
 import secrets
 import signal
 import socket
@@ -172,6 +174,11 @@ def test_starting_the_app_has_a_time_limit(monkeypatch, state_dir):
     names = (sandbox.PROXY_SERVICE, sandbox.DNS_SERVICE, "web")
     services = {name: {"image": "x", "environment": {}} for name in names}
     sandbox.start(run_id, {"services": services}, [])
+    # The proxy has the secret of this run, and all of them have limits.
+    written = json.loads((state_dir / run_id / "compose.json").read_text())["services"]
+    environment = written[sandbox.PROXY_SERVICE]["environment"]
+    assert environment["UNLATCHED_SECRET"] == sandbox.secret(run_id)
+    assert all(service["mem_limit"] for service in written.values())
     ups = [limit for (command, _), limit in limits.items() if command == "compose"]
     assert ups
     assert all(limit and limit >= 600 for limit in ups)  # large apps can really need minutes
@@ -410,6 +417,7 @@ def endless():
         def do_GET(self):
             self.send_response(200)
             self.send_header("Content-Encoding", self.server.encoding)
+            self.send_header("X-Unlatched-Answer", "s3cret")
             self.end_headers()
             end = time.monotonic() + 8
             with contextlib.suppress(OSError):
@@ -430,9 +438,87 @@ def endless():
     server.server_close()
 
 
+def test_every_run_has_a_secret_that_only_the_user_can_read(state_dir):
+    runs = [sandbox.new_run_id() for _ in range(2)]
+    for run in runs:
+        sandbox.create_run_dir(run)
+    first, second = map(sandbox.secret, runs)
+    assert first != second
+    assert re.fullmatch(r"[0-9a-f]{64}", first)
+    assert sandbox.secret(runs[0]) == first
+    [file] = [p for p in (state_dir / runs[0]).iterdir() if p.is_file()]
+    assert file.stat().st_mode & 0o777 == 0o600
+
+
+class Listener:
+    """Whatever has our port. It gives these answers, and the last one again and again."""
+
+    def __init__(self, *answers):
+        self.answers, self.seen = list(answers), []
+        listener = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                listener.seen.append(self.headers.get("X-Unlatched-Replay"))
+                more = len(listener.answers) > 1
+                status, headers = listener.answers.pop(0) if more else listener.answers[0]
+                self.send_response_only(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+OURS = {"X-Unlatched-Answer": "s3cret"}
+NOT_YET = 502, {"Server": "mitmproxy 12.3.2"}
+
+
+@pytest.fixture
+def wait(monkeypatch):
+    monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
+    monkeypatch.setattr(sandbox, "_states", lambda run_id, name: ["running"])
+    servers = []
+
+    def _wait(*answers, timeout=10):
+        servers.append(Listener(*answers))
+        sandbox.wait_until_ready("0123456789ab", servers[-1].url, "web", timeout=timeout)
+        return servers[-1].seen
+
+    yield _wait
+    for each in servers:
+        each.server.shutdown()
+        each.server.server_close()
+
+
+@pytest.mark.parametrize("status", [200, 302, 401, 404, 500])
+def test_the_app_is_ready_with_the_first_answer_through_our_proxy(wait, status):
+    assert wait(NOT_YET, (503, OURS), (status, OURS)) == ["s3cret"] * 3
+
+
+@pytest.mark.parametrize(
+    "headers", [{}, {"X-Unlatched-Answer": "wrong"}, {"Server": "mitmproxy 12.3.2"}]
+)
+def test_another_program_on_our_port_is_never_the_app(wait, headers):
+    # If our proxy stops, its port is free for everyone.
+    with pytest.raises(SandboxError, match="another program"):
+        wait(NOT_YET, (200, headers))
+
+
+def test_a_proxy_that_never_gets_an_answer_is_not_ready(wait):
+    with pytest.raises(SandboxError, match="did not answer"):
+        wait(NOT_YET, timeout=1)
+
+
 @pytest.mark.parametrize("encoding", ["identity", "gzip"])  # we don't unpack it either
 def test_a_start_page_that_never_ends_is_ready_at_once(endless, monkeypatch, encoding):
     endless.encoding = encoding
+    monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
     monkeypatch.setattr(sandbox, "_states", lambda run_id, name: ["running"])
     started = time.monotonic()
     sandbox.wait_until_ready("0123456789ab", f"http://127.0.0.1:{endless.server_port}", "web")

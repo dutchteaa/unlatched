@@ -53,7 +53,7 @@ def test_passwords_and_pages_are_not_recorded(tiny):
 
 def test_startup_and_replays_are_not_recorded(tiny):
     run_id, url = tiny
-    httpx.get(f"{url}/replayed", headers={"X-Unlatched-Replay": "1"})
+    httpx.get(f"{url}/replayed", headers={"X-Unlatched-Replay": sandbox.secret(run_id)})
     httpx.get(f"{url}/marker")
     assert recorded(run_id, "/marker")
     paths = [e.path for e in load_recording(sandbox.recording_file(run_id))]

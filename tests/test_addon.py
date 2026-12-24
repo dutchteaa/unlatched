@@ -10,9 +10,12 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from unlatched.addon import Scanner, Unlatched, canary_png, leads_away
+from unlatched import addon
+from unlatched.addon import Scanner, Unlatched, browser_value, canary_png, leads_away
+from unlatched.record import RecordingError, load_recording
 
 HOST = "127.0.0.1:4000"
+SECRET = "5ec2e7" * 8
 
 
 @pytest.mark.parametrize(
@@ -80,6 +83,13 @@ def proxy(monkeypatch, tmp_path):
     monkeypatch.setenv("UNLATCHED_CANARY", CANARY)
     monkeypatch.setenv("UNLATCHED_RECORDING", str(tmp_path / "requests.jsonl"))
     monkeypatch.setenv("UNLATCHED_NETWORK", "172.30.0.0/16")
+    monkeypatch.setenv("UNLATCHED_SECRET", SECRET)
+    mitmproxy = ModuleType("mitmproxy")
+    make = lambda status, text="", headers=(): SimpleNamespace(  # noqa: E731
+        status_code=status, content=text, headers=Headers(headers), stream=None, raw_content=b""
+    )
+    mitmproxy.http = SimpleNamespace(Response=SimpleNamespace(make=make))
+    monkeypatch.setitem(sys.modules, "mitmproxy", mitmproxy)
     addon = Unlatched()
     yield addon
     addon.recording.close()
@@ -118,6 +128,7 @@ def ask(proxy, host, method="GET", path="/notes?a=1", **headers):
     flow = SimpleNamespace(id=host, metadata={}, request=request, response=None)
     asyncio.run(proxy.requestheaders(flow))
     proxy.request(flow)
+    proxy.recording.flush()
     lines = [json.loads(line) for line in Path(proxy.recording.name).read_text().splitlines()]
     return flow, [line["path"] for line in lines if "path" in line]
 
@@ -147,8 +158,11 @@ class Headers(dict):
     def items(self, multi=False):
         return super().items()
 
+    def get_all(self, name):
+        return [self[name]] if name in self else []
 
-@pytest.mark.parametrize("host", ["127.0.0.1:4000", "localhost:3000", "live.example.com", ""])
+
+@pytest.mark.parametrize("host", ["127.0.0.1:4000", "localhost:3000", "localhost:9999"])
 def test_most_requests_go_to_the_part_that_we_open(proxy, host):
     flow, recorded = ask(proxy, host)
     assert (flow.request.host, flow.request.port) == ("172.30.0.3", 80)
@@ -473,8 +487,218 @@ def test_the_tls_handshake_never_connects_outside_the_sandbox(proxy, monkeypatch
     assert not asyncio.run(proxy.speaks_tls(("api", 22)))
 
 
+# --- Whose request it is ----------------------------------------------------
+
+
+def page_after(flow, *chunks):
+    """Return what a visitor gets while these pieces of the page come in from the app."""
+    return b"".join(flow.response.stream(chunk) for chunk in (*chunks, b"")).decode()
+
+
+REAL, BROWSER = {"X-Unlatched-Replay": SECRET}, {"X-Unlatched-Replay": browser_value(SECRET)}
+
+
+def test_only_our_own_requests_are_left_out_of_the_recording(proxy):
+    assert ask(proxy, HOST, **REAL)[1] == []
+    assert ask(proxy, HOST, **BROWSER)[1] == []
+    # An app can send these from a script on its page, and then we would never test that address.
+    for number, value in enumerate(["1", "", SECRET[:-1], SECRET.upper(), f"{SECRET}, 1"], 1):
+        flow, recorded = ask(proxy, HOST, **{"X-Unlatched-Replay": value})
+        assert len(recorded) == number
+        assert "X-Unlatched-Replay" not in flow.request.headers
+
+
+def test_every_answer_to_a_replay_proves_that_it_comes_through_our_proxy(proxy):
+    make_plain(proxy)
+    for status in (200, 302, 404, 500, 502):
+        flow, _ = ask(proxy, HOST, **REAL)
+        # The app can't make one up.
+        response = answer(proxy, flow, status, **{"X-Unlatched-Answer": "made up"})
+        assert response.headers["X-Unlatched-Answer"] == SECRET
+
+
+def test_nobody_else_ever_sees_the_secret(proxy):
+    make_https(proxy)
+    ours = ("X-Unlatched-Answer", "X-Unlatched-Https", "X-Unlatched-Blocked")
+    # Pages of the app run in the browser, and a script can read the headers of an answer.
+    for headers in ({}, BROWSER, {"X-Unlatched-Replay": "1"}):
+        flow, _ = ask(proxy, HOST, **headers)
+        response = answer(proxy, flow, 200, **dict.fromkeys(ours, "made up"))
+        assert not any(name in response.headers for name in ours)
+        assert SECRET not in str(flow.request.headers) + str(response.headers)
+    assert SECRET not in Path(proxy.recording.name).read_text()
+    # Nobody can get it back from the value of the browser.
+    assert SECRET not in browser_value(SECRET)
+    assert len(browser_value(SECRET)) == 64
+
+
+def test_a_page_that_the_proxy_makes_while_it_switches_is_not_an_answer(proxy, monkeypatch):
+    spy_tls(monkeypatch, proxy, True)
+    flow, _ = ask(proxy, HOST, **REAL)
+    response = answer(proxy, flow, 400)
+    assert response.status_code == 502
+    assert response.headers["Server"].startswith("mitmproxy")
+    assert "X-Unlatched-Answer" not in response.headers
+
+
+def test_there_is_no_proxy_without_a_secret(proxy, monkeypatch):
+    # Without one, a request that has no header at all would look like ours.
+    monkeypatch.setenv("UNLATCHED_SECRET", "")
+    with pytest.raises(ValueError):
+        Unlatched()
+
+
+def test_only_a_real_replay_sees_where_a_redirect_leads(proxy):
+    make_plain(proxy)
+    away = {"Location": "http://live.example.com/"}
+    assert answer(proxy, ask(proxy, HOST, **REAL)[0], 302, **away).status_code == 302
+    # The browser would follow it, and its own header can go along.
+    for headers in ({}, BROWSER):
+        flow, _ = ask(proxy, HOST, **headers)
+        response = answer(proxy, flow, 302, **away)
+        assert response.status_code == 403
+        assert "Location" not in response.headers
+
+
+# --- What the proxy refuses -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        *("evil.example", "evil.example:4000", "127.0.0.1.evil.example:4000", "localhost.evil:1"),
+        *("evil@127.0.0.1:4000", "unlatched-proxy:8080", "192.168.1.2:4000", "", "127.0.0.1:x"),
+        *("0.0.0.0:4000", "127.0.0.2:4000", "app.localhost:4000"),
+    ],
+)
+@pytest.mark.parametrize("headers", [{}, REAL])
+def test_only_our_own_addresses_get_an_answer(proxy, host, headers):
+    # A website can let its own name lead to this computer, and then use the app of the sandbox.
+    flow, recorded = ask(proxy, host, **headers)
+    assert flow.response.status_code == 403
+    assert flow.request.host == "web"  # nobody looked up where the app is
+    assert recorded == []
+    asyncio.run(proxy.responseheaders(flow))
+    proxy.response(flow)
+    assert flow.response.status_code == 403
+    assert Path(proxy.recording.name).read_text() == ""
+    assert proxy.schemes == {}
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:9999", "localhost", "LOCALHOST:4000", "[::1]:4000"])
+def test_people_can_use_another_port_of_their_own_computer(proxy, host):
+    # With `ssh -L`, they choose that port themselves.
+    flow, recorded = ask(proxy, host)
+    assert flow.response is None
+    assert len(recorded) == 1
+
+
+@pytest.mark.parametrize("path", ["@192.0.2.1/x", "http://192.0.2.1/x", "x", "", "*"])
+def test_an_address_that_no_browser_sends_is_refused(proxy, path):
+    flow, recorded = ask(proxy, HOST, path=path)
+    assert flow.response.status_code == 403
+    assert recorded == []
+
+
+# --- Other ways to send a browser away --------------------------------------
+
+AWAY = "http://192.0.2.9/live"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        *(f"0; url={AWAY}", f"0;URL='{AWAY}'", f'5 ; url = "{AWAY}"', f"0, {AWAY}", f"0 {AWAY}"),
+        *(f"0;{AWAY}", "0; url=//192.0.2.9/live", "0; url=\\\\192.0.2.9", f"1.5;url={AWAY}"),
+        "0; url=https://live.example.com/",
+    ],
+)
+def test_a_refresh_can_not_lead_away_either(proxy, value):
+    flow, _ = ask(proxy, HOST)
+    response = answer(proxy, flow, 200, Refresh=value)
+    assert response.status_code == 403
+    assert "Refresh" not in response.headers
+    assert b"blocked" in response.content
+    # A replay doesn't follow it, and has to see the real answer.
+    assert answer(proxy, ask(proxy, HOST, **REAL)[0], 200, Refresh=value).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "value", ["30", "0; url=/login", "0;url=", f"0; url=http://{HOST}/a", "5; url=a?b=http://x.y/"]
+)
+def test_a_refresh_inside_the_app_works(proxy, value):
+    response = answer(proxy, ask(proxy, HOST)[0], 200, Refresh=value)
+    assert (response.status_code, response.headers["Refresh"]) == (200, value)
+
+
+def test_a_refresh_of_an_app_with_https_stays_on_our_address(proxy):
+    make_https(proxy)
+    response = answer(proxy, ask(proxy, HOST)[0], 200, Refresh=f"0; url=https://{HOST}/a")
+    assert response.headers["Refresh"] == f"0; url=http://{HOST}/a"
+
+
+def test_the_page_of_a_blocked_redirect_replaces_the_one_of_the_app(proxy):
+    flow, _ = ask(proxy, HOST)
+    cookies = {"Set-Cookie": "a=1", "Content-Encoding": "gzip", "Transfer-Encoding": "chunked"}
+    response = answer(proxy, flow, 302, Location=AWAY, **cookies)
+    page = response.content.decode()
+    assert "192.0.2.9" in page
+    assert response.headers["Content-Length"] == str(len(page.encode()))
+    assert response.headers["X-Unlatched-Blocked"] == AWAY
+    # The automatic browser may still be able to go on, and then it needs this.
+    assert response.headers["Set-Cookie"] == "a=1"
+    assert "Content-Encoding" not in response.headers
+    assert "Transfer-Encoding" not in response.headers
+
+
+@pytest.mark.parametrize("status", [302, 400], ids=["blocked", "switching to HTTPS"])
+def test_a_page_without_an_end_is_never_kept(proxy, monkeypatch, status):
+    spy_tls(monkeypatch, proxy, True)
+    flow, _ = ask(proxy, HOST)
+    flow.response = SimpleNamespace(
+        status_code=status, headers=Headers({"Location": AWAY}), raw_content=None, stream=None
+    )
+    asyncio.run(proxy.responseheaders(flow))
+    page = page_after(flow, b"from ", b"the app")
+    assert page
+    assert "the app" not in page.replace("the app in the sandbox", "")
+    assert flow.response.headers["Content-Length"] == str(len(page.encode()))
+    # Everything that comes later is dropped too.
+    assert flow.response.stream(b"more") == b""
+    proxy.response(flow)
+    assert not hasattr(flow.response, "content")
+
+
+def test_an_answer_to_head_has_no_page(proxy):
+    flow, _ = ask(proxy, HOST, "HEAD")
+    response = answer(proxy, flow, 302, Location=AWAY)
+    assert response.status_code == 403
+    assert not hasattr(response, "content")
+
+
+# --- A recording that gets too large ----------------------------------------
+
+
+def test_an_app_can_not_fill_the_disk_with_requests(proxy, monkeypatch):
+    monkeypatch.setattr(addon, "MAX_RECORDING", 5000)
+    file = Path(proxy.recording.name)
+    ask(proxy, HOST)
+    assert len(load_recording(file)) == 1
+    for _ in range(100):
+        ask(proxy, HOST, Cookie="x" * 100)
+    ask(proxy, HOST, Cookie="x" * 10**6)
+    assert file.stat().st_size < 5200
+    # A part of it would look like a complete test.
+    with pytest.raises(RecordingError, match="too many"):
+        load_recording(file)
+
+
 def recorded_lines(proxy):
     return [json.loads(line) for line in Path(proxy.recording.name).read_text().splitlines()]
+
+
+def make_plain(proxy):
+    proxy.schemes[proxy.upstream] = "http"
 
 
 def make_https(proxy, host=HOST):
@@ -606,7 +830,7 @@ def test_origin_from_another_part_only_becomes_https_if_that_part_is_https(proxy
 def test_https_header_is_only_sent_on_replays_and_stripped_from_app_answers(proxy):
     make_https(proxy)
     # Replay to HTTPS container gets X-Unlatched-Https: 1.
-    replay_flow, _ = ask(proxy, HOST, **{"X-Unlatched-Replay": "1"})
+    replay_flow, _ = ask(proxy, HOST, **{"X-Unlatched-Replay": SECRET})
     replay_resp = answer(proxy, replay_flow, 200)
     assert replay_resp.headers["X-Unlatched-Https"] == "1"
 
@@ -619,7 +843,7 @@ def test_https_header_is_only_sent_on_replays_and_stripped_from_app_answers(prox
 
     # Plain HTTP container never gets it, even on replay when the app tries to spoof it.
     proxy.schemes[("web", 80)] = "http"
-    plain_replay, _ = ask(proxy, HOST, **{"X-Unlatched-Replay": "1"})
+    plain_replay, _ = ask(proxy, HOST, **{"X-Unlatched-Replay": SECRET})
     plain_resp = answer(proxy, plain_replay, 200, **{"x-unlatched-https": "1"})
     assert "X-Unlatched-Https" not in plain_resp.headers
 

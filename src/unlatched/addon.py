@@ -1,6 +1,7 @@
 """mitmproxy addon. Runs inside the proxy container, so it can't import the rest of unlatched."""
 
 import asyncio
+import hashlib
 import html
 import ipaddress
 import json
@@ -14,11 +15,17 @@ from collections.abc import Iterable
 from contextlib import suppress
 from urllib.parse import urlsplit
 
-REPLAY_HEADER = "X-Unlatched-Replay"
+REPLAY_HEADER = "X-Unlatched-Replay"  # on our own requests, with a secret as its value
+ANSWER_HEADER = "X-Unlatched-Answer"  # on the answers to those, with the same secret
 HTTPS_HEADER = "X-Unlatched-Https"
+BLOCKED_HEADER = "X-Unlatched-Blocked"
 OUR_PATH = "/__unlatched__/"
 REDIRECTS = (301, 302, 303, 307, 308)
 PROBE_TIMEOUT = 2.0
+MAX_RECORDING = 100 * 1024 * 1024  # bytes. A normal run needs about 1 MB
+# What a browser sends as `Host` if it is on this computer. The port can be any, because people
+# choose their own with `ssh -L`. A website can make its own name lead here too, but not these.
+OUR_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?", re.IGNORECASE)
 
 BLOCKED_PAGE = """<!doctype html>
 <title>Blocked by unlatched</title>
@@ -28,6 +35,22 @@ could be your real app.</p>
 <p>The app probably has this address in one of its settings. Stop this run, start again, and
 replace that address when unlatched asks for it.</p>
 """
+
+
+def browser_value(secret: str) -> str:
+    """Return what the automatic browser sends in place of the secret.
+
+    It has pages of the app in it, so it can lose this. That only lets the app keep a request out of
+    the recording. Nobody can work out the secret from it, or make an answer look like ours.
+    """
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def refresh_target(value: str) -> str:
+    """Return the address in a `Refresh` header, such as `0; url=/login`. It can be empty."""
+    found = re.match(r"\s*[\d.]*\s*[;,]?\s*(?:url\s*=\s*)?(['\"]?)(.*)", value, re.I | re.S)
+    quote, target = found.groups()
+    return target.partition(quote)[0] if quote else target
 
 
 def leads_away(location: str, host: str, places: Iterable[str] = ()) -> bool:
@@ -124,6 +147,9 @@ class Unlatched:
         self.network = ipaddress.ip_network(os.environ["UNLATCHED_NETWORK"])
         # Addresses of the app that we looked up and that are in there, each with its name.
         self.checked: dict[tuple[str, int], str] = {}
+        self.secret = os.environ["UNLATCHED_SECRET"]
+        if not self.secret:
+            raise ValueError("without a secret, every request would look like ours")
         self.canary = os.environ["UNLATCHED_CANARY"]
         self.files = {
             "/__unlatched__/canary.txt": ("text/plain; charset=utf-8", self.canary.encode()),
@@ -134,6 +160,7 @@ class Unlatched:
         self._locks: dict[tuple[str, int], asyncio.Lock] = {}
         # Open it now: if we can't record, the proxy must stop instead of losing requests.
         self.recording = open(os.environ["UNLATCHED_RECORDING"], "a", buffering=1)  # noqa: SIM115
+        self.recorded = 0  # bytes
 
     def running(self):
         from mitmproxy import ctx  # only exists inside the proxy container
@@ -176,8 +203,13 @@ class Unlatched:
 
     def record(self, flow, **values):
         """Add what we just learned about a request. `record.py` joins the lines by id."""
-        if flow.metadata["record"]:
-            self.recording.write(json.dumps({"id": flow.id, **values}) + "\n")
+        if not flow.metadata["record"] or self.recorded > MAX_RECORDING:
+            return
+        line = json.dumps({"id": flow.id, **values}) + "\n"
+        self.recorded += len(line)
+        # `record.py` stops the run at this line, because a part looks like a complete test.
+        full = self.recorded > MAX_RECORDING
+        self.recording.write(json.dumps({"id": "full", "full": True}) + "\n" if full else line)
 
     async def find(self, container):
         """Return the address of a container, or None if it is not clear that it is in the sandbox.
@@ -203,16 +235,24 @@ class Unlatched:
 
     async def requestheaders(self, flow):
         # Remember replays, but don't let the app see that this is one.
-        replay = flow.request.headers.pop(REPLAY_HEADER, None) == "1"
-        ours = flow.request.path.startswith(OUR_PATH)
+        sent = flow.request.headers.pop(REPLAY_HEADER, "")
+        replay = sent == self.secret
+        host = flow.request.headers.get("Host", "")
+        refused = ""
+        if not OUR_HOST.fullmatch(host):
+            refused = "unlatched only answers on localhost and 127.0.0.1"
+        elif not flow.request.path.startswith("/"):
+            refused = "unlatched only answers addresses that start with /"
+        ours = bool(refused) or flow.request.path.startswith(OUR_PATH)
         # With this, a browser only asks if a page may send the real request.
         question = "Access-Control-Request-Method" in flow.request.headers
-        record = not (replay or ours or (flow.request.method == "OPTIONS" and question))
-        host = flow.request.headers.get("Host", "")
+        from_us = replay or sent == browser_value(self.secret)
+        record = not (from_us or ours or (flow.request.method == "OPTIONS" and question))
         container = self.places.get(host.lower(), self.upstream)
         https = not ours and self.schemes.get(container) == "https"
         flow.metadata.update(
             replay=replay,
+            refused=refused,
             ours=ours,
             record=record,
             part="",
@@ -261,6 +301,9 @@ class Unlatched:
     def serve_our_file(self, flow):
         from mitmproxy import http  # only exists inside the proxy container
 
+        if flow.metadata["refused"]:
+            flow.response = http.Response.make(403, flow.metadata["refused"])
+            return
         path = flow.request.path.partition("?")[0]
         if path not in self.files:
             flow.response = http.Response.make(404, "unlatched has no such file")
@@ -290,11 +333,14 @@ class Unlatched:
             if not _is_no_use(flow.response):
                 self.schemes.setdefault(container, "http")
             elif await self._check_https(container, had_answer=True):
-                # Tell whoever is waiting to ask again; the next request will use HTTPS.
-                flow.metadata["retry_https"] = True
+                # Tell whoever is waiting to ask again; the next request will use HTTPS. This is
+                # the same as when mitmproxy gets no answer, so without the header of an answer.
+                flow.response.headers.clear()
+                self.replace(flow, 502, "switching to HTTPS", Server="mitmproxy")
                 return
-        # Never let an app forge our marker header.
-        flow.response.headers.pop(HTTPS_HEADER, None)
+        # Never let an app forge our own headers.
+        for name in (HTTPS_HEADER, ANSWER_HEADER, BLOCKED_HEADER):
+            flow.response.headers.pop(name, None)
         if flow.metadata["https"]:
             host = flow.request.headers.get("Host", "").lower()
             own_hosts = {h for h in (host, *self.places) if h}
@@ -303,14 +349,30 @@ class Unlatched:
                     flow.response.headers[name] = _rewrite_scheme(
                         flow.response.headers[name], "https", "http", own_hosts
                     )
+            if refresh := flow.response.headers.get("Refresh"):
+                target = refresh_target(refresh)
+                target_on_http = _rewrite_scheme(target, "https", "http", own_hosts)
+                flow.response.headers["Refresh"] = refresh.replace(target, target_on_http)
         self.record(
             flow,
             status=flow.response.status_code,
             response_headers=list(flow.response.headers.items(multi=True)),
         )
-        if flow.metadata["https"] and flow.metadata["replay"]:
-            flow.response.headers[HTTPS_HEADER] = "1"
-        if self.blocked_redirect(flow) or flow.response.status_code == 101:
+        if flow.metadata["replay"]:
+            # Proof that this comes through our proxy. The browser never gets it, because a script
+            # on a page could read it there.
+            flow.response.headers[ANSWER_HEADER] = self.secret
+            if flow.metadata["https"]:
+                flow.response.headers[HTTPS_HEADER] = "1"
+        if (location := self.blocked_redirect(flow)) is not None:
+            print(f"blocked a redirect to {location}", flush=True)
+            for name in ("Location", "Refresh", "Content-Encoding", "Transfer-Encoding"):
+                flow.response.headers.pop(name, None)
+            flow.response.headers[BLOCKED_HEADER] = location  # see browser.py
+            page = BLOCKED_PAGE.format(target=html.escape(location))
+            self.replace(flow, 403, page, Content_Type="text/html; charset=utf-8")
+            return
+        if flow.response.status_code == 101:
             return
         # Without this, mitmproxy waits for the whole response and live updates never arrive.
         scanner = flow.metadata["scanner"] = Scanner(self.canary)
@@ -322,27 +384,24 @@ class Unlatched:
 
         flow.response.stream = pass_on
 
+    def replace(self, flow, status, page, **headers):
+        """Send this page and not the one of the app. That one can be endless, so never keep it."""
+        content = page.encode()
+        flow.response.status_code = status
+        flow.response.reason = "Blocked" if status == 403 else "Bad Gateway"
+        headers = {"Content_Type": "text/plain; charset=utf-8", **headers}
+        for name, value in headers.items():
+            flow.response.headers[name.replace("_", "-")] = value
+        flow.response.headers["Content-Length"] = str(len(content))
+        # An answer to HEAD never has a page.
+        waiting = flow.metadata["page"] = [] if flow.request.method == "HEAD" else [content]
+        flow.response.stream = lambda chunk: waiting.pop() if waiting else b""
+
     def response(self, flow):
-        if flow.metadata.get("retry_https"):
-            flow.response.status_code = 502
-            flow.response.reason = "Bad Gateway"
-            flow.response.headers.clear()
-            flow.response.headers["Server"] = "mitmproxy"
-            flow.response.headers["Content-Type"] = "text/plain; charset=utf-8"
-            flow.response.text = "switching to HTTPS"
-            return
         self.finish(flow)
-        location = self.blocked_redirect(flow)
-        if location is not None:
-            print(f"blocked a redirect to {location}", flush=True)
-            page = BLOCKED_PAGE.format(target=html.escape(location))
-            flow.response.status_code = 403
-            flow.response.headers.pop("Location")
-            flow.response.headers["Content-Type"] = "text/html; charset=utf-8"
-            # The automatic browser may be able to use that address (see browser.py).
-            flow.response.headers["X-Unlatched-Blocked"] = location
-            flow.response.headers.pop("Content-Encoding", None)
-            flow.response.text = page
+        # Without a page of the app, there was nothing to replace while it came in.
+        if waiting := flow.metadata.get("page"):
+            flow.response.content = waiting.pop()
 
     async def error(self, flow):
         # For example when the browser closes a page that still gets live updates.
@@ -365,11 +424,12 @@ class Unlatched:
 
     def blocked_redirect(self, flow):
         """Return where this response leads, if that is outside the sandbox."""
-        location = flow.response.headers.get("Location")
-        if location is None or flow.metadata["replay"] or flow.metadata["ours"]:
+        if flow.metadata["replay"] or flow.metadata["ours"]:
             return None
         host = flow.request.headers.get("Host", "")
-        return location if leads_away(location, host, self.places) else None
+        refresh = map(refresh_target, flow.response.headers.get_all("Refresh"))
+        targets = [*flow.response.headers.get_all("Location"), *refresh]
+        return next((t for t in targets if leads_away(t, host, self.places)), None)
 
 
 # mitmproxy looks for this name. The tests import this file without a proxy around it.

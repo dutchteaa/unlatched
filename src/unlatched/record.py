@@ -20,6 +20,10 @@ LOGGED_IN = "logged in"
 AFTER_LOGOUT = "after logout"
 
 
+class RecordingError(Exception):
+    """The recording can't be used. The message is shown to the user."""
+
+
 @dataclass(frozen=True)
 class Exchange:
     """One request and what the app answered. Bodies are never recorded."""
@@ -82,6 +86,11 @@ def load_recording(path: Path) -> list[Exchange]:
             # The proxy can be in the middle of writing the last line.
             if line.endswith("\n"):
                 values = json.loads(line)
+                if values.get("full"):
+                    raise RecordingError(
+                        "The app sent or got too many requests to keep them all, so we can't test "
+                        "it. This can happen if a page keeps asking for something."
+                    )
                 requests.setdefault(values.pop("id"), {}).update(values)
 
     known = {f.name for f in fields(Exchange)}

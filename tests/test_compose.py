@@ -18,6 +18,7 @@ from unlatched.compose import (
     BuiltImage,
     ComposeError,
     add_dns,
+    add_limits,
     add_proxy,
     build_sandbox,
     check_files,
@@ -1082,7 +1083,7 @@ def test_the_dns_server_has_no_way_out(build, tmp_path):
 
 def test_every_other_container_uses_our_dns_server(build, tmp_path):
     compose = with_dns(with_proxy(build(others={"db": {"image": "x"}}), tmp_path), tmp_path)
-    services = use_dns(compose, ip_interface("172.18.0.2/16"))["services"]
+    services = use_dns(compose, ip_interface("172.18.0.2/16"), "s3cret")["services"]
     asks = {name: service.get("dns") for name, service in services.items()}
     # Also the proxy. It is on a normal network too, so any other DNS server could know the live
     # app of the user, and that can have the same name as the one in the sandbox.
@@ -1095,10 +1096,44 @@ def test_every_other_container_uses_our_dns_server(build, tmp_path):
     assert services["unlatched-proxy"]["dns_search"] == ["."]
 
 
+GB = 1024**3
+
+
+@pytest.mark.parametrize("memory", [2 * GB, 16 * GB])
+def test_no_container_can_use_up_this_computer(build, tmp_path, memory):
+    compose = with_dns(with_proxy(build(others={"db": {"image": "x"}}), tmp_path), tmp_path)
+    services = add_limits(compose, memory)["services"]
+    assert set(services) == set(compose["services"])
+    for service in services.values():
+        assert 0 < service["mem_limit"] < memory
+        assert service["pids_limit"] >= 4096  # some databases don't start with less
+        # Also if Docker normally sends logs somewhere else. The user can read these.
+        assert service["logging"]["driver"] == "json-file"
+        assert service["logging"]["options"]["max-size"]
+    # A heavy app has to fit.
+    assert services["web"]["mem_limit"] == services["db"]["mem_limit"] >= memory * 0.7
+    # The proxy keeps an upload in its memory.
+    assert services["unlatched-proxy"]["mem_limit"] == min(2 * GB, services["web"]["mem_limit"])
+
+
+def test_our_own_containers_have_as_little_power_as_possible(build, tmp_path):
+    services = with_dns(with_proxy(build(), tmp_path), tmp_path)["services"]
+    for name in ("unlatched-proxy", "unlatched-dns"):
+        assert services[name]["cap_drop"] == ["ALL"]
+        assert services[name]["security_opt"] == ["no-new-privileges:true"]
+
+
 def test_the_proxy_knows_the_network_of_the_app(build, tmp_path):
     compose = with_dns(with_proxy(build(), tmp_path), tmp_path)
-    proxy = use_dns(compose, ip_interface("172.18.0.2/16"))["services"]["unlatched-proxy"]
+    proxy = use_dns(compose, ip_interface("172.18.0.2/16"), "s3cret")["services"]["unlatched-proxy"]
     assert proxy["environment"]["UNLATCHED_NETWORK"] == "172.18.0.0/16"
+    assert proxy["environment"]["UNLATCHED_SECRET"] == "s3cret"
+    assert "s3cret" not in str(
+        {
+            **use_dns(compose, ip_interface("172.18.0.2/16"), "s3cret")["services"],
+            "unlatched-proxy": None,
+        }
+    )
     assert proxy["environment"]["UNLATCHED_UPSTREAM"] == "web:80"
     # Otherwise it connects by name, before we could look at the address.
     assert "connection_strategy=lazy" in proxy["command"]

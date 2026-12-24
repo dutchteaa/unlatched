@@ -33,6 +33,7 @@ PROXY_IMAGE = (
     "mitmproxy/mitmproxy@sha256:1287b9c8624fb66542863408db36775f990404ad3963df85557ad430057e7687"
 )
 MAX_FILE_SIZE = 1024 * 1024
+PROXY_MEMORY = 2 * 1024**3
 # Mail, SSH, DNS, message queues and databases.
 NOT_A_WEBSITE = {21, 22, 25, 53, 143, 465, 587, 993, 1433, 1883, 2222, 3306, 5432, 5672, 6379}
 NOT_A_WEBSITE |= {8883, 9092, 11211, 27017}
@@ -787,7 +788,8 @@ def add_proxy(
         ],
         "networks": {APP_NETWORK: {}, OUTSIDE_NETWORK: {}},
         "dns_search": ["."],
-        "cap_drop": DROPPED_CAPABILITIES,
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
         "labels": labels,
     }
     return {
@@ -826,25 +828,45 @@ def add_dns(compose: dict, *, run_id: str, script: Path, notes: Path, user: str)
         ],
         "networks": {APP_NETWORK: {}},
         "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
         "labels": {LABEL: run_id},
     }
     return {**compose, "services": {**compose["services"], DNS_SERVICE: dns}}
 
 
-def use_dns(compose: dict, address: IPv4Interface) -> dict:
+def add_limits(compose: dict, memory: int) -> dict:
+    """Return the compose file with limits, so no container can use up this computer.
+
+    They are wide, because heavy apps have to start too. `memory` is what this computer has.
+    """
+    most = memory * 3 // 4
+    services = {}
+    for name, service in compose["services"].items():
+        services[name] = {
+            **service,
+            # The proxy keeps an upload in its memory. Without a limit, an app could fill it.
+            "mem_limit": min(PROXY_MEMORY, most) if name == PROXY_SERVICE else most,
+            "pids_limit": 8192,  # programs and threads together
+            "logging": {"driver": "json-file", "options": {"max-size": "50m"}},
+        }
+    return {**compose, "services": services}
+
+
+def use_dns(compose: dict, address: IPv4Interface, secret: str) -> dict:
     """Let all other containers ask our DNS server. They still find each other through Docker.
 
     Also the proxy. That one is on a normal network too, and a DNS server there can know the live
     app of the user by the same name. It also gets to know the network of the app, and it never
-    connects to anything outside that.
+    connects to anything outside that. With the secret of this run, it knows our own requests, and
+    we know its answers.
     """
     services = {
         name: service if name == DNS_SERVICE else {**service, "dns": [str(address.ip)]}
         for name, service in compose["services"].items()
     }
     proxy = services[PROXY_SERVICE]
-    environment = {**proxy["environment"], "UNLATCHED_NETWORK": str(address.network)}
-    services[PROXY_SERVICE] = {**proxy, "environment": environment}
+    ours = {"UNLATCHED_NETWORK": str(address.network), "UNLATCHED_SECRET": secret}
+    services[PROXY_SERVICE] = {**proxy, "environment": {**proxy["environment"], **ours}}
     return {**compose, "services": services}
 
 
