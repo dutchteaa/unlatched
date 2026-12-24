@@ -159,6 +159,15 @@ def test_an_https_address_that_does_not_load_is_named_when_nobody_gets_in(monkey
     visitor.missing, visitor.not_loaded = set(), {"https://127.0.0.1:4000/app.js"}
     monkeypatch.setattr(browser.Visitor, "find_a_way_in", lambda self: {"ok": False, "why": "no"})
     assert "https://127.0.0.1:4000/app.js" in visitor.enter()["why"]
+    # An app can also send everyone to its other port, and then not even the start page opens.
+    visitor.open = lambda address: False
+    why = visitor.before()["why"]
+    assert why.startswith("the start page did not open")
+    assert "https://127.0.0.1:4000/app.js" in why
+    assert "--port" in why
+    # Not if we already use the right one.
+    visitor.https = ["127.0.0.1:4000"]
+    assert "--port" not in visitor.before()["why"]
 
 
 def test_a_part_that_a_page_asks_for_with_https_is_remembered():

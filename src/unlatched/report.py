@@ -493,8 +493,8 @@ def _details(report: Report) -> list[str]:
     ]
     if report.https:
         lines.append(
-            "The app speaks HTTPS itself. The sandbox does that part, so its own address and the "
-            "commands here start with http://"
+            "The app speaks HTTPS itself. The sandbox takes care of that, so the commands here "
+            "start with http://"
         )
     if report.not_loaded:
         more = len(report.not_loaded) - 3

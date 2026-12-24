@@ -528,7 +528,7 @@ class Visitor:
         """Open everything that is meant for people without an account."""
         self.deadline = time.monotonic() + 60
         if not self.open("/"):
-            return {"ok": False, "why": "the start page did not open"}
+            return {"ok": False, "why": self.explain("the start page did not open")}
         title, start, public = self.page.title(), self.page.url, []
         setup = self.in_setup()
         for pattern in (LOG_IN, SIGN_UP):
@@ -604,12 +604,8 @@ class Visitor:
 
     def enter(self) -> dict:
         answer = self.find_a_way_in()
-        if not answer["ok"] and self.missing:
-            needs = ", ".join(sorted(self.missing))
-            answer["why"] += f". Its pages also need {needs}, which is not in the compose file"
-        if not answer["ok"] and self.not_loaded:
-            needs = min(self.not_loaded)
-            answer["why"] += f". Its pages also need {needs}, and https:// doesn't work there"
+        if not answer["ok"]:
+            answer["why"] = self.explain(answer["why"])
         # The app itself can also have forms that ask for a code, and those would save this one.
         self.setup_code = ""
         if self.changed:
@@ -617,6 +613,17 @@ class Visitor:
             if answer["ok"]:
                 answer["how"] += ", and chose a new password"
         return answer
+
+    def explain(self, why: str) -> str:
+        """Add the addresses that didn't work, because one of those can be the reason."""
+        if self.missing:
+            needs = ", ".join(sorted(self.missing))
+            why += f". Its pages also need {needs}, which is not in the compose file"
+        if self.not_loaded:
+            why += f". It needs {min(self.not_loaded)}, and https:// doesn't work in the sandbox"
+            if not self.https:
+                why += ". If the app has another port for HTTPS, choose that one with --port"
+        return why
 
     def find_a_way_in(self) -> dict:
         self.deadline = time.monotonic() + 180
