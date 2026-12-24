@@ -20,7 +20,9 @@ from unlatched import cli, run, sandbox
 from unlatched.automatic import SetupCode
 from unlatched.classify import Verdict
 from unlatched.cli import app
+from unlatched.compare import ReportError
 from unlatched.compose import ComposeError
+from unlatched.record import RecordingError
 from unlatched.report import to_json
 from unlatched.run import Options, run_app, tunnel_command
 
@@ -92,6 +94,80 @@ def test_unexpected_errors_and_closed_input_exit_with_2(compose_file, monkeypatc
 def test_text_from_an_app_can_not_control_the_terminal(capsys):
     cli.Prompts().show("caf\u00e9 \x1b[31mred\x07\x9b\n\tnext")
     assert capsys.readouterr().out == "café [31mred\n\tnext\n"
+
+
+def test_no_prompt_or_error_can_control_the_terminal(monkeypatch, tmp_path):
+    # Settings and messages come from the compose file, and the user has to decide with these.
+    bad, shown = "\x1b]0;TITLE\x07\x1b[2J\x9b", []
+
+    def prompt(text, default=None, **options):
+        shown.append(f"{text}{default}")
+        return default if default is not None else ""
+
+    monkeypatch.setattr(cli.typer, "prompt", prompt)
+    monkeypatch.setattr(cli.typer, "confirm", lambda text: shown.append(text))
+    prompts = cli.Prompts()
+    # Pressing Enter still gives the real value, also if we can't show all of it.
+    assert prompts.ask(f"Use{bad}", f"value{bad}") == f"value{bad}"
+    prompts.confirm(f"Sure{bad}?")
+    prompts.wait(f"Enter{bad}")
+    assert len(shown) == 3
+    assert all(text.isprintable() for text in shown)
+
+    errors = [ComposeError, sandbox.SandboxError, ReportError, RecordingError, RuntimeError]
+    for error in errors:
+
+        def fails(*args, error=error):
+            raise error(f"wrong{bad}")
+
+        monkeypatch.setattr(cli, "run_app", fails)
+        result = CliRunner().invoke(app, ["a.yml", "--yes"])
+        assert result.exit_code == 2
+        assert "wrong" in result.output
+        assert not set(result.output) & set(bad[:1] + "\x07\x9b")
+
+    def full(*args):
+        raise OSError(28, f"No space{bad}")
+
+    monkeypatch.setattr(cli, "run_app", lambda *args: SimpleNamespace(found=True))
+    monkeypatch.setattr(cli, "save_report", full)
+    result = CliRunner().invoke(app, ["a.yml", "--yes", "--output", str(tmp_path)])
+    assert "No space" in result.output
+    assert "\x1b" not in result.output
+
+
+def test_an_error_without_a_text_is_explained(monkeypatch, tmp_path):
+    def swapped(*args):
+        raise OSError(None, None)
+
+    monkeypatch.setattr(cli, "run_app", lambda *args: SimpleNamespace(found=True))
+    monkeypatch.setattr(cli, "save_report", swapped)
+    result = CliRunner().invoke(app, ["a.yml", "--yes", "--output", str(tmp_path)])
+    assert "None" not in result.output
+    assert "folder changed" in result.output
+    assert result.exit_code == 1
+
+
+TALKS = """
+from unlatched import cli
+def run_app(*args):
+    for _ in range(50):
+        cli.typer.echo("x" * 10000)
+cli.run_app = run_app
+cli.app(["a.yml", "--yes"])
+"""
+
+
+@pytest.mark.parametrize("closed", [["stdout"], ["stdout", "stderr"]])
+def test_output_that_nobody_reads_is_a_failure(closed):
+    # As with `| head`, or when the terminal closes. A 1 would mean that something was found.
+    pipe = subprocess.PIPE
+    with subprocess.Popen([sys.executable, "-c", TALKS], stdout=pipe, stderr=pipe) as process:
+        for name in closed:
+            getattr(process, name).close()
+        assert process.wait(30) == 2
+        if "stderr" not in closed:
+            assert b"Traceback" not in process.stderr.read()
 
 
 def test_a_report_that_can_not_be_saved_does_not_hide_the_result(monkeypatch, tmp_path):
@@ -172,6 +248,7 @@ def test_clean_says_what_it_does_not_remove(monkeypatch, state_dir):
     assert removed == ["0123456789ab"]
     assert "live, live-data" in result.output
     assert "not removed" in result.output
+    assert "another user" in result.output
     # Not if you ask for one run.
     result = CliRunner().invoke(app, ["clean", "0123456789ab"], input="n\n")
     assert "live" not in result.output

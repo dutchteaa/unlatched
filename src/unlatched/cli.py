@@ -1,12 +1,13 @@
 """Commands and prompts."""
 
 import contextlib
+import os
 import signal
 import sys
 import traceback
 from importlib.metadata import version
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import typer
 from typer.core import TyperGroup
@@ -14,6 +15,7 @@ from typer.core import TyperGroup
 from unlatched import sandbox
 from unlatched.compare import ReportError, load_report
 from unlatched.compose import ComposeError
+from unlatched.record import RecordingError
 from unlatched.report import save_report
 from unlatched.run import STOP_SIGNALS, Options, clean_up, ignore_signals, run_app
 from unlatched.sandbox import SandboxError, printable
@@ -30,13 +32,15 @@ class Prompts:
         typer.echo(printable(text))
 
     def confirm(self, question: str) -> bool:
-        return self.yes or typer.confirm(question)
+        return self.yes or typer.confirm(printable(question))
 
     def ask(self, question: str, default: str) -> str:
-        return typer.prompt(question, default=default)
+        shown = printable(default)
+        answer = typer.prompt(printable(question), default=shown)
+        return default if answer == shown else answer
 
     def wait(self, text: str) -> None:
-        typer.prompt(text, default="", show_default=False, prompt_suffix="")
+        typer.prompt(printable(text), default="", show_default=False, prompt_suffix="")
 
 
 # --- Being stopped ----------------------------------------------------------
@@ -64,17 +68,29 @@ def _exit_codes():
     try:
         with _stoppable():
             yield
-    except (ComposeError, SandboxError, ReportError) as error:
-        typer.echo(f"\n{printable(str(error))}", err=True)
-        raise typer.Exit(2) from None
+    except (ComposeError, SandboxError, ReportError, RecordingError) as error:
+        _fail(str(error))
     except (KeyboardInterrupt, typer.Abort):
-        typer.echo("\nStopped.", err=True)
-        raise typer.Exit(2) from None
+        _fail("Stopped.")
     except typer.Exit:
         raise
+    except BrokenPipeError:
+        _fail("Stopped, because nobody reads the output anymore.")
     except Exception:
-        traceback.print_exc()
-        raise typer.Exit(2) from None
+        _fail(traceback.format_exc())
+
+
+def _fail(why: str) -> NoReturn:
+    try:
+        typer.echo(f"\n{printable(why)}", err=True)
+        sys.stdout.flush()
+    except OSError:
+        # The terminal is closed, or the other side of a `|` is gone. Python would try once more at
+        # the end, and then stop with another code.
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        for output in (1, 2):
+            os.dup2(nowhere, output)
+    raise typer.Exit(2) from None
 
 
 # --- Commands ---------------------------------------------------------------
@@ -157,9 +173,11 @@ def run(
         report = run_app(compose_file, Prompts(yes), options)
         try:
             saved = " and ".join(map(str, save_report(report, output)))
-            typer.echo(f"\nSaved as {saved}")
         except OSError as error:
-            typer.echo(f"\nCould not save the report: {error}", err=True)
+            why = str(error) if error.strerror else "the folder changed at the same moment"
+            typer.echo(f"\nCould not save the report: {printable(why)}", err=True)
+        else:
+            typer.echo(f"\nSaved as {printable(saved)}")
         if report.found:
             raise typer.Exit(1)
         if report.too_little or report.crashed or report.not_loaded:
@@ -185,8 +203,8 @@ def clean(
                 typer.echo(f"Removed {found}.")
         if run_id is None and (others := sandbox.not_ours()):
             typer.echo(
-                "These were not removed, because they have a label of unlatched but may be a real "
-                f"app of yours: {printable(', '.join(others))}"
+                "These were not removed. They have a label of unlatched, but they may be a real "
+                f"app of yours, or a run by another user: {printable(', '.join(others))}"
             )
 
 
