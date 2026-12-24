@@ -756,6 +756,7 @@ def to_json(report: Report) -> str:
 
 def save_report(report: Report, folder: Path) -> list[Path]:
     """Save the report next to the user's own files, readable only by them."""
+    folder.mkdir(parents=True, exist_ok=True)
     files = {"unlatched-report.md": to_markdown, "unlatched-report.json": to_json}
     paths = []
     for name, write in files.items():
@@ -764,7 +765,6 @@ def save_report(report: Report, folder: Path) -> list[Path]:
 
 
 def save_private(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(mode=0o600)
     path.write_text(text)
     return path

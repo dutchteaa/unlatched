@@ -170,7 +170,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *private_values(built.compose),
             *parsed.test_env.items(),
             *(("folder", part) for part in (compose_file.absolute().parent.name, project_name)),
-            *(("container", name) for name in own_names(compose)),
+            *(("container", name) for name in own_names(built.compose)),
         ]
         test = _Test(
             *(person, run_id, port, canary, options, logins, own_names(compose), images, parts),
@@ -507,6 +507,7 @@ class _Test:
             changed = sorted({change.key for change in self.changes})
             facts = Facts(sandbox.versions(), images, changed)
             text = help_text(facts, why, browser.steps, private)
+            self.options.output.mkdir(parents=True, exist_ok=True)
             path = save_private(self.options.output / NAME, text)
         except Exception:  # whatever goes wrong here, the user has to see the real problem
             self.person.show(f"\nCould not save {NAME}.")
