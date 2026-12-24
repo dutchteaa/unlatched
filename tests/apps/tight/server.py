@@ -274,8 +274,5 @@ server = ThreadingHTTPServer(("", 8443 if HTTPS else 8000), Handler)
 if HTTPS:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain("/srv/test-only-cert.pem", "/srv/test-only-key.pem")
-    # Not while accepting a connection, because then one silent visitor stops everyone.
-    server.socket = context.wrap_socket(
-        server.socket, server_side=True, do_handshake_on_connect=False
-    )
+    server.socket = context.wrap_socket(server.socket, server_side=True)
 server.serve_forever()
