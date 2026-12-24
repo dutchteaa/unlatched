@@ -10,6 +10,7 @@ import pytest
 from conftest import CANARY, container, docker
 
 from unlatched import sandbox
+from unlatched.addon import request_value
 from unlatched.record import load_recording
 
 pytestmark = pytest.mark.docker
@@ -53,7 +54,9 @@ def test_passwords_and_pages_are_not_recorded(tiny):
 
 def test_startup_and_replays_are_not_recorded(tiny):
     run_id, url = tiny
-    httpx.get(f"{url}/replayed", headers={"X-Unlatched-Replay": sandbox.secret(run_id)})
+    httpx.get(
+        f"{url}/replayed", headers={"X-Unlatched-Replay": request_value(sandbox.secret(run_id))}
+    )
     httpx.get(f"{url}/marker")
     assert recorded(run_id, "/marker")
     paths = [e.path for e in load_recording(sandbox.recording_file(run_id))]

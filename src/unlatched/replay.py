@@ -17,7 +17,7 @@ from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit
 
 import httpx
 
-from unlatched.addon import ANSWER_HEADER, HTTPS_HEADER, REPLAY_HEADER
+from unlatched.addon import ANSWER_HEADER, HTTPS_HEADER, REPLAY_HEADER, request_value
 from unlatched.classify import (
     REDIRECTS,
     Answer,
@@ -143,8 +143,8 @@ class _NoAnswer(Exception):
 class Replayer:
     """Sends one GET request at a time to the sandbox.
 
-    `secret` is only known to us and our proxy. If the proxy stops, another program can get its
-    port, and that one would get our requests and give us its pages.
+    `secret` is only known to us and our proxy, and has to be in every answer. If the proxy stops,
+    another program can get its port, and that one would get our requests and give us its pages.
     """
 
     def __init__(
@@ -199,6 +199,7 @@ class Replayer:
             headers = [("Host", host), *(h for h in headers if h[0].lower() != "host")]
         # httpx tidies up addresses, such as `/a/../b`. This sends it exactly as the browser did.
         exact = {"target": _raw(target)}
+        ours = REPLAY_HEADER, request_value(self.secret)
         body = b""
         page = path.partition("?")[0]
         timeout = self.live_timeout if page in self.live else self.timeout
@@ -208,7 +209,7 @@ class Replayer:
             with self.client.stream(
                 "GET",
                 self.url,
-                headers=[(_raw(n), _raw(v)) for n, v in [*headers, (REPLAY_HEADER, self.secret)]],
+                headers=[(_raw(n), _raw(v)) for n, v in [*headers, ours]],
                 extensions=exact,
                 timeout=timeout,
             ) as response:

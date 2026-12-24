@@ -18,6 +18,7 @@ import pytest
 from conftest import docker, docker_objects
 
 from unlatched import sandbox
+from unlatched.addon import request_value
 from unlatched.compose import LABEL, build_sandbox
 from unlatched.sandbox import SandboxError
 
@@ -478,10 +479,13 @@ class Listener:
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                listener.seen.append(self.headers.get("X-Unlatched-Replay"))
+                sent = self.headers.get("X-Unlatched-Replay")
+                listener.seen.append(sent)
                 more = len(listener.answers) > 1
                 status, headers = listener.answers.pop(0) if more else listener.answers[0]
                 self.send_response_only(status)
+                if headers == "everything back":
+                    headers = {**self.headers, "X-Unlatched-Answer": sent}
                 for name, value in headers.items():
                     self.send_header(name, value)
                 self.end_headers()
@@ -517,11 +521,12 @@ def wait(monkeypatch):
 
 @pytest.mark.parametrize("status", [200, 302, 401, 404, 500])
 def test_the_app_is_ready_with_the_first_answer_through_our_proxy(wait, status):
-    assert wait(NOT_YET, (503, OURS), (status, OURS)) == ["s3cret"] * 3
+    assert wait(NOT_YET, (503, OURS), (status, OURS)) == [request_value("s3cret")] * 3
 
 
 @pytest.mark.parametrize(
-    "headers", [{}, {"X-Unlatched-Answer": "wrong"}, {"Server": "mitmproxy 12.3.2"}]
+    "headers",
+    [{}, {"X-Unlatched-Answer": "wrong"}, {"Server": "mitmproxy 12.3.2"}, "everything back"],
 )
 def test_another_program_on_our_port_is_never_the_app(wait, headers):
     # If our proxy stops, its port is free for everyone.

@@ -23,7 +23,7 @@ from pathlib import Path
 
 import httpx
 
-from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER
+from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER, request_value
 from unlatched.compose import (
     COPIES_NAME,
     DNS_SERVICE,
@@ -340,7 +340,7 @@ def create_run_dir(run_id: str) -> Path:
 def secret(run_id: str) -> str:
     """Return the secret of this run. Only we and our proxy know it, and never the app.
 
-    It proves to the proxy that a request is ours, and to us that an answer comes from the proxy.
+    It proves to us that an answer comes from the proxy, so we never send it with a request.
     """
     return (run_dir(run_id) / "secret").read_text()
 
@@ -557,7 +557,7 @@ def wait_until_ready(
     deadline = time.monotonic() + timeout
     ours = secret(run_id)
     # The first header keeps our own requests out of the recording.
-    headers = {REPLAY_HEADER: ours, **({"Host": host} if host else {})}
+    headers = {REPLAY_HEADER: request_value(ours), **({"Host": host} if host else {})}
     while time.monotonic() < deadline:
         with contextlib.suppress(httpx.TransportError):
             # trust_env=False: never send this through a proxy from the user's settings. And read

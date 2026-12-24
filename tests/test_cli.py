@@ -234,7 +234,9 @@ def test_pages_that_did_not_load_completely_are_a_failure(monkeypatch, tmp_path)
 
 def test_a_run_that_was_cut_short_is_a_failure(monkeypatch, tmp_path):
     for results, code in (([FINE], 2), ([LEAK], 1)):
-        monkeypatch.setattr(cli, "run_app", lambda *args, r=results: report(r, cut_short=True))
+        monkeypatch.setattr(
+            cli, "run_app", lambda *args, r=results: report(r, not_complete=["the time was up"])
+        )
         args = ["a.yml", "--yes", "--output", str(tmp_path)]
         assert CliRunner().invoke(app, args).exit_code == code
 
