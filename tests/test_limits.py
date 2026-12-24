@@ -3,6 +3,7 @@
 import contextlib
 import sys
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,7 @@ from unlatched.classify import Answer, is_listing, same_page
 from unlatched.compose import local_address
 from unlatched.record import LOGGED_IN, Phase
 from unlatched.replay import (
+    TIME_IS_UP,
     Replayer,
     TimeLimit,
     _removes_cookie,
@@ -86,10 +88,13 @@ def run_all_checks(web, limit):  # noqa: F811
 
 def test_nothing_more_is_tested_when_the_time_is_up(web):  # noqa: F811
     limit = TimeLimit(0)
-    first, _, others = run_all_checks(web, limit)
+    first, replayer, others = run_all_checks(web, limit)
     assert first.results == []
     assert others == [[], 0]
     assert limit.cut_short
+    # We never looked for private pages, so we can't say that there are none.
+    assert check_after_logout(replayer, first, [get("/logout")]).not_tested == TIME_IS_UP
+    assert check_login_headers(replayer, first, ["bob"], canary=CANARY).not_tested == TIME_IS_UP
 
 
 def test_what_was_not_reached_is_not_called_closed(web):  # noqa: F811
@@ -100,9 +105,13 @@ def test_what_was_not_reached_is_not_called_closed(web):  # noqa: F811
     limit.end = 0
     look_again(replayer, first)
     assert not first.session_ended
-    assert check_after_logout(replayer, first, [get("/logout")]).not_tested
-    assert check_other_account(replayer, first, [get("/me", COOKIE)], canary=CANARY).not_tested
-    assert check_login_headers(replayer, first, ["bob"], canary=CANARY).not_tested
+    first.protected[0] = replace(first.protected[0], has_canary=True)
+    for check in (
+        check_after_logout(replayer, first, [get("/logout")]),
+        check_other_account(replayer, first, [get("/me", COOKIE)], canary=CANARY),
+        check_login_headers(replayer, first, ["bob"], canary=CANARY),
+    ):
+        assert check.not_tested == TIME_IS_UP
     assert limit.cut_short
 
 
@@ -120,6 +129,15 @@ def test_the_user_can_take_as_long_as_they_want(state_dir, monkeypatch):
     visitor = ByHand(person, Recording("0123456789ab"), 4000, CANARY, limit=limit)
     visitor.use_the_app()
     visitor.log_out()
+    assert limit.left > 0.05
+
+
+def test_time_for_a_question_before_the_first_step_does_not_count(state_dir):
+    limit = TimeLimit(0.2)
+    person = FakePerson()
+    person.confirm = lambda question: time.sleep(0.4) or True
+    way_out = "http://localhost:3000"
+    ByHand(person, Recording("0123456789ab"), 4000, CANARY, way_out, limit=limit).use_the_app()
     assert limit.left > 0.05
 
 
@@ -183,5 +201,6 @@ def test_the_browser_stops_when_the_time_of_the_run_is_up(tmp_path, monkeypatch)
     limit = TimeLimit()
     with slow_browser(tmp_path, monkeypatch, limit) as (browser, removed):
         limit.end = time.monotonic() + 0.3
-        assert not browser.do("slow")["ok"]
+        for command in ("slow", "fast"):
+            assert browser.do(command) == {"ok": False, "why": TIME_IS_UP}
         assert limit.cut_short and removed

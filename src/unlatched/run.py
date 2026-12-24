@@ -725,7 +725,9 @@ class ByHand:
             self.person.show()
             _show_other_place(self.person, self.way_out)
             self.person.show("So this test may not work well in your own browser.")
-            if not self.person.confirm("Go on anyway?"):
+            with self.limit.paused():
+                go_on = self.person.confirm("Go on anyway?")
+            if not go_on:
                 raise KeyboardInterrupt
         url = f"http://127.0.0.1:{self.port}"
         self.person.show(f"\nThe app is ready. Open {url}")

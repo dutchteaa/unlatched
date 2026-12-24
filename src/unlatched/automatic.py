@@ -336,12 +336,14 @@ class AutomaticBrowser:
             # still use the app, while we think that it is someone else.
             self.limit.cut_short |= not self.limit.left
             self.remove()
-            return {"ok": False, "why": "the automatic browser stopped, because it took too long"}
+            why = "the automatic browser stopped, because it took too long"
+            return {"ok": False, "why": self.limit.why(why)}
         except (OSError, ValueError):  # it is gone, or we stopped it ourselves
             line = ""
         if not line:
             details = self.log.read_text()[-500:].strip()
-            return {"ok": False, "why": f"the automatic browser stopped. {details}".strip()}
+            why = f"the automatic browser stopped. {details}".strip()
+            return {"ok": False, "why": self.limit.why(why)}
         return json.loads(line)
 
     def _read(self) -> None:

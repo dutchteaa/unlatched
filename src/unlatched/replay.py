@@ -73,6 +73,9 @@ LOGOUT = re.compile(r"(?<![a-z])(log|sign)[-_]?(out|off)(?![a-z])", re.IGNORECAS
 Recorded = dict[Phase, list[Exchange]]
 
 
+TIME_IS_UP = "the time for this test was up"
+
+
 class TimeLimit:
     """How long one run may test an app. The time that we wait for the user doesn't count.
 
@@ -94,6 +97,10 @@ class TimeLimit:
                 self.cut_short = True
                 return
             yield thing
+
+    def why(self, reason: str) -> str:
+        """Return why a check tested nothing. If the time was up, that is the real reason."""
+        return TIME_IS_UP if self.cut_short else reason
 
     @contextmanager
     def paused(self):
@@ -686,7 +693,8 @@ def check_after_logout(
 ) -> LogoutCheck:
     """Request private pages with the credentials from before the logout."""
     if not first.private:
-        return LogoutCheck(not_tested="no page was found that is protected by the login")
+        why = replayer.limit.why("no page was found that is protected by the login")
+        return LogoutCheck(not_tested=why)
     logout = next((e for e in after if _is_logout_request(e)), None)
     if logout is None:
         return LogoutCheck(not_tested="no logout request was recorded")
@@ -708,7 +716,7 @@ def check_after_logout(
             if page.session.authorization:
                 check.credential = "Authorization"
     if not check.tested:
-        check.not_tested = "the private pages did not answer"
+        check.not_tested = replayer.limit.why("the private pages did not answer")
     return check
 
 
@@ -768,7 +776,7 @@ def check_other_account(
     """
     session = Session(second)
     if not _gets_in(replayer, first, second, session):
-        why = "could not use the session of the second account"
+        why = replayer.limit.why("could not use the session of the second account")
         return OtherAccountCheck(not_tested=why)
 
     shared = any(e.canary_received for e in second)
@@ -796,7 +804,7 @@ def check_other_account(
             verdict, reason = Verdict.CONFIRMED, f"the second account can read {canary}"
         check.results.append(Result(page.path, verdict, reason, page.account))
     if not check.tested:
-        check.not_tested = "no private page had our test text in it"
+        check.not_tested = replayer.limit.why("no private page had our test text in it")
     if session.authorization:
         check.credential = "Authorization"
     return check
@@ -930,7 +938,8 @@ def check_login_headers(
     """
     private = [page for page in first.protected if page.has_canary]
     if not private:
-        return LoginHeaderCheck(not_tested="no private page had our test text in it")
+        why = replayer.limit.why("no private page had our test text in it")
+        return LoginHeaderCheck(not_tested=why)
     # A page that repeats its address proves nothing, so first the ones that can't do that.
     private.sort(key=lambda page: canary in unquote(page.path))
     names = usable(names)
@@ -954,7 +963,7 @@ def check_login_headers(
     check.place = _believed(closed, from_this_computer(), opens)
     check.tried = sum(page.path not in no_answer for page in closed)
     if not (check.tried or check.user or check.place):
-        check.not_tested = "the private pages did not answer like before"
+        check.not_tested = replayer.limit.why("the private pages did not answer like before")
     return check
 
 
