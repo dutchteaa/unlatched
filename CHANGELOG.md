@@ -6,6 +6,7 @@
 - Notices when a part of the app stops with an error, such as a database without a password. The report names it and shows its last messages on the screen. Before, the result could still be "Nothing found". Now the exit code is then `2`, unless something was found.
 - Gets into apps that want a new password, or also a new name, right after the first login. The browser chooses them.
 - Gets into apps whose start page is the same before and after logging in, or that ask for your password again on the page after that, for example to add an email address.
+- Works if you test two apps at the same time on first use. Before, one of the two could stop with an error, because both download the same files for the automatic browser.
 
 ## 0.2.1 - 2026-12-23
 

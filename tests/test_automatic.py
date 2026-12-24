@@ -1,5 +1,6 @@
 """The automatic browser: the whole run on an app with bugs and on the same app without them."""
 
+import errno
 import hashlib
 import io
 import json
@@ -587,6 +588,35 @@ def test_the_library_is_unpacked_and_can_run(package):
 def test_a_changed_library_is_refused(package):
     with pytest.raises(SandboxError, match="not the file we expected"):
         download_packages({package[0]: "0" * 64})
+    assert not automatic.packages_dir().exists()
+
+
+def test_another_run_can_finish_the_download_first(package, monkeypatch):
+    url, content = package
+    packages = {url: hashlib.sha256(content).hexdigest()}
+    get = httpx.get
+
+    def get_while_another_run_finishes(*args, **kwargs):
+        monkeypatch.setattr(httpx, "get", get)
+        (download_packages(packages) / "from the other run").touch()
+        return get(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "get", get_while_another_run_finishes)
+    folder = download_packages(packages)
+    # The other run can already be using its folder, so that one has to stay.
+    assert (folder / "from the other run").exists()
+    assert (folder / "playwright" / "driver" / "node").read_text() == "a program"
+    assert list(folder.parent.iterdir()) == [folder]  # our own download is removed
+
+
+def test_a_library_that_can_not_be_saved_is_an_error(package, monkeypatch):
+    def rename(self, target):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    url, content = package
+    monkeypatch.setattr(Path, "rename", rename)
+    with pytest.raises(PermissionError):
+        download_packages({url: hashlib.sha256(content).hexdigest()})
     assert not automatic.packages_dir().exists()
 
 
