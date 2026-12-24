@@ -212,10 +212,14 @@ class Parts:
         ports = [*own_ports(self.project, self.entry), *other_ports(self.project, self.entry)]
         return find_way_out(Replayer(self.url), self.settings, ports)
 
+    @property
+    def others(self) -> dict[str, tuple[str, int]]:
+        """Return the addresses that lead to another part than the one we open."""
+        return {host: place for host, place in self.places.items() if place != self.entry}
+
     def wait_for(self, asked: set[str]) -> list[str]:
         """Wait for the parts that the pages ask for. Return the new ones."""
-        others = {host for host, container in self.places.items() if container != self.entry}
-        new = sorted((asked & others) - self.ready)
+        new = sorted((asked & self.others.keys()) - self.ready)
         for host in new:
             # Go on if it never answers. The pages may be able to do without it.
             with contextlib.suppress(SandboxError):
@@ -278,7 +282,7 @@ class _Test:
                 replayer, recorded, canary=self.canary, started=started, setup_code=code
             )
             listings = check_listings(replayer, recorded, canary=self.canary)
-            well_known = check_well_known(replayer, recorded)
+            well_known = check_well_known(replayer, recorded, self.parts.others)
 
             # Before the logout, because this check needs both sessions.
             stranger = visitor.second_account()

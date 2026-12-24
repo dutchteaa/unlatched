@@ -703,24 +703,36 @@ class WellKnownCheck:
     closed: list[str] = field(default_factory=list)
 
 
-def check_well_known(replayer: Replayer, recorded: Recorded) -> WellKnownCheck:
+def check_well_known(
+    replayer: Replayer, recorded: Recorded, others: dict[str, tuple[str, int]]
+) -> WellKnownCheck:
     """Request a few addresses that nobody clicks on, but that scanners always try.
 
     Without any session, so this can't end the login. What the browser opened itself is left to
     check 1, so nothing is reported twice.
+
+    `others` maps the addresses on localhost of the other parts of the app to their containers. We
+    ask those too, also if the pages don't use them.
     """
-    opened = {e.path.partition("?")[0] for exchanges in recorded.values() for e in exchanges}
+    paths = {e.path.partition("?")[0] for exchanges in recorded.values() for e in exchanges}
+    used = {split_address(path)[0] for path in paths} | {""}
+    # A container can have more than one address, so compare containers and ask each one once.
+    opened = {(others.get(host, host), path) for host, path in map(split_address, paths)}
+    hosts: dict[tuple[str, int] | str, str] = {}
+    for host in [*sorted(used), *others]:
+        hosts.setdefault(others.get(host, host), host)
     before = before_login(recorded)
     headers = without_login(before[0], []) if before else []
-    # An app can have an API on another port, and that is a server like any other.
-    hosts = sorted({split_address(path)[0] for path in opened} | {""})
-    parts = [f"http://{host}" if host else "" for host in hosts]
     check, pages = WellKnownCheck(), None
-    for part, address in product(parts, ADDRESSES):
-        path = part + address.path
-        if path in opened:
+    silent = set()
+    for (container, host), address in product(hosts.items(), ADDRESSES):
+        if host in silent or (container, address.path) in opened:
             continue
+        path = (f"http://{host}" if host else "") + address.path
         answer = replayer.get(path, headers)
+        if answer is None and address == ADDRESSES[0] and host not in used:
+            # Nobody knows if this port ever answers, and waiting for all of them takes minutes.
+            silent.add(host)
         if answer is None or answer.status == 429:
             continue
         check.asked += 1

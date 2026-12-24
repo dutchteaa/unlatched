@@ -1,5 +1,7 @@
 """Check 6: a few addresses that scanners try first on every new server."""
 
+import time
+
 import pytest
 from test_replay import ALICE, BEFORE, COOKIE, App, get
 
@@ -34,9 +36,9 @@ def web():
     app.server.server_close()
 
 
-def run(web, before=(), logged_in=()):
+def run(web, before=(), logged_in=(), others=None, **options):
     recorded = {BEFORE: list(before), ALICE: list(logged_in)}
-    return check_well_known(Replayer(web.url, pause=0), recorded)
+    return check_well_known(Replayer(web.url, pause=0, **options), recorded, others or {})
 
 
 def found(result):
@@ -131,3 +133,78 @@ def test_another_part_of_the_app_is_asked_too(web):
     result = run(web, logged_in=[get("http://localhost:8000/notes", COOKIE)])
     assert found(result) == {"http://localhost:8000/metrics": Verdict.REVIEW}
     assert result.asked == 2 * len(ADDRESSES)
+
+
+# --- Ports that the pages don't use -----------------------------------------
+
+MONITOR = {"localhost:9090": ("monitor", 9090), "127.0.0.1:9090": ("monitor", 9090)}
+
+
+def only_on(host, page):
+    """Answer with `page` on one port, and with 404 on the others."""
+    return lambda request: page if request.headers["Host"] == host else (404, {}, "")
+
+
+def hosts_asked(web):
+    return [headers["host"] for _, headers in web.seen]
+
+
+def test_numbers_on_a_port_that_the_pages_do_not_use_are_found(web):
+    web.pages["/metrics"] = only_on("localhost:9090", EXAMPLES["/metrics"])
+    page = get("/", COOKIE, ("Authorization", "Bearer x"), ("Host", "127.0.0.1:1"), started=1.0)
+    result = run(web, before=[page], logged_in=[page], others=MONITOR)
+    assert found(result) == {"http://localhost:9090/metrics": Verdict.REVIEW}
+    assert result.asked == 2 * len(ADDRESSES)
+    assert hosts_asked(web).count("localhost:9090") >= len(ADDRESSES)
+    for _, headers in web.seen:
+        assert not {"cookie", "authorization"} & set(headers)
+
+
+def test_a_port_that_shows_the_same_text_everywhere_is_nothing(web):
+    web.default = only_on("localhost:9090", EXAMPLES["/metrics"])
+    result = run(web, others=MONITOR)
+    assert result.results == []
+    # It did answer, so this is not the same as a port that we could not test.
+    assert "http://localhost:9090/metrics" in result.closed
+
+
+def test_a_port_that_never_answers_is_asked_once(web):
+    def silent(request):
+        if request.headers["Host"] == "localhost:9090":
+            time.sleep(0.6)
+        return 404, {}, ""
+
+    web.default = silent
+    others = {**MONITOR, "localhost:9100": ("quiet", 9100)}
+    result = run(web, others=others, timeout=0.3)
+    assert hosts_asked(web).count("localhost:9090") == 1
+    assert not any("9090" in path for path in result.closed)
+    # The next port still gets its turn.
+    assert result.asked == 2 * len(ADDRESSES)
+
+
+@pytest.mark.parametrize("used", ["localhost:8000", "127.0.0.1:8000", "localhost:8001"])
+def test_a_container_that_the_pages_use_is_not_asked_twice(web, used):
+    # One container can have two published ports, and each of those has two addresses.
+    names = ["localhost:8000", "127.0.0.1:8000", "localhost:8001", "127.0.0.1:8001"]
+    others = dict.fromkeys(names, ("api", 80))
+    web.pages["/metrics"] = EXAMPLES["/metrics"]
+    opened = [get(f"http://{used}/notes", COOKIE), get("/metrics", COOKIE)]
+    result = run(web, logged_in=opened, others=others)
+    assert found(result) == {f"http://{used}/metrics": Verdict.REVIEW}
+    assert result.asked == 2 * len(ADDRESSES) - 1
+
+
+def test_a_port_that_is_published_twice_is_asked_once(web):
+    web.pages["/metrics"] = EXAMPLES["/metrics"]
+    others = {**MONITOR, "localhost:9091": ("monitor", 9090)}
+    result = run(web, logged_in=[get("/metrics", COOKIE)], others=others)
+    assert found(result) == {"http://localhost:9090/metrics": Verdict.REVIEW}
+    assert result.asked == 2 * len(ADDRESSES) - 1
+
+
+def test_what_the_browser_opened_on_another_address_of_the_same_port_is_not_reported_twice(web):
+    web.pages["/metrics"] = EXAMPLES["/metrics"]
+    others = {"localhost:8000": ("api", 80), "127.0.0.1:8000": ("api", 80)}
+    opened = [get("/metrics"), get("http://localhost:8000/metrics"), get("http://127.0.0.1:8000/")]
+    assert run(web, logged_in=opened, others=others).results == []
