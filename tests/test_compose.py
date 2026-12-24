@@ -5,6 +5,7 @@
 
 import json
 import os
+from ipaddress import ip_interface
 
 import pytest
 
@@ -731,13 +732,25 @@ def test_the_dns_server_has_no_way_out(build, tmp_path):
     }
 
 
-def test_only_the_app_uses_the_dns_server(build, tmp_path):
+def test_every_other_container_uses_our_dns_server(build, tmp_path):
     compose = with_dns(with_proxy(build(others={"db": {"image": "x"}}), tmp_path), tmp_path)
-    services = use_dns(compose, "172.18.0.2")["services"]
+    services = use_dns(compose, ip_interface("172.18.0.2/16"))["services"]
     asks = {name: service.get("dns") for name, service in services.items()}
+    # Also the proxy. It is on a normal network too, so any other DNS server could know the live
+    # app of the user, and that can have the same name as the one in the sandbox.
     assert asks == {
         "web": ["172.18.0.2"],
         "db": ["172.18.0.2"],
-        "unlatched-proxy": None,
+        "unlatched-proxy": ["172.18.0.2"],
         "unlatched-dns": None,
     }
+    assert services["unlatched-proxy"]["dns_search"] == ["."]
+
+
+def test_the_proxy_knows_the_network_of_the_app(build, tmp_path):
+    compose = with_dns(with_proxy(build(), tmp_path), tmp_path)
+    proxy = use_dns(compose, ip_interface("172.18.0.2/16"))["services"]["unlatched-proxy"]
+    assert proxy["environment"]["UNLATCHED_NETWORK"] == "172.18.0.0/16"
+    assert proxy["environment"]["UNLATCHED_UPSTREAM"] == "web:80"
+    # Otherwise it connects by name, before we could look at the address.
+    assert "connection_strategy=lazy" in proxy["command"]

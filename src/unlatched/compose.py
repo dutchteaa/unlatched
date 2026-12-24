@@ -9,6 +9,7 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from ipaddress import IPv4Interface
 from pathlib import Path
 
 import yaml
@@ -553,6 +554,9 @@ def add_proxy(
             "--set",
             "keep_host_header=true",
             "--set",
+            # Otherwise it connects before the addon could check where the name leads.
+            "connection_strategy=lazy",
+            "--set",
             "onboarding=false",
             "--set",
             "confdir=/tmp/mitmproxy",
@@ -573,6 +577,7 @@ def add_proxy(
             _our_mount(recordings, "/unlatched/recordings"),
         ],
         "networks": {APP_NETWORK: {}, OUTSIDE_NETWORK: {}},
+        "dns_search": ["."],
         "cap_drop": DROPPED_CAPABILITIES,
         "labels": labels,
     }
@@ -623,13 +628,20 @@ def add_dns(compose: dict, *, run_id: str, script: Path, notes: Path, user: str)
     return {**compose, "services": {**compose["services"], DNS_SERVICE: dns}}
 
 
-def use_dns(compose: dict, address: str) -> dict:
-    """Let the app's containers ask our DNS server. They still find each other through Docker."""
-    ours = (PROXY_SERVICE, DNS_SERVICE)
+def use_dns(compose: dict, address: IPv4Interface) -> dict:
+    """Let all other containers ask our DNS server. They still find each other through Docker.
+
+    Also the proxy. That one is on a normal network too, and a DNS server there can know the live
+    app of the user by the same name. It also gets to know the network of the app, and it never
+    connects to anything outside that.
+    """
     services = {
-        name: service if name in ours else {**service, "dns": [address]}
+        name: service if name == DNS_SERVICE else {**service, "dns": [str(address.ip)]}
         for name, service in compose["services"].items()
     }
+    proxy = services[PROXY_SERVICE]
+    environment = {**proxy["environment"], "UNLATCHED_NETWORK": str(address.network)}
+    services[PROXY_SERVICE] = {**proxy, "environment": environment}
     return {**compose, "services": services}
 
 

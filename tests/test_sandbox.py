@@ -27,6 +27,23 @@ def test_any_other_address_on_the_bridge_is_a_problem(address):
     assert sandbox.reachable_addresses([LINK_LOCAL, address]) == [address["local"]]
 
 
+@pytest.mark.parametrize("answer", ["/0", "172.18.0.2/0", "", "172.18.0.2/16172.19.0.2/16"])
+def test_nothing_starts_if_the_network_of_the_app_is_not_clear(monkeypatch, tmp_path, answer):
+    # The proxy may connect to everything in that network, so it must never be too large.
+    monkeypatch.setattr(sandbox, "lookups_file", lambda run_id: tmp_path)
+    monkeypatch.setattr(sandbox, "docker", lambda *args: "abc" if args[0] == "ps" else answer)
+    with pytest.raises(SandboxError, match="network"):
+        sandbox._dns_address("0123456789ab")
+
+
+def test_the_dns_server_tells_which_network_the_app_has(monkeypatch, tmp_path):
+    monkeypatch.setattr(sandbox, "lookups_file", lambda run_id: tmp_path)
+    answer = "172.18.0.2/16"
+    monkeypatch.setattr(sandbox, "docker", lambda *args: "abc" if args[0] == "ps" else answer)
+    found = sandbox._dns_address("0123456789ab")
+    assert (str(found.ip), str(found.network)) == ("172.18.0.2", "172.18.0.0/16")
+
+
 @pytest.mark.parametrize("run_id", ["", "*", "../..", "0123456789ab\n", "ABCDEF012345"])
 def test_cleanup_refuses_anything_that_is_not_a_run_id(run_id):
     with pytest.raises(ValueError):
