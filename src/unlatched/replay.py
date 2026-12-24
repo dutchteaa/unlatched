@@ -103,8 +103,8 @@ class Replayer:
         else:
             return None
         if answer and answer.status == 429:
-            wait = answer.header("Retry-After")
-            time.sleep(min(int(wait), 30) if wait.isdigit() else self.pause)
+            wait = re.fullmatch("[0-9]{1,6}", answer.header("Retry-After"))
+            time.sleep(min(int(wait[0]), 30) if wait else self.pause)
             answer = self._get_once(path, headers)
         return answer
 
@@ -116,7 +116,7 @@ class Replayer:
         if host:
             headers = [("Host", host), *(h for h in headers if h[0].lower() != "host")]
         # httpx tidies up addresses, such as `/a/../b`. This sends it exactly as the browser did.
-        exact = {"target": target.encode()}
+        exact = {"target": _raw(target)}
         body = b""
         page = path.partition("?")[0]
         timeout = self.live_timeout if page in self.live else self.timeout
@@ -126,7 +126,7 @@ class Replayer:
             with self.client.stream(
                 "GET",
                 self.url,
-                headers=[*headers, (REPLAY_HEADER, "1")],
+                headers=[(_raw(n), _raw(v)) for n, v in [*headers, (REPLAY_HEADER, "1")]],
                 extensions=exact,
                 timeout=timeout,
             ) as response:
@@ -143,7 +143,19 @@ class Replayer:
         finally:
             # httpx remembers cookies, which would turn the next request into a logged-in one.
             self.client.cookies.clear()
-        return Answer(path, response.status_code, response.headers.multi_items(), body)
+        received = [(_text(name).lower(), _text(value)) for name, value in response.headers.raw]
+        return Answer(path, response.status_code, received, body)
+
+
+# An app can send any byte. The proxy writes down addresses and headers in the same way.
+
+
+def _raw(text: str) -> bytes:
+    return text.encode("utf-8", "surrogateescape")
+
+
+def _text(raw: bytes) -> str:
+    return raw.decode("utf-8", "surrogateescape")
 
 
 def _is_from_the_proxy(answer: Answer) -> bool:
@@ -211,7 +223,10 @@ def _start_page(replayer: Replayer, host: str) -> tuple[int, str, bool]:
         status, text = answer.status, text + answer.text
         https = bool(answer.header(HTTPS_HEADER))
         # Only follow a redirect inside the app. Another address can be the user's live app.
-        target = urlsplit(urljoin(f"http://{host}{path}", answer.header("Location")))
+        try:
+            target = urlsplit(urljoin(f"http://{host}{path}", answer.header("Location")))
+        except ValueError:
+            break
         if status not in REDIRECTS or target.netloc != host:
             break
         path = (target.path or "/") + (f"?{target.query}" if target.query else "")
@@ -629,10 +644,12 @@ def token_expiry(session: Session) -> float | None:
             continue
         try:
             payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
-        if isinstance(payload, dict) and isinstance(payload.get("exp"), int | float):
-            return payload["exp"]
+        expires = payload.get("exp") if isinstance(payload, dict) else None
+        # Some apps write milliseconds by mistake, and then it works for thousands of years.
+        if type(expires) in (int, float) and 0 < expires < 1e11:
+            return expires
     return None
 
 

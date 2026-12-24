@@ -130,7 +130,9 @@ def _address_forms(path: str) -> set[str]:
     forms = {full, path, without_query, without_query.rstrip("/").rpartition("/")[2]}
     forms |= {part.partition("=")[2] for part in path.partition("?")[2].split("&")}
     forms |= {unquote(form) for form in forms}
-    forms |= {quote(form, safe="") for form in forms} | {quote(form) for form in forms}
+    # An address can have bytes that are not text (see `_raw` in replay.py).
+    odd = {"errors": "surrogateescape"}
+    forms |= {quote(f, safe="", **odd) for f in forms} | {quote(f, **odd) for f in forms}
     forms |= {html.escape(form) for form in forms}
     # Short ones, such as `/` or `id`, would match all over the page.
     return {form for form in forms if len(form) > 3}
@@ -156,10 +158,10 @@ def came_with_the_app(answer: Answer, started: float) -> bool:
         return True
     try:
         modified = parsedate_to_datetime(answer.header("Last-Modified"))
-    except ValueError:
+        # Some apps send 1970 or 1980 for live pages, so such a date proves nothing.
+        return modified.year > 1980 and modified.timestamp() < started - 1
+    except (ValueError, TypeError, OverflowError, OSError):
         return False
-    # Some apps send 1970 or 1980 for live pages, so such a date proves nothing.
-    return modified.year > 1980 and modified.timestamp() < started - 1
 
 
 # --- Folder listings --------------------------------------------------------

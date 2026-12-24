@@ -14,11 +14,18 @@ from unlatched.classify import Answer, Verdict
 from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, Phase
 from unlatched.replay import (
     Replayer,
+    Session,
+    check_after_logout,
     check_listings,
     check_logged_out,
+    check_login_headers,
+    check_other_account,
+    check_well_known,
     find_own_address,
     find_way_out,
     is_logout,
+    look_again,
+    token_expiry,
     with_login,
     without_credentials,
     without_login,
@@ -605,3 +612,75 @@ def test_a_login_page_with_the_address_in_code_is_protected(coded):
 def test_a_login_page_with_something_extra_is_still_noticed(coded):
     report = check(coded, [get("/i/?get=leak", COOKIE)], LOGIN_SEEN)
     assert verdicts(report) == {"/i/?get=leak": Verdict.REVIEW}
+
+
+# --- Odd values from the app ------------------------------------------------
+
+
+@pytest.mark.parametrize("wait", ["²", "9" * 5000, "-1", "soon", ""])
+def test_an_odd_time_to_wait_is_not_the_end(web, wait):
+    answers = iter([(429, {"Retry-After": wait}, ""), "yes"])
+    web.pages["/"] = lambda request: next(answers)
+    assert Replayer(web.url, pause=0).get("/", []).body == b"yes"
+
+
+def test_an_address_that_is_not_text_is_not_the_end(web):
+    # The recording has a byte that is not UTF-8 like this.
+    assert Replayer(web.url).get("/a\udcff", []) is None
+
+
+def test_a_cookie_with_an_accent_is_sent_back_as_it_was(web):
+    web.pages["/"] = 200, {"Set-Cookie": "name=José"}, "hello"
+    replayer, session = Replayer(web.url), Session([get("/", ("Cookie", "name=Bob"))])
+    session.learn(replayer.get("/", []).headers)
+    replayer.get("/", session.headers(get("/", ("Cookie", "name=Bob"))))
+    assert web.headers_for("/")[-1]["cookie"] == "name=José"
+
+
+def test_a_redirect_to_nonsense_is_not_the_end(web):
+    web.pages["/"] = 302, {"Location": "http://["}, ""
+    assert find_own_address(Replayer(web.url), "", [3000]) is None
+
+
+ODD = ["²", "é", "http://[", "9" * 5000, "Fri, 31 Dec 9999 23:59:59 -2359", "a=\"'`<b>;=;,", ""]
+
+
+@pytest.mark.parametrize("odd", ODD)
+def test_odd_headers_never_stop_the_tests(web, odd):
+    names = ["Location", "Set-Cookie", "Last-Modified", "Content-Type", "Content-Disposition"]
+    names += ["Retry-After", "Content-Encoding"]
+    for path, status in {"/": 200, "/me": 200, "/f/a.txt": 200, "/x": 302, "/y": 429}.items():
+        web.pages[path] = status, dict.fromkeys(names, odd), f"hello {CANARY}"
+    paths = ["/", "/me", "/f/a.txt", "/x", "/y", "/a\udcff", "/a?b=\udcff&c=%FF%00"]
+    recorded = {
+        BEFORE: [get("/", ("X-Odd", odd), response_headers=[("Content-Type", "text/html")])],
+        ALICE: [get(p, COOKIE, ("X-Odd", odd)) for p in paths],
+        Phase(LOGGED_IN, "account 2", 20.0): [get(p, COOKIE, ("X-Odd", odd)) for p in paths],
+    }
+    replayer = Replayer(web.url, pause=0)
+    first = check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
+    assert {r.path for r in first.results} >= {"/", "/me"}
+    check_listings(replayer, recorded, canary=CANARY)
+    check_well_known(replayer, recorded, {})
+    check_other_account(replayer, first, recorded[ALICE], canary=CANARY)
+    look_again(replayer, first)
+    logout = get("/logout", response_headers=[("Set-Cookie", odd)])
+    check_after_logout(replayer, first, [logout])
+    check_login_headers(replayer, first, [odd], canary=CANARY)
+
+
+@pytest.mark.parametrize(
+    "expires",
+    # Milliseconds are an easy mistake. Such a token is good for thousands of years.
+    ["1766580000000", "NaN", "Infinity", "-Infinity", "1" + "0" * 400, "-5", "true", '"2026"'],
+)
+def test_a_token_with_an_odd_time_has_no_time(expires):
+    payload = base64.urlsafe_b64encode(f'{{"exp": {expires}}}'.encode()).decode().rstrip("=")
+    session = Session([get("/", ("Authorization", f"Bearer eyJhbGciOiJ9.{payload}.c2ln"))])
+    assert token_expiry(session) is None
+
+
+def test_a_token_that_can_not_be_read_has_no_time():
+    payload = base64.urlsafe_b64encode(b"[" * 40000).decode().rstrip("=")
+    session = Session([get("/", ("Authorization", f"Bearer eyJhbGciOiJ9.{payload}.c2ln"))])
+    assert token_expiry(session) is None
