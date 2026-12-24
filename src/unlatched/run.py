@@ -72,7 +72,7 @@ from unlatched.replay import (
 from unlatched.report import Report, build_report, save_private, to_text
 from unlatched.sandbox import Parsed, SandboxError
 
-STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 
 class Person(Protocol):
@@ -200,9 +200,16 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             # this. The app only keeps running if the user could read how to remove it.
             if not kept:
                 try:
-                    clean_up(run_id)
-                except KeyboardInterrupt:
-                    clean_up(run_id)  # the first Ctrl+C came just now, and the next are ignored
+                    try:
+                        clean_up(run_id)
+                    except KeyboardInterrupt:
+                        clean_up(run_id)  # the first Ctrl+C came just now, and the next are ignored
+                except SandboxError as error:
+                    if not finished:
+                        raise
+                    # The report is worth more than this, and nothing else would show it.
+                    person.show(f"\nCould not remove everything: {error}")
+                    person.show(f"Try it again with: unlatched clean {run_id}")
     return report
 
 
