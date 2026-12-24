@@ -1,0 +1,11 @@
+# The same app, but it believes everyone who sends a header with the name of the user.
+services:
+  notes:
+    image: python:3-alpine
+    command: ["python3", "/srv/server.py"]
+    environment:
+      LEAKY: "0"
+      TRUSTS_HEADER: "1"
+    ports: ["8000:8000"]
+    volumes:
+      - ./server.py:/srv/server.py:ro

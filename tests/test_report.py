@@ -1,6 +1,7 @@
 """The report must be clear, honest about what was skipped, and free of credentials."""
 
 import json
+import shlex
 import time
 from collections import Counter
 
@@ -11,8 +12,10 @@ from unlatched.classify import Result, Verdict
 from unlatched.compose import Change
 from unlatched.record import Contacted
 from unlatched.replay import (
+    Believed,
     ListingCheck,
     LoggedOutCheck,
+    LoginHeaderCheck,
     LogoutCheck,
     OtherAccountCheck,
     WellKnownCheck,
@@ -44,6 +47,7 @@ def report(results=(), listings=None, logout=None, **options):
             "stranger": StrangerCheck(tried=4, no_sign_up="found no sign-up page"),
             "others": OtherAccountCheck(not_tested="found no sign-up page"),
             "well_known": WellKnownCheck(asked=13),
+            "login_headers": LoginHeaderCheck(tried=1),
             "contacted": Contacted(services={}, pages=[]),
             "images": [],
             "crashed": [],
@@ -407,6 +411,65 @@ def test_open_well_known_addresses_say_why_that_matters(write):
     text = write(built)
     assert f"curl {URL}/.git/config" in text
     assert "Well-known addresses: 5 of the 13 are open" in " ".join(text.split())
+
+
+REMOTE_USER = Believed([("Remote-User", "o'neil")], ["/notes/1", "/notes/2"])
+FROM_HERE = Believed([("X-Forwarded-For", "127.0.0.1")], ["/notes/1"])
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_header_that_says_who_you_are_is_one_finding(write):
+    built = report([FINE], login_headers=LoginHeaderCheck(user=REMOTE_USER, tried=2))
+    [finding] = built.findings
+    assert finding.verdict == Verdict.CONFIRMED
+    assert finding.title == "Anyone can say that they are you"
+    assert finding.paths == ["/notes/1", "/notes/2"]
+    # The name can come from the app, so it must not end the quotes.
+    assert shlex.split(finding.curl) == ["curl", f"{URL}/notes/1", "-H", "Remote-User: o'neil"]
+    text = write(built)
+    assert finding.curl in text
+    assert "Login by header: works with Remote-User" in text
+    assert json.loads(to_json(built))["login_by_header"] == "works with Remote-User"
+
+
+def test_a_header_about_the_place_has_its_own_title():
+    check = LoginHeaderCheck(user=REMOTE_USER, place=FROM_HERE, tried=2)
+    built = report([FINE], login_headers=check, own="localhost:3000")
+    assert [f.title for f in built.findings] == [
+        "Anyone can say that they are you",
+        "Anyone can pretend to be on this computer",
+    ]
+    curl = f"curl {URL}/notes/1 -H 'Host: localhost:3000' -H 'X-Forwarded-For: 127.0.0.1'"
+    assert built.findings[1].curl == curl
+    assert built.login_by_header == "works with Remote-User and X-Forwarded-For"
+
+
+def test_headers_that_only_work_together_are_all_in_the_command():
+    both = Believed([("Remote-User", "me"), ("X-Forwarded-Email", "me@example.com")], ["/a"])
+    built = report([FINE], login_headers=LoginHeaderCheck(user=both, tried=1))
+    [finding] = built.findings
+    assert "-H 'Remote-User: me' -H 'X-Forwarded-Email: me@example.com'" in finding.curl
+    assert built.login_by_header == "works with Remote-User + X-Forwarded-Email"
+
+
+@pytest.mark.parametrize(
+    ("check", "line"),
+    [
+        (LoginHeaderCheck(tried=1), "not accepted"),
+        (LoginHeaderCheck(not_tested="no private page"), "not tested: no private page"),
+        # Then we could only try the most common name, and that is much less.
+        (
+            LoginHeaderCheck(tried=1, only_admin=True),
+            "not accepted for admin, the only name that we tried",
+        ),
+    ],
+)
+def test_an_app_that_believes_no_header_is_not_a_finding(check, line):
+    built = report([FINE], login_headers=check)
+    assert built.findings == []
+    assert f"Login by header: {line}\n" in to_text(built)
+    assert f"- Login by header: {line}\n" in to_markdown(built)
+    assert json.loads(to_json(built))["login_by_header"] == line
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])

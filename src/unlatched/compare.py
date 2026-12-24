@@ -28,10 +28,13 @@ class Check(StrEnum):
     LOGOUT = "logout"
     LOGIN = "well-known login"
     SIGN_UP = "sign-up"
+    LOGIN_HEADER = "login by header"
+    LOCAL_HEADER = "header with a local address"
 
 
+BY_HEADER = {Check.LOGIN_HEADER, Check.LOCAL_HEADER}
 # These are one finding for the whole app. The addresses are only examples.
-WHOLE_APP = {Check.SHARING, Check.LOGOUT, Check.LOGIN, Check.SIGN_UP}
+WHOLE_APP = {Check.SHARING, Check.LOGOUT, Check.LOGIN, Check.SIGN_UP, *BY_HEADER}
 
 
 class ReportError(Exception):
@@ -61,6 +64,7 @@ class OldReport:
     findings: list[OldFinding]
     pages: list[Page]
     images: list[dict[str, str]]
+    tried_headers: bool  # False for a report from before that check was there
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,7 @@ class Comparison:
     not_tested: list = field(default_factory=list)
     unknown: set[str] = field(default_factory=set)  # new addresses the earlier run did not test
     updated: list[str] = field(default_factory=list)  # services with another image
+    not_done: set[Check] = field(default_factory=set)  # checks that the earlier run did not do
 
 
 # --- Reading the earlier report ---------------------------------------------
@@ -117,6 +122,9 @@ def load_report(path: Path) -> OldReport:
                 {key: str(image[key]) for key in ("service", "image", "digest")}
                 for image in data["images"]
             ],
+            # Not if it only tried `admin`, because it did not know the name of the account.
+            tried_headers=str(data.get("login_by_header")).startswith("works with")
+            or data.get("login_by_header") == "not accepted",
         )
     except (KeyError, TypeError, ValueError):
         raise wrong from None
@@ -199,6 +207,7 @@ def compare(
             if finding.check not in WHOLE_APP and _key(finding, path) not in asked_before
         },
         updated=_updated(old.images, images),
+        not_done=set() if old.tried_headers else BY_HEADER,
     )
 
 
