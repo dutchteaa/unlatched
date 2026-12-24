@@ -1,7 +1,8 @@
-"""An app without mistakes that already has an account.
+"""An app without mistakes that already has an account, and that hides if you are logged in.
 
 Everyone knows its first login, admin / admin. So it shows nothing until that has a new password,
-and then asks to log in again.
+and then asks to log in again. Its start page is the same for everyone, also after logging in. Only
+someone who used a wrong password sees the page about that, and it doesn't mean that they got in.
 """
 
 import re
@@ -14,6 +15,8 @@ FIRST = "admin"
 SESSIONS, ROOMS = set(), []
 password = FIRST
 
+LOBBY = """<h1>Rooms</h1><p>Who sits where?</p><a href="/desk">Sign in</a>"""
+SORRY = """<p>That did not work.</p><a href="/login">Log in again</a>"""
 LOGIN = """<form method="post" action="/login">
 <input name="username" placeholder="Name">
 <input type="password" name="password" placeholder="Password"><button>Sign in</button></form>"""
@@ -34,11 +37,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         number = re.fullmatch(r"/rooms/(\d+)", self.path)
-        if not self.known():
+        if self.path == "/":
+            self.answer(LOBBY)
+        elif self.path == "/sorry" and "wrong=1" in self.headers.get("Cookie", ""):
+            self.answer(SORRY)
+        elif not self.known():
             self.answer(LOGIN) if self.path == "/login" else self.go("/login")
         elif password == FIRST:
             self.answer(NEW_PASSWORD) if self.path == "/password" else self.go("/password")
-        elif self.path == "/":
+        elif self.path == "/desk":
             links = [f'<p><a href="/rooms/{n}">{escape(t)}</a></p>' for n, t in enumerate(ROOMS)]
             self.answer(DESK.format(rooms="".join(links)))
         elif number and int(number[1]) < len(ROOMS):
@@ -52,10 +59,12 @@ class Handler(BaseHTTPRequestHandler):
         value = {name: values[0] for name, values in form.items()}
         cookie = None
         if self.path == "/login":
-            if (value.get("username"), value.get("password")) == ("admin", password):
-                session = secrets.token_hex(16)
-                SESSIONS.add(session)
-                cookie = f"session={session}; Path=/; HttpOnly"
+            if value.get("username") != "admin" or value.get("password") != password:
+                self.go("/sorry", "wrong=1; Path=/; HttpOnly")
+                return
+            session = secrets.token_hex(16)
+            SESSIONS.add(session)
+            cookie = f"session={session}; Path=/; HttpOnly"
         elif not self.known():
             pass
         elif self.path == "/password" and value.get("current") == password:
@@ -66,7 +75,7 @@ class Handler(BaseHTTPRequestHandler):
             ROOMS.append(value.get("title", ""))
         elif self.path == "/logout":
             SESSIONS.clear()
-        self.go("/", cookie)
+        self.go("/desk", cookie)
 
     def go(self, path, cookie=None):
         self.answer("", 303, [("Location", path), *([("Set-Cookie", cookie)] if cookie else [])])

@@ -501,16 +501,29 @@ class Visitor:
         finally:
             other.context.close()
 
-    def logged_in(self) -> bool:
+    home = "/"  # the page that shows if we are logged in
+
+    def got_in(self) -> bool:
+        """Tell if the form that we just sent let us in."""
+        landed = "/" if self.passwords() else self.here()
+        if self.logged_in():
+            return True
+        # Some start pages are the same for everyone. Then look at the page where we ended up.
+        if landed == "/" or not self.logged_in(landed):
+            return False
+        self.home = landed
+        return True
+
+    def logged_in(self, landed: str | None = None) -> bool:
         """Compare what we see with what a new visitor sees."""
-        if not self.open("/") or self.passwords():
+        if not self.open(landed or self.home) or self.passwords():
             return False
         mine = self.look(self.page)
         # The header keeps this visit out of the recording, because it is not ours.
         stranger = self.new_context(extra_http_headers={"X-Unlatched-Replay": "1"})
         try:
             page = stranger.new_page()
-            self.open("/", page)
+            self.open(landed or self.home, page)
             if self.find(LOG_OUT, visible=False) and not self.find(LOG_OUT, page, visible=False):
                 return True
             theirs = self.look(page)
@@ -518,6 +531,9 @@ class Visitor:
                 return False
             # On some start pages, only a button to log in shows that you are a visitor.
             asks = self.find(LOG_IN, page) and not self.find(LOG_IN)
+            if landed:
+                # A page about a wrong password can also be only for us, so be more careful.
+                return bool(asks or (self.passwords(page) and not self.find(LOG_IN)))
             return bool(self.passwords(page) or mine[0] != theirs[0] or asks)
         finally:
             stranger.close()
@@ -588,7 +604,7 @@ class Visitor:
         if not secrets or any(info["empty"] for info in secrets):
             return False
         self.send(root)
-        return self.logged_in()
+        return self.got_in()
 
     def log_in(self, user: str, password: str) -> bool:
         if not self.go_to_login():
@@ -606,7 +622,7 @@ class Visitor:
         # With our own password, this account doesn't need a new one.
         if self.asks_new_password() and not asked and password != self.password:
             return self.change_password(user, password)
-        return self.logged_in()
+        return self.got_in()
 
     def password_fields(self, root=None) -> list:
         return [(i, f) for i, f in self.fields(root) if i["kind"] == "password" and i["visible"]]
@@ -637,7 +653,7 @@ class Visitor:
             self.changed = user
             self.given_logins = [(user, self.password), *self.given_logins]
         # Some apps want you to log in again after this.
-        return self.logged_in() or self.log_in(user, self.password)
+        return self.got_in() or self.log_in(user, self.password)
 
     def go_to_login(self) -> bool:
         self.open("/")
@@ -669,7 +685,7 @@ class Visitor:
                 break
             if self.find(LOG_OUT, visible=False):
                 break
-        return self.logged_in()
+        return self.got_in()
 
     def fill_and_send(self, root):
         self.fill(root, self.full_name)
@@ -728,9 +744,9 @@ class Visitor:
     def use(self) -> dict:
         """Click around, save the canary wherever we can, and look at what we made."""
         self.deadline = time.monotonic() + 180
-        self.open("/")
+        self.open(self.home)
         self.finish_setup()
-        self.open("/")
+        self.open(self.home)
         self.clear_the_way()
         self.start = self.page.url
         seen = self.visit_pages([self.start], create=True, limit=25)
@@ -969,9 +985,9 @@ class Visitor:
     def look_around(self):
         """See what a new account comes across by itself. This only opens pages."""
         self.deadline = time.monotonic() + 60
-        self.open("/")
+        self.open(self.home)
         self.finish_setup()  # some apps show nothing until this is done
-        self.open("/")
+        self.open(self.home)
         self.clear_the_way()
         self.visit_pages([self.page.url], create=False, limit=20)
 

@@ -75,7 +75,7 @@ tests/
   apps/tight/      the same app done right
   apps/awkward/    no bugs, but hard for a browser to use
   apps/setup/      no bugs, needs a setup first and then starts again
-  apps/lobby/      no bugs, starts with admin / admin and wants a new password first
+  apps/lobby/      no bugs, wants a new password first and hides if you are logged in
   apps/homebound/  only works on its own address on localhost
   apps/apart/      a page, and an API on another port
   apps/tiny/       for the tests of the sandbox and the recorder

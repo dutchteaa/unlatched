@@ -266,7 +266,7 @@ class FakePages(browser.Visitor):
     def go_to_login(self):
         return True
 
-    def logged_in(self):
+    def got_in(self):
         return not self.forms
 
 
@@ -312,6 +312,60 @@ def test_a_new_password_that_the_app_refuses_is_not_remembered():
     visitor = FakePages(form("user", "password"), *(form(*ask) for _ in range(5)))
     assert not visitor.log_in("admin", "first")
     assert visitor.given_logins == []
+
+
+class Compared(browser.Visitor):
+    """Our browser and that of a new visitor. Each address has what we see, and what they see.
+
+    A page is only the words on it. With "password", it has a field for one.
+    """
+
+    def __init__(self, landed, pages):
+        self.pages = {"/": ("Sign in", "Sign in"), **pages}
+        self.base, self.page = "http://127.0.0.1:1", SimpleNamespace(url="", number=0)
+        self.open(landed)
+
+    def new_context(self, **_):
+        page = SimpleNamespace(url="", number=1)
+        return SimpleNamespace(new_page=lambda: page, close=lambda: None)
+
+    def open(self, address, page=None):
+        (page or self.page).url = self.base + address
+        return True
+
+    def look(self, page):
+        address = page.url.removeprefix(self.base)
+        return address, self.pages[address][page.number]
+
+    def password_fields(self, page=None):
+        words = re.findall("(?:new )?password", self.look(page or self.page)[1])
+        return [({"name": name}, None) for name in words]
+
+    def find(self, pattern, page=None, visible=True):
+        return pattern.search(self.look(page or self.page)[1])
+
+
+@pytest.mark.parametrize(
+    ("landed", "pages", "home"),
+    [
+        # The start page is the same for everyone, but the next page is only for us.
+        ("/desk", {"/desk": ("My rooms", "password")}, "/desk"),
+        ("/desk", {"/desk": ("My rooms", "Sign in with a link")}, "/desk"),
+        ("/desk", {"/desk": ("Log out", "Welcome")}, "/desk"),
+        # The start page already shows enough.
+        ("/desk", {"/": ("Log out", "Sign in"), "/desk": ("My rooms", "password")}, "/"),
+        # We are still at the login page, or at a page that everyone can see.
+        ("/login", {"/login": ("password", "password")}, None),
+        ("/help", {"/help": ("Read more", "Read more")}, None),
+        # A page about a wrong password can also be only for us.
+        ("/sorry", {"/sorry": ("Back to log in", "password")}, None),
+        ("/sorry", {"/sorry": ("Something went wrong", "Welcome")}, None),
+    ],
+)
+def test_where_we_end_up_shows_if_we_got_in(landed, pages, home):
+    visitor = Compared(landed, pages)
+    assert visitor.got_in() == bool(home)
+    assert visitor.home == (home or "/")
 
 
 # --- Someone without an account ---------------------------------------------
@@ -633,7 +687,7 @@ def test_an_app_that_needs_a_setup_first_is_tested_completely():
 
 
 @pytest.mark.docker
-def test_an_app_that_wants_a_new_password_first_is_tested_completely():
+def test_an_app_that_hides_if_you_are_logged_in_is_tested_completely():
     person = FakePerson(interactive=False)
     report = run_app(APPS / "lobby" / "docker-compose.yml", person)
     assert (
