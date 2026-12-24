@@ -24,17 +24,31 @@ The user answers one question and gets a report. By default, a browser in the sa
 1. Read the compose file, show what will be removed or changed, and ask to continue (`--yes` skips the question).
 2. Start the app.
 3. **Before login:** open the start page and the login and sign-up pages. Anything loaded here is public by design. If the app starts with a setup, do this once more after the setup, as a new visitor: only then does it have a login page.
-4. **Logged in:** sign up, finish a setup page, or log in with credentials from the compose file, `--env-file`, or `--user` and `--password`. If the app wants a new password right after that, choose one. Then create something with the canary (see Checks), upload the canary files and click around.
+4. **Logged in:** log in, sign up or finish a setup page (see Getting in). Then create something with the canary (see Checks), upload the canary files and click around.
 5. Run the logged-out check while the session is still valid. Then sign up a second time, let that account look around, and run the check for other accounts. It needs both sessions, so it also comes before the logout.
 6. **After logout:** log out. Run the logout check.
 7. **As a stranger:** come back without the account, and try to log in with a few well-known logins.
 8. Print the report, save it, and remove everything.
 
-If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. Step 7 and the second account are then "not tested". In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies.
+If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. Step 7 and the second account are then "not tested". In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies. Over SSH, show the `ssh -L` command that brings the address to their own computer, instead of listening on another address (rule 5).
 
 Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result. The same goes for a run that tested nothing behind the start page, and for a run where a part of the app stopped with an error, also with a terminal.
 
 Not included: a web UI, replaying POST requests, linting compose files (other tools do that), CVE lookups.
+
+## Getting in
+
+The automatic browser tries this, in this order:
+
+1. The login from `--user` and `--password`, and then nothing else. Without those: the logins from the compose file and `--env-file`, except for databases and mail, and a password that the app made up and printed in its log.
+2. A login that the app already filled in.
+3. Sign up. This can also be a setup of several pages, which asks to choose something first, starts the app again, or wants a code from a file (see Sandbox). Wait for a restart.
+4. A few well-known logins, such as `admin` / `admin`.
+
+- Some apps want a new password right after the first login, or also a new name. Choose them, and use only those from then on, because the old ones don't work anymore.
+- **Are we in?** Compare the start page with what a new visitor gets. Keep that visit out of the recording.
+- Some start pages are the same for everyone. Then compare the page where the login brought us, and be more careful there: a page about a wrong password can also look different for a visitor. In step 7, that would be a false alarm.
+- A page with a password field is a login page, unless you can also log out there. Then the field is for something else, such as a new email address.
 
 ## Stack
 
@@ -80,7 +94,9 @@ tests/
   apps/homebound/  only works on its own address on localhost
   apps/apart/      a page, and an API on another port
   apps/tiny/       for the tests of the sandbox and the recorder
+  data/            an earlier report on `leaky`, for the tests of `--compare`
 docs/plans/        ideas that were worked out first, and what became different
+docs/              the page on PyPI (pypi.md) and the design of the website
 site/              the website and the docs, see site/README.md
 ```
 
@@ -94,6 +110,8 @@ This network setup was tested on Docker 29.10 and works:
 - The proxy container joins the app's network plus a normal bridge network, and is the only one with a published port. It runs `mitmdump --mode reverse:http://<service>:<port> --set keep_host_header=true`.
 - The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It opens the same `127.0.0.1` address as the user would and goes through the same proxy. Only an app that needs its own address on localhost gets that one instead (see below).
 - It may fill in and send forms, because it only ever talks to the sandbox. It never clicks on anything that looks like delete, and only logs out in step 6.
+- Our own port on `127.0.0.1` is a free one that isn't in the compose file, because the proxy sees by the port which part of the app you want.
+- Docker gives a new volume to root. If the app doesn't run as root, make its new volumes from this run writable, or it can't save anything.
 - Replays go through the same proxy with the header `X-Unlatched-Replay: 1`. The addon removes it before forwarding and doesn't record that request.
 
 - A small DNS server runs in its own container, in the proxy image. It writes down every name that the app looks up, and always answers that the name doesn't exist. It is only on the app's network, never on a normal one: the proxy could do DNS too, but one mistake there would send the names to the internet.
@@ -116,6 +134,7 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - Run `config --variables` first. If required variables are missing, list them and ask for `--env-file` with test values.
 - Refuse files with a top-level `include:`, and check this in the raw YAML before calling Compose. An included file loads the `.env` from its own folder, even with the command above.
 - `--no-env-resolution` keeps service-level `env_file:` entries from being read. List them and ask for test values too.
+- Refuse an `--env-file` that is the app's own `.env`, or one that is listed in `env_file`, because it holds real secrets (rule 3).
 
 **Building the sandbox version.** Copy only these service keys: `image`, `command`, `entrypoint`, `environment`, `expose`, `healthcheck`, `depends_on`, `working_dir`, `user`, `tmpfs`, `shm_size`, `ulimits`. Handle the rest like this:
 
@@ -162,7 +181,7 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 
 Some apps won't start like this. Show the container logs and say which removed setting is the likely cause.
 
-Sometimes only a part stops, such as the database, and the app still shows its pages. Look for this at the end of the run, and when the browser can't get in. A part that stops with exit code `0` is fine, because it only prepared something.
+Sometimes only a part stops, such as the database, and the app still shows its pages. Look for this at the end of the run, and when the browser can't get in. A part that stops with exit code `0` is fine, because it only prepared something. The report names the part that stopped. Its last messages only go to the screen.
 
 Containers are not a perfect security boundary. The README must recommend running this in a VM.
 
@@ -171,6 +190,8 @@ Containers are not a perfect security boundary. The README must recommend runnin
 **Canary.** Each run creates a random text such as `unlatched-3f9c1a7e`. Ask the user to use it as the name of something they create, and to upload a file containing it. The addon serves that file at `/__unlatched__/canary.txt` and `.png`, so it works when the browser is on another machine. The download is named after the canary (`unlatched-3f9c1a7e.txt`), because check 2 looks for that name in folder listings and `canary.txt` could be anyone's file. A logged-out response containing the canary proves a leak.
 
 **Credentials.** For logged-out requests, send only headers we know are harmless (such as `Accept` and `User-Agent`) and headers the browser already sent with the same value before login. Never send cookies or `Authorization`. An unusual login header then can't slip through. Remove query parameters such as `token`, `api_key` and `access_token`, and any whose value is also used as a credential.
+
+**Sessions that change.** Many apps replace the session with every answer. For requests with a login, always use the newest cookies and token, also from the answers to our own replays. Otherwise it looks as if the session ended during the test.
 
 **Logout links.** Never request a URL that looks like a logout link, not even with GET, because it can end the user's session halfway through the check. Count it as skipped.
 
@@ -185,7 +206,7 @@ For each unique GET recorded while logged in, send it once with credentials (the
 3. 401, 403, 404 or a redirect: protected.
 4. Same as the login page, or as the page for a random path that doesn't exist: protected. Many single-page apps answer 200 for everything.
 5. The URL was also loaded before login: public by design. This comes after the login page rule, because some apps show their login page on every address.
-6. It came with the app: public. That is a script, stylesheet or font, or a file with a `Last-Modified` date from before the run, because the sandbox starts empty. Ignore dates up to 1980, which some apps send for live pages. The report shows how many files this covers.
+6. It came with the app: public. That is a script, stylesheet, font or WebAssembly file (`application/wasm`), or a file with a `Last-Modified` date from before the run, because the sandbox starts empty. Ignore dates up to 1980, which some apps send for live pages. The report shows how many files this covers.
 7. 2xx and matches the control: **review**.
 8. Anything else: **review**, with the reason.
 
@@ -206,7 +227,7 @@ Only use URLs that check 1 found to be protected and that look different without
 The automatic browser does this with new cookies. It signs up before the logout, because check 5 uses that account, and tries the logins at the end. It fills in the forms itself, so nothing is replayed (rule 6).
 
 - **Sign-up:** making the first account is how many apps are set up. Only if a second visitor can make one too, it is a finding. Always **review**, because many apps are meant to work that way.
-- **Well-known logins**, such as `admin` / `admin`: **confirmed** if one still works after the setup.
+- **Well-known logins**, such as `admin` / `admin`: **confirmed** if one still works after the setup. If the app made us choose a new password first, it doesn't work anymore, and that is how it should be.
 
 The stranger never uses our own name, password or setup code. With those it could end up in our account and look like someone new. If a login works, also try a made-up one: an app that accepts every login has open sign-up, not a well-known login.
 
@@ -248,6 +269,8 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - If a confirmed address has a long random code in it, say "anyone with the link" instead of "anyone". It stays confirmed.
 - If more was skipped than tested (writing requests and live connections, including Socket.IO polling), say that only a small part of the app was tested.
 - Replace credentials with `<your-session-cookie>` or similar, in every output format.
+- Text from an app can have control characters that change the user's terminal. Use `printable` before showing it.
+- Save the report as `unlatched-report.md` and `unlatched-report.json` in this folder or the one from `--output`, readable only by the user. The JSON also has every tested address, the version of each image, and which check a finding comes from.
 - `--keep` leaves the sandbox running so the `curl` commands work. `unlatched clean` removes leftovers.
 - Show which other servers the app looked up, and which ones its pages load something from. This is information and never a finding: it doesn't change the exit code, and the text doesn't say that it is bad. Say what we can't see: servers with a fixed address, and what the app only does after a while. No lookups means "looked up no names during this test", never "contacts nobody".
 - If something is confirmed, tell the user to first look in the settings and the documentation if it is meant to be open, because confirmed doesn't mean that it is a mistake. If it isn't, they can report it privately to the project. Link to its security policy if known. Don't suggest a public issue.
@@ -261,6 +284,7 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - Two runs on the same app must show no difference. Every run makes up new ids, file names and canaries, so compare the check and the shape of the address. Never compare the reason, the port or the title.
 - A finding is only **gone** if we asked for that address again and it was closed. Otherwise it is **not tested this time**. Never say that a problem is solved because the browser didn't come across the page.
 - A review that is confirmed now is new. The other way around is the same, because we already knew that the address is open.
+- Say which images changed since the earlier run. Compare their digest, because the name stays the same after an update.
 - If the earlier run didn't test the address of a new finding, say so: then it may not come from the update.
 - Raise `format` in the JSON when older reports can't be read the same way anymore. Refuse other formats with a clear message and exit code `2`, before anything starts.
 
@@ -275,8 +299,9 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 ## Website and releases
 
 - The README, `docs/pypi.md`, the docs in `site/` and this file must fit what the program does. A new option needs a row in the README and a heading in `options.md`.
-- The example on the website and the picture in the README come from one real run on `leaky`. If that app gets a new bug, make both again. Never type or change a report by hand.
+- The example on the website and the picture in the README come from one real run on `leaky`. The tests of `--compare` use a report from such a run too, `tests/data/leaky-report.json`. If that app gets a new bug, make all three again. Never type or change a report by hand.
 - Merging to `main` publishes the website at once, also for things that aren't on PyPI yet. So don't wait long with the release.
+- Change the version only in `pyproject.toml`, and then run `uv lock`. `--version` reads it from the installed package.
 - The steps for a release are in [CONTRIBUTING.md](CONTRIBUTING.md#make-a-release). Push the tag only after all checks passed on that commit on `main`, because a version on PyPI can never be replaced.
 
 ## Working style

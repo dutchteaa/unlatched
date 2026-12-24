@@ -1,14 +1,16 @@
 # Changelog
 
-**Not released yet**
+## 0.2.2 - 2026-12-24
 
 - Stops before it starts an app if a filter in Linux (`rp_filter`) is off, and shows the command that turns it on. Without that filter, an app in the sandbox could send packets to services on your computer. It never got an answer.
-- Notices when a part of the app stops with an error, such as a database without a password. The report names it and shows its last messages on the screen. Before, the result could still be "Nothing found". Now the exit code is then `2`, unless something was found.
+- Notices when a part of the app stops with an error, such as a database without a password. The report names it and shows its last messages on the screen. Before, the result could still be "Nothing found". Now the exit code is `2`, unless something was found.
 - Gets into apps whose setup asks for a secret or code that they only save in a file. If the log of the app names that file, unlatched reads it inside the sandbox and fills in the code. The code is never in the report. With `--manual`, you get the command to read it yourself.
 - If the setup asks for a code that unlatched can't find, the message now says so.
 - Gets through a setup where the button on the second page only works after you choose something.
 - Gets into apps that want a new password, or also a new name, right after the first login. The browser chooses them.
 - Gets into apps whose start page is the same before and after logging in, or that ask for your password again on the page after that, for example to add an email address.
+- Works if you test two apps at the same time on first use. Before, one of the two could stop with an error, because both download the same files for the automatic browser.
+- Doesn't ask you to review WebAssembly files (`application/wasm`) anymore. They are code that came with the app, just like its scripts.
 
 ## 0.2.1 - 2026-12-23
 

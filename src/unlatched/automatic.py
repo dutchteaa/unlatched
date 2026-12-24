@@ -1,6 +1,7 @@
 """Start the automatic browser and tell it what to do. The browser itself is in browser.py."""
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -94,7 +95,12 @@ def download_packages(packages: dict[str, str] | None = None) -> Path:
         for program in target.glob("playwright/driver/node"):
             program.chmod(0o755)
         # Rename at the end, so a download that was cut short is never used.
-        target.rename(folder)
+        try:
+            target.rename(folder)
+        except OSError as error:
+            # Another run finished first. That one is complete too, and maybe already in use.
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
     return folder
 
 
