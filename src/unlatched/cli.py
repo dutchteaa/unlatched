@@ -65,7 +65,7 @@ def _exit_codes():
         with _stoppable():
             yield
     except (ComposeError, SandboxError, ReportError) as error:
-        typer.echo(f"\n{error}", err=True)
+        typer.echo(f"\n{printable(str(error))}", err=True)
         raise typer.Exit(2) from None
     except (KeyboardInterrupt, typer.Abort):
         typer.echo("\nStopped.", err=True)

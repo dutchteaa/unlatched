@@ -59,4 +59,6 @@ Some apps can't work with these limits. unlatched then shows the last messages o
 
 **The compose file uses `include`.** unlatched refuses this, because the included file can load a real `.env` file. Put everything in one file.
 
-**The compose file uses `extends` with a file from somewhere else.** Only files in the folder of the compose file are allowed. An address would make your computer contact a server, and a file in another folder can have the settings of a real app. Copy what you need into your compose file.
+**The compose file uses `extends` with a file from somewhere else.** Only files in the folder of the compose file are allowed, with a plain name such as `./base.yml`. An address would make your computer contact a server, and a file in another folder can have the settings of a real app. Copy what you need into your compose file.
+
+**The compose file uses `label_file`.** Docker reads that file at once, and it can be any file of yours. Remove the line, because the test doesn't need it.

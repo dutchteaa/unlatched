@@ -1,8 +1,14 @@
 """Reading the user's compose file without touching their real settings."""
 
+import contextlib
+import ctypes
 import json
+import os
+import re
 import socket
+import struct
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -20,7 +26,7 @@ def write(tmp_path):
 
     def _write(text, name="docker-compose.yml"):
         path = folder / name
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(exist_ok=True, parents=True)
         path.write_text(text)
         return path
 
@@ -158,7 +164,7 @@ def test_compose_itself_downloads_nothing(write, listener, address):
     path = write(json.dumps({"services": {"a": {"extends": {"file": address, "service": "b"}}}}))
     with sandbox._clean_environment() as env:
         command = ["docker", "compose", "--env-file", "/dev/null", "-f", str(path), "config"]
-        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode
     assert nobody_connected(listener)
 
@@ -185,6 +191,95 @@ def test_no_key_of_a_compose_file_makes_us_contact_anyone(write, listener):
         except ComposeError:
             pass
     assert nobody_connected(listener)
+
+
+@contextlib.contextmanager
+def opened(*files):
+    """Let Linux tell which of these files someone opens. The list is complete afterwards."""
+    libc, found = ctypes.CDLL(None), []
+    watch = libc.inotify_init1(os.O_NONBLOCK)
+    names = {libc.inotify_add_watch(watch, bytes(file), 0x20): file for file in files}  # IN_OPEN
+    try:
+        yield found
+        with contextlib.suppress(BlockingIOError):
+            while events := os.read(watch, 4096):
+                found += [names[number] for number, *_ in struct.iter_unpack("iIII", events)]
+    finally:
+        os.close(watch)
+
+
+# Every key that can hold the path of a file, from the source of Compose 5.8. PATH is a file of a
+# live app, and FOLDER is where it is.
+WEB = {"image": "a"}
+READS = [
+    {"services": {"web": {"extends": {"file": "PATH", "service": "live"}}}},
+    {"jobs": {"web": {"extends": {"file": "PATH", "service": "live"}}}, "services": {"web": WEB}},
+    {"services": {"web": {**WEB, "label_file": "PATH"}}},
+    {"services": {"web": {**WEB, "label_file": ["PATH"]}}},
+    {"jobs": {"job": {**WEB, "label_file": "PATH"}}, "services": {"web": WEB}},
+    {"services": {"web": {**WEB, "pre_start": [{**WEB, "label_file": "PATH"}]}}},
+    {"services": {"web": {**WEB, "env_file": "PATH"}}},
+    {"services": {"web": {**WEB, "env_file": [{"path": "PATH", "required": False}]}}},
+    {"services": {"web": {**WEB, "env_file": [{"path": "PATH", "format": "raw"}]}}},
+    {"services": {"web": {**WEB, "pre_start": [{**WEB, "env_file": "PATH"}]}}},
+    {"include": ["PATH"], "services": {"web": WEB}},
+    {"include": [{"path": "PATH", "env_file": "PATH"}], "services": {"web": WEB}},
+    {"include": [{"path": "sub/fine.yml", "project_directory": "FOLDER"}]},
+    {"include": [{"path": "sub/fine.yml", "env_file": "PATH"}]},
+    {"services": {"web": {"build": "FOLDER"}}},
+    {"services": {"web": {**WEB, "build": {"context": "FOLDER", "dockerfile": "PATH"}}}},
+    {"services": {"web": {**WEB, "build": {"context": ".", "additional_contexts": ["x=PATH"]}}}},
+    {"services": {"web": {**WEB, "volumes": ["PATH:/x"]}}},
+    {"services": {"web": {**WEB, "credential_spec": {"file": "PATH"}}}},
+    {"services": {"web": {**WEB, "develop": {"watch": [{"path": "PATH", "action": "rebuild"}]}}}},
+    {"services": {"web": {**WEB, "configs": ["c"]}}, "configs": {"c": {"file": "PATH"}}},
+    {"services": {"web": {**WEB, "secrets": ["c"]}}, "secrets": {"c": {"file": "PATH"}}},
+]
+
+
+@pytest.mark.parametrize("place", READS, ids=lambda place: re.sub(r"\W+", "-", str(place))[:60])
+def test_no_key_of_a_compose_file_opens_a_file_of_a_live_app(write, tmp_path, place):
+    live = tmp_path / "live"
+    live.mkdir()
+    env, compose, broken = live / ".env", live / "docker-compose.yml", live / "settings.json"
+    env.write_text("SECRET=canary-1")
+    compose.write_text("services: {live: {image: a, environment: {SECRET: canary-2}}}")
+    broken.write_text('{"password": "canary-3"}')  # an error can show a part of the file
+    app = write("").parent
+    write("services: {fine: {image: a}}", "sub/fine.yml")
+    (app / "link").symlink_to(live)
+    # What the home folder is for Compose: one of our own, somewhere in the folder for these.
+    with sandbox._clean_environment() as home:
+        up = "/".join([".."] * (len(Path(home["HOME"]).parts) - 1))
+    with opened(env, compose, broken) as seen:
+        for file in (env, compose, broken):
+            for name in (file, f"../live/{file.name}", f"link/{file.name}", f"~/{up}{file}"):
+                text = json.dumps(place).replace("PATH", str(name))
+                text = text.replace("FOLDER", str(Path(name).parent))
+                nested = {"services": {"web": {"extends": {"file": "sub/base.yml"}}}}
+                nested["services"]["web"]["extends"]["service"] = "web"
+                # On the place where we would look for it, there is a harmless one.
+                decoy = Path(os.path.normpath(app / "sub" / str(name).lstrip("/")))
+                if decoy.is_relative_to(app) and "link" not in decoy.parts:
+                    write("services: {live: {image: a}}", decoy.relative_to(app))
+                write(text, "sub/base.yml")
+                for path in (write(text, "direct.yml"), write(json.dumps(nested))):
+                    try:
+                        result = str(parse_compose(path))
+                    except ComposeError as error:
+                        result = str(error)
+                    assert "canary" not in result
+    assert seen == []
+
+
+def test_that_we_would_see_it_if_a_file_was_opened(write, tmp_path):
+    secret = tmp_path / "secret"
+    secret.write_text("SECRET=canary")
+    path = write(json.dumps({"services": {"web": {"image": "a", "label_file": str(secret)}}}))
+    with sandbox._clean_environment() as env, opened(secret) as seen:
+        command = ["docker", "compose", "--env-file", "/dev/null", "-f", str(path), "config"]
+        subprocess.run(command, env=env, capture_output=True)
+    assert set(seen) == {secret}
 
 
 def test_a_local_file_is_extended_like_compose_does(write):
