@@ -3,11 +3,13 @@
 `project` is what `docker compose config --format json` returns, so no Docker is needed here.
 """
 
+import contextlib
 import json
 import os
 import re
 import time
 from ipaddress import ip_interface
+from pathlib import Path
 
 import pytest
 
@@ -128,13 +130,15 @@ def extending(folder, file, name="docker-compose.yml"):
     return path
 
 
-@pytest.mark.parametrize("file", ["base.yml", "./base.yml", "sub/base.yml", "sub/../base.yml"])
+@pytest.mark.parametrize("file", ["base.yml", "./base.yml", "sub/base.yml", "./v1.2/base-1.yml"])
 def test_a_file_in_the_same_folder_can_be_extended(folder, file):
-    for name in ("base.yml", "sub/base.yml"):
+    for name in ("base.yml", "sub/base.yml", "v1.2/base-1.yml"):
         (folder / name).parent.mkdir(exist_ok=True)
         (folder / name).write_text("services: {b: {image: x}}")
     check_files(extending(folder, file))
-    check_files(extending(folder, str(folder / "base.yml")))
+    # From a folder in it, one folder up is still inside.
+    extending(folder, "../base.yml", "sub/again.yml")
+    check_files(extending(folder, "sub/again.yml"))
 
 
 def test_a_file_that_extends_another_one_counts_from_its_own_folder(folder):
@@ -183,13 +187,90 @@ def test_extends_is_found_however_it_is_written(folder, text):
         check_files(path)
 
 
+# Compose can read each of these in another way than we do, now or in a later version.
+STRANGE = [
+    *("~/base.yml", "~/../../home/me/live/c.yml", "~root/base.yml", "./~/base.yml", "a/~/base.yml"),
+    *("/base.yml", "//base.yml", "a//base.yml", "a/./base.yml", "a/../base.yml", "a/..", ".", ""),
+    *(
+        "base.yml ",
+        " base.yml",
+        "a b.yml",
+        "base.yml\\",
+        "a\\base.yml",
+        "base.yml\n",
+        "b\u00e4se.yml",
+    ),
+    *(
+        "base.yml#x",
+        "base.yml?x",
+        "%2e%2e/base.yml",
+        "a,b.yml",
+        "*.yml",
+        "v1.2/base.yml",
+        "\x1b[2J",
+    ),
+]
+
+
+@pytest.mark.parametrize("file", STRANGE)
+def test_only_a_plain_name_can_be_extended(folder, file):
+    # A harmless file on the place where we would look must not help.
+    with contextlib.suppress(OSError, ValueError):
+        decoy = Path(os.path.normpath(folder / file.lstrip("/")))
+        decoy.parent.mkdir(parents=True, exist_ok=True)
+        decoy.write_text("services: {b: {image: x}}")
+    (folder / "sub").mkdir(exist_ok=True)
+    extending(folder, file, "sub/nested.yml")
+    for path in (extending(folder, file), extending(folder, "sub/nested.yml", "other.yml")):
+        with pytest.raises(ComposeError, match="extends") as error:
+            check_files(path)
+        assert str(error.value).isprintable()
+
+
+def test_a_variable_in_the_name_of_a_file_is_explained(folder):
+    with pytest.raises(ComposeError, match="variable"):
+        check_files(extending(folder, "${FOLDER:-.}/base.yml"))
+
+
+def test_a_folder_that_is_a_link_does_not_change_which_file_it_is(folder):
+    # `..` can count from the link, or from the folder behind it.
+    (folder / "a" / "b").mkdir(parents=True)
+    (folder / "link").symlink_to("a/b")
+    for name in ("base.yml", "a/base.yml"):
+        (folder / name).write_text("services: {b: {image: x}}")
+    extending(folder, "../base.yml", "a/b/nested.yml")
+    check_files(extending(folder, "a/b/nested.yml"))
+    with pytest.raises(ComposeError, match="extends"):
+        check_files(extending(folder, "link/nested.yml"))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "services: {a: {image: x, label_file: labels.txt}}",
+        "services: {a: {image: x, pre_start: [{image: y, label_file: [labels.txt]}]}}",
+        "jobs: {a: {image: x, label_file: labels.txt}}",
+        "x-a: &a {label_file: labels.txt}\nservices: {a: {<<: *a, image: x}}",
+        '{"services": {"a": {"image": "x", "label_\\u0066ile": "labels.txt"}}}',
+    ],
+)
+def test_a_file_with_labels_is_refused(folder, text):
+    # Compose reads it before we can leave it out, and it can be any file of the user.
+    path = folder / "base.yml"
+    path.write_text(text)
+    for file in (path, extending(folder, "base.yml")):
+        with pytest.raises(ComposeError, match="label_file.*[Rr]emove"):
+            check_files(file)
+
+
 def test_the_folder_of_another_app_is_not_extended(folder, tmp_path):
     other = tmp_path / "live"
     other.mkdir()
     (other / "docker-compose.yml").write_text("services: {b: {image: x}}")
-    for file in ("../live/docker-compose.yml", str(other / "docker-compose.yml")):
-        with pytest.raises(ComposeError, match="outside"):
-            check_files(extending(folder, file))
+    with pytest.raises(ComposeError, match="outside"):
+        check_files(extending(folder, "../live/docker-compose.yml"))
+    with pytest.raises(ComposeError, match="extends"):
+        check_files(extending(folder, str(other / "docker-compose.yml")))
     (folder / "base.yml").symlink_to(other / "docker-compose.yml")
     with pytest.raises(ComposeError, match="outside"):
         check_files(extending(folder, "base.yml"))

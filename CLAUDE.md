@@ -135,6 +135,8 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - Run `config --variables` first. If required variables are missing, list them and ask for `--env-file` with test values.
 - Refuse files with a top-level `include:`, and check this in the raw YAML before calling Compose. An included file loads the `.env` from its own folder, even with the command above.
 - Reading the file must not contact anyone. Compose can download the file of an `extends`, so allow only files in the folder of the compose file, and check those in the same way (`check_files`). Also turn it off in Compose itself (`_clean_environment`).
+- Don't copy how Compose works out a path, because we will always miss something, such as `~`. Only allow plain names that can mean one thing (`PLAIN_FILE`), without variables.
+- Refuse `label_file` too. While reading, Compose opens only the compose file, the files of `extends` and `include`, and `label_file`. We turn off `.env` and `env_file`. `test_parse.py` lets Linux check that for every key with a path, so look at the list there after an update of Compose.
 - Refuse keys that we can't read in the same way as Compose, such as a `!!binary` one. Otherwise it can see an `include` that we don't.
 - `--no-env-resolution` keeps service-level `env_file:` entries from being read. List them and ask for test values too.
 - Refuse a service that is named after an address, such as `172.17.0.1`, `127.1`, `2886795265` or `localhost`. Compose accepts those, but they don't lead to the container.

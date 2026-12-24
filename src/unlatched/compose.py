@@ -119,13 +119,23 @@ def check_files(path: Path) -> None:
 def _extended_file(name: str, extended_by: Path, folder: Path) -> Path:
     """Find this file the way Compose does, or explain why it can't be used."""
     advice = "Copy what you need from it into your compose file."
-    # Compose takes all of these for an address, also if there is a file with that name. And it
-    # fills in variables, so then we can't tell what it is.
-    if ":" in name or "$" in name or name.lower().startswith("github.com/"):
-        raise ComposeError(f"This file uses `extends` with `{name}`, which is not a file. {advice}")
-    # Compose works out `..` in the text of the path, and doesn't look at links for that.
+    if "$" in name:
+        raise ComposeError(
+            f"This file uses `extends` with {name!r}. That has a variable in it, so we can't tell "
+            "which file it is. Write the name itself."
+        )
+    # Compose has its own ideas about `~`, and about what is an address: also `github.com/a/b`,
+    # even if there is a file with that name. So only a name that can mean one thing is allowed.
+    if not PLAIN_FILE.fullmatch(name):
+        raise ComposeError(
+            f"This file uses `extends` with {name!r}. That is not the plain name of a file in the "
+            f"folder of the compose file, such as `./base.yml` or `./web/base.yml`. {advice}"
+        )
+    # With a link in the path, `..` can lead to two places. Then we can't tell which one it is.
     file = Path(os.path.normpath(extended_by.parent / name))
     real = file.resolve()
+    if real != (extended_by.parent / name).resolve():
+        raise ComposeError(f"This file uses `extends` with `{name}`, through a link. {advice}")
     if not real.is_relative_to(folder.resolve()):
         raise ComposeError(
             f"This file uses `extends` with `{name}`, which is outside the folder of the compose "
@@ -138,6 +148,9 @@ def _extended_file(name: str, extended_by: Path, folder: Path) -> Path:
     return file
 
 
+# First `./` or `../`, and then normal names. A folder with a dot in it can be the name of a server,
+# unless there is a `./` in front of it.
+PLAIN_FILE = re.compile(r"((\.\.?/)+(\.?\w[\w.-]*/)*|(\.?[\w-]+/)*)\.?\w[\w.-]*", re.ASCII)
 # Compose decodes a key with another tag, such as `!!binary`, and then it can be a key that we
 # didn't see. The other ones here can never become a word.
 PLAIN = {f"tag:yaml.org,2002:{kind}" for kind in ("str", "int", "float", "bool", "null")}
@@ -148,8 +161,10 @@ def check_raw(text: str) -> list[str]:
     """Refuse what we can't check, before Compose sees the file. Return the files it extends.
 
     That is `include:`, because an included file loads the `.env` from its own folder, even when we
-    tell Compose not to use one. We look at the YAML nodes instead of loading the values, because
-    Compose has its own tags such as `!reset` that a normal YAML loader rejects.
+    tell Compose not to use one. And `label_file:`, because Compose reads that file at once.
+
+    We look at the YAML nodes instead of loading the values, because Compose has its own tags such
+    as `!reset` that a normal YAML loader rejects.
     """
     try:
         documents = [d for d in yaml.compose_all(text, Loader=yaml.SafeLoader) if d]
@@ -164,6 +179,11 @@ def check_raw(text: str) -> list[str]:
         raise ComposeError(
             "This file uses `include:`, which can load your real settings from other folders. "
             "Put the services you want to test in one file and try again."
+        )
+    if any(key.value == "label_file" for mapping in mappings for key, _ in mapping.value):
+        raise ComposeError(
+            "This file uses `label_file:`. Compose would read that file, and it can be a real one "
+            "of yours. Remove that line and try again: the test doesn't need it."
         )
     extends = [value for m in mappings for key, value in _pairs(m) if key == "extends"]
     files = [value for node in extends for key, value in _pairs(node) if key == "file"]

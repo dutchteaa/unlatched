@@ -4,7 +4,8 @@
 
 **Please update.** Earlier versions had mistakes that someone could use by giving you a compose file, an image or a project folder. Some of them worked before unlatched asked you anything.
 
-- Reading a compose file doesn't contact any server anymore. With `extends`, a compose file could make unlatched send requests to any address, also in your own network. unlatched now refuses `extends` with an address, and with a file outside the folder of the compose file, because that can have the settings of a real app.
+- Reading a compose file doesn't contact any server anymore. With `extends`, a compose file could make unlatched send requests to any address, also in your own network. unlatched now refuses `extends` with an address, and with a file outside the folder of the compose file, because that can have the settings of a real app. Only plain names are allowed, such as `./base.yml`.
+- Refuses `label_file:`. Docker reads that file before unlatched can leave it out, and it could be any file of yours, such as the `.env` of a real app. You can remove that line for the test.
 - Refuses `include:` in every way that it can be written. In an unusual form it got through, and could then load the real `.env` of another app into the sandbox.
 - `unlatched clean` only removes what unlatched made itself. An image can have the same label as our containers. Then `clean` offered to remove a real app with that label, with its data. Now it leaves those alone and names them.
 - Saving a report never changes another file. If the folder had a link with the name of the report, unlatched wrote the report over the file behind that link.
