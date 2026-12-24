@@ -98,7 +98,7 @@ Every finding has a label:
 
 - Signs up, logs in, finishes setup pages and logs out by itself.
 - Finds the login in your compose file, the password that some apps print in their log, or the code for their setup that they save in a file.
-- Works with apps that need their own address on `localhost`, or that have their pages and their API on different ports.
+- Works with apps that only speak HTTPS, apps you built with `docker compose build`, apps that need their own address on `localhost`, and apps whose pages and API are on different ports.
 - Lets you take over in your own browser if the automatic one can't get in.
 - Says how to check every finding yourself, mostly with one `curl` command.
 - Writes the report to your screen, to Markdown and to JSON.
@@ -171,7 +171,7 @@ It is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
 | `--yes` | Don't ask any questions, for example in a script |
 | `--version` | Show which version you have |
 
-Exit codes: `0` nothing found, `1` something found, `2` the test failed, got no further than the start page, or a part of the app stopped with an error. With `--compare`, `1` means that something new was found.
+Exit codes: `0` nothing found, `1` something found, `2` the test failed, got no further than the start page, a part of the app stopped with an error, or pages could not load part of the app over `https://`. With `--compare`, `1` means that something new was found.
 
 ## What it does not test
 

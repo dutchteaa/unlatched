@@ -27,6 +27,10 @@ Give it a login with `--user` and `--password`, or use the app yourself with `--
 
 Yes, if you run `docker compose build` first. unlatched never builds apps itself, because a build runs code of the app with internet access. See [The sandbox](../sandbox/#the-app-wont-start) for details and tips on `.env` files.
 
+## My app only speaks HTTPS. Does that work?
+
+Yes, also with a self-signed certificate. The sandbox speaks HTTPS to the app, and you open it with `http://`. See [What it does not test](../limits/#apps-that-speak-https) for a few exceptions.
+
 ## Can I use it on a server over SSH?
 
 Yes, just run unlatched there. With `--manual`, it prints the command that makes the app open on your own computer.

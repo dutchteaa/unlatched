@@ -39,7 +39,7 @@ Does the setup ask for a code that the app saved in a file? If the log of the ap
 
 ### `--service` and `--port`
 
-What to open, if the compose file has more than one web page and unlatched can't tell which one is the app. The port is the one inside the container.
+What to open, if the compose file has more than one web page and unlatched can't tell which one is the app. The port is the one inside the container. If the app opens on an HTTP port that only sends visitors to HTTPS on another port, use `--port` to choose the HTTPS port.
 
 ```bash
 unlatched docker-compose.yml --service web --port 8080
@@ -121,4 +121,4 @@ For use in scripts:
 | --- | --- |
 | `0` | Nothing found in the requests that were tested. With `--compare`: nothing new |
 | `1` | Something was found, confirmed or review. With `--compare`: something new |
-| `2` | The test failed, got no further than the start page, or a part of the app stopped with an error. It says nothing about the app |
+| `2` | The test failed, got no further than the start page, a part of the app stopped with an error, or pages could not load part of the app over `https://`. It says nothing about the app |
