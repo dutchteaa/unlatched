@@ -2,24 +2,24 @@
 
 **Not released yet**
 
-- Also tries the 13 fixed well-known addresses, such as `/metrics`, on the other web ports in your compose file, and says which ports only got this quick look. The usual ports of databases, and ports `443` or `8443` next to another web port of the same service, are skipped.
-- Checks if an app believes request headers that say who is asking or where the request comes from, such as `Remote-User` or `X-Forwarded-For`, without a login.
-- Works with compose files that use `build:` without an `image:` line, using the image you built with `docker compose build`. unlatched never builds apps itself, and warns that copied files such as `.env` can be inside the image.
 - Tests apps and other web ports that only speak HTTPS, including ones with a self-signed certificate. The sandbox handles HTTPS, so you open the app and run the `curl` commands with `http://`. If pages try to load scripts or requests from a full `https://` address of the app, the report warns that the test is not complete (exit code `2`, unless something was found).
-- Saves `unlatched-help.md` when the automatic browser can't get into an app, with the steps it took and without passwords, settings or addresses, so you can share it when asking for help.
-- Refuses a compose file that gives a service, `container_name` or alias the name of one of unlatched's own containers, such as `unlatched-proxy`. Before, a part of the test could go wrong without a warning.
-- The report and the help file are only readable by you, also if there was an older one that others could open.
+- Checks if an app believes request headers that say who is asking or where the request comes from, such as `Remote-User` or `X-Forwarded-For`, without a login.
+- Also tries the 13 fixed well-known addresses, such as `/metrics`, on the other web ports in your compose file, and says which ports only got this quick look. The usual ports of databases, and ports `443` or `8443` next to another web port of the same service, are skipped.
+- Works with compose files that use `build:` without an `image:` line, using the image you built with `docker compose build`. unlatched never builds apps itself, and warns that copied files such as `.env` can be inside the image.
+- Saves `unlatched-help.md` when the automatic browser can't get into an app, with the steps it took so you can share it when asking for help. It leaves out passwords, settings and addresses as well as it can, and reminds you to read the file before you share it.
 - Shows the image of each service before it asks to continue. An image that comes from an address or this computer, such as `localhost:5000/app`, is not downloaded anymore. If you trust it, download it yourself first.
-- The sandbox only answers on `127.0.0.1` and `localhost`. Another name for this computer doesn't work anymore. The `ssh -L` command still does.
-- Notices it if another program answers in place of the sandbox, and then stops. The app also can't keep requests out of the test anymore.
 - Every container has limits for memory, programs and logs, so a mistake in an app doesn't stop your whole computer. The limits are wide, so normal apps don't notice them.
 - Stops waiting if the containers of an app are not started after 15 minutes, and stops testing after one hour. The time that you need yourself in your own browser doesn't count. The report then says that the test is not complete (exit code `2`, unless something was found).
+- The sandbox only answers on `127.0.0.1` and `localhost`. Another name for this computer doesn't work anymore. The `ssh -L` command still does.
 - More names count as files with secrets, such as `.envrc`, `.env-prod` and `env`, so those are never copied. A file that changes between the check and the start is not copied either.
 - More settings that give an app power over your machine are at the top of the list of changes, such as `security_opt` and `userns_mode`.
+- Refuses a compose file that gives a service, `container_name` or alias the name of one of unlatched's own containers, such as `unlatched-proxy`. Before, a part of the test could go wrong without a warning.
+- Notices it if another program answers in place of the sandbox, and then stops. The app also can't keep requests out of the test anymore.
+- Gives exit code `2` if nobody reads the output anymore, such as with `| head`.
+- The report and the help file are only readable by you, also if there was an older one that others could open.
 - Passwords in an address are replaced in the report and in its `curl` commands.
 - Text of an app or a compose file can't look like a line of unlatched itself anymore, in the report or in a question.
 - Shows and saves the report, also if something goes wrong while removing the sandbox. `Ctrl+\` cleans up too.
-- Gives exit code `2` if nobody reads the output anymore, such as with `| head`.
 
 ## 0.2.4 - 2026-12-24
 
