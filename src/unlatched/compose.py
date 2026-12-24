@@ -22,6 +22,7 @@ DNS_SERVICE = "unlatched-dns"
 RECORDING_NAME = "requests.jsonl"
 LOOKUPS_NAME = "lookups.jsonl"
 COPIES_NAME = "files"
+BUILT_IMAGES = "x-unlatched-built"
 # Version 12.3.2. Pinned by digest, so nobody can swap the image under us.
 PROXY_IMAGE = (
     "mitmproxy/mitmproxy@sha256:1287b9c8624fb66542863408db36775f990404ad3963df85557ad430057e7687"
@@ -163,10 +164,12 @@ def build_sandbox(
     env_files = {Path(p).resolve() for paths in env_file_paths(project).values() for p in paths}
     mounts = _Mounts(sandbox, compose_dir.resolve(), run_dir, env_files, labels)
 
+    built = project.get(BUILT_IMAGES) or {}
     for name, original in project["services"].items():
         if not original.get("image"):
             raise ComposeError(
-                f"Service `{name}` is built from source. unlatched needs a published image."
+                f"Service `{name}` is built from source. Build it first with "
+                "`docker compose build`."
             )
         service = {key: original[key] for key in COPIED_KEYS if original.get(key) is not None}
         environment = _environment(name, original, test_env or {}, replacements or {})
@@ -181,7 +184,7 @@ def build_sandbox(
         service["dns_search"] = ["."]
         service["labels"] = labels
         sandbox.compose["services"][name] = service
-        sandbox.changes += _dropped_keys(name, original)
+        sandbox.changes += _dropped_keys(name, original, built.get(name))
     return sandbox
 
 
@@ -204,7 +207,7 @@ def _aliases(service: dict) -> list[str]:
     return list(dict.fromkeys(names))
 
 
-def _dropped_keys(name: str, service: dict) -> list[Change]:
+def _dropped_keys(name: str, service: dict, built_on: str | None = None) -> list[Change]:
     changes = []
     if service.get("ports"):
         changes.append(Change(name, "ports", "not published, you open the sandbox address instead"))
@@ -215,8 +218,19 @@ def _dropped_keys(name: str, service: dict) -> list[Change]:
         changes.append(Change(name, "container_name", "kept as a hostname only"))
     if set(service.get("networks") or {}) - {"default"}:
         changes.append(Change(name, "networks", "replaced by one isolated network"))
+    if built_on is not None and service.get("build"):
+        when = f" on {built_on}" if built_on else ""
+        changes.append(
+            Change(
+                name,
+                "build",
+                f"uses the image that you built{when}. Build it again if you changed something",
+            )
+        )
     for key, value in service.items():
         if key in COPIED_KEYS or key in HANDLED_KEYS or not value:
+            continue
+        if key == "build" and built_on is not None:
             continue
         host_power = key in HOST_POWER_KEYS or (key in HOST_NAMESPACE_KEYS and value == "host")
         changes.append(Change(name, key, "removed", host_power=host_power))

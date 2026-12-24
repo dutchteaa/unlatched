@@ -168,14 +168,32 @@ def test_ports_are_dropped(build):
 
 
 def test_build_without_image_stops(build):
-    with pytest.raises(ComposeError, match="web.*published image"):
+    with pytest.raises(ComposeError, match="web.*docker compose build"):
         build({"image": None, "build": {"context": "."}})
 
 
 def test_build_next_to_an_image_is_dropped(build):
     sandbox = build({"build": {"context": "."}})
     assert "build" not in web(sandbox)
-    assert change(sandbox, "build")
+    assert change(sandbox, "build").what == "removed"
+
+
+def test_a_built_image_lists_its_date_and_drops_build(folder, tmp_path):
+    image_id = "sha256:" + "a" * 64
+    project = {
+        "name": "app",
+        "services": {"web": {"image": image_id, "build": {"context": "."}}},
+        "x-unlatched-built": {"web": "2026-12-24"},
+    }
+    sandbox = build_sandbox(project, compose_dir=folder, run_id=RUN, run_dir=tmp_path / "run")
+    assert web(sandbox)["image"] == image_id
+    assert "build" not in web(sandbox)
+    assert set(sandbox.compose) == {"services", "networks", "volumes"}
+    build_changes = [c for c in sandbox.changes if c.key == "build"]
+    assert len(build_changes) == 1
+    assert "2026-12-24" in build_changes[0].what
+    assert not build_changes[0].warning
+    assert not build_changes[0].host_power
 
 
 def test_the_sandbox_file_has_no_top_level_keys_we_did_not_choose(build):
