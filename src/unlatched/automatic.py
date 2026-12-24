@@ -24,7 +24,7 @@ import httpx
 from unlatched import sandbox
 from unlatched.addon import browser_value
 from unlatched.compose import APP_NETWORK, LABEL, PROXY_PORT, PROXY_SERVICE
-from unlatched.replay import TimeLimit
+from unlatched.replay import TIME_IS_UP, TimeLimit
 from unlatched.sandbox import SandboxError, run_dir
 
 SCRIPT = Path(__file__).with_name("browser.py")
@@ -315,7 +315,10 @@ class AutomaticBrowser:
         self.close()
 
     def do(self, command: str, timeout: float = 300, **values) -> dict:
-        """Run one command. The answer always has `ok`, and `why` if it did not work."""
+        """Run one command. The answer always has `ok`, and `why` if it did not work.
+
+        It has `broken` if that is our own problem, and not something that the app doesn't have.
+        """
         if command == "start over":
             self.steps.clear()
         answer = self._send({"do": command, **values}, timeout)
@@ -335,16 +338,17 @@ class AutomaticBrowser:
         except queue.Empty:
             # A late answer would look like the one to the next command. And this browser would
             # still use the app, while we think that it is someone else.
-            self.limit.cut_short |= not self.limit.left
+            if not self.limit.left:
+                self.limit.stop(TIME_IS_UP)
             self.remove()
             why = "the automatic browser stopped, because it took too long"
-            return {"ok": False, "why": self.limit.why(why)}
+            return {"ok": False, "why": self.limit.why(why), "broken": True}
         except (OSError, ValueError):  # it is gone, or we stopped it ourselves
             line = ""
         if not line:
             details = self.log.read_text()[-500:].strip()
             why = f"the automatic browser stopped. {details}".strip()
-            return {"ok": False, "why": self.limit.why(why)}
+            return {"ok": False, "why": self.limit.why(why), "broken": True}
         return json.loads(line)
 
     def _read(self) -> None:

@@ -42,6 +42,11 @@ class Answer:
         return "\n".join([self.header("Location"), self.header("Content-Disposition"), body])
 
     @property
+    def packed_twice(self) -> bool:
+        """Then `body` is not unpacked, so we can't read it."""
+        return "," in self.header("Content-Encoding")
+
+    @property
     def ok(self) -> bool:
         return 200 <= self.status < 300
 

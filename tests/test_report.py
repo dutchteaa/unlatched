@@ -804,11 +804,16 @@ def test_code_in_markdown_is_never_closed_by_the_text(text):
 @pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_a_run_that_was_cut_short_is_not_a_clean_result(write):
     assert not report([FINE]).incomplete
-    built = report([FINE], cut_short=True)
+    built = report([FINE], not_complete=["the time was up", "the browser stopped"])
     text = " ".join(write(built).split())
-    assert "but the test is not complete: it took too long, so we stopped before the end." in text
+    assert "but the test is not complete: the time was up, and the browser stopped." in text
     assert "A part of the app was not tested" in text
     assert built.incomplete
+    # With a finding, only this line says that there can be more.
+    assert "the time was up, and the browser stopped" in " ".join(
+        write(report([LEAK], not_complete=built.not_complete)).split()
+    )
+    assert json.loads(to_json(built))["not_complete"] == built.not_complete
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])

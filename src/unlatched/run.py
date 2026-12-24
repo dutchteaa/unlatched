@@ -371,6 +371,11 @@ class _Test:
 
     def run(self, compose_file: Path, preview: Sandbox, started: float) -> Report:
         self.changes = preview.changes
+        # Now, because later an error would come after we already found something.
+        images = [
+            {"service": name, "image": shown, "digest": sandbox.image_digest(image)}
+            for name, (shown, image) in self.images.items()
+        ]
         with contextlib.ExitStack() as stack:
             visitor = self.get_in(stack)
             replayer = self.parts.replayer
@@ -388,13 +393,17 @@ class _Test:
                 setup_code=code,
                 passwords=passwords,
             )
+            limit = replayer.limit
+            if limit.error and not logged_out.results:
+                raise limit.error
             listings = check_listings(replayer, recorded, canary=self.canary)
             well_known = check_well_known(replayer, recorded, self.parts.others)
 
             # Before the logout, because this check needs both sessions.
-            stranger = visitor.second_account()
+            # After an error, nothing may be sent anymore, so then we leave the browser alone too.
+            stranger = not_tested(limit.stopped) if limit.error else visitor.second_account()
             if stranger.sign_up:
-                second = self.recording.current()
+                second = self.recorded_now()
                 others = check_other_account(replayer, logged_out, second, canary=self.canary)
                 look_again(replayer, logged_out)
             else:
@@ -402,20 +411,30 @@ class _Test:
                 others = OtherAccountCheck(not_tested=why)
 
             self.recording.start(AFTER_LOGOUT)
-            problem = visitor.log_out()
+            problem = limit.stopped if limit.error else None
+            if not limit.error:
+                with limit.keep_results():
+                    problem = visitor.log_out()
             if problem:
                 logout = LogoutCheck(not_tested=problem)
             else:
-                logout = check_after_logout(replayer, logged_out, self.recording.current())
+                logout = check_after_logout(replayer, logged_out, self.recorded_now())
             # At the end, because this fails to log in on purpose.
-            stranger = visitor.come_back_as_a_stranger(stranger)
+            if limit.error:
+                stranger = replace(stranger, no_login=NOT_TESTED + limit.stopped)
+            else:
+                stranger = visitor.come_back_as_a_stranger(stranger)
             self.person.show("Trying to get in with a header that says who we are...")
             login_headers = check_login_headers(
                 replayer, logged_out, visitor.names, canary=self.canary
             )
             looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
             contacted = Contacted(looked_up, visitor.contacted)
-            crashed = self.explain_crashes()
+            crashed = []
+            with limit.keep_results():
+                crashed = self.explain_crashes()
+            if limit.error:
+                self.person.show(f"\nCareful: the test stopped early. {limit.error}")
 
         used = [e for phase, group in recorded.items() if phase.account for e in group]
         only_looked_at, untested = self.parts.not_used(logged_out.results, well_known)
@@ -433,14 +452,11 @@ class _Test:
             well_known=well_known,
             login_headers=login_headers,
             contacted=contacted,
-            images=[
-                {"service": name, "image": shown, "digest": sandbox.image_digest(image)}
-                for name, (shown, image) in self.images.items()
-            ],
+            images=images,
             untested_ports=untested,
             well_known_only_ports=only_looked_at,
             crashed=crashed,
-            cut_short=replayer.limit.cut_short,
+            not_complete=limit.not_complete,
             uploads_failed=visitor.uploads_failed,
             https=https,
             not_loaded=sorted(visitor.not_loaded),
@@ -454,6 +470,12 @@ class _Test:
             )
         self.person.show("\n" + to_text(report))
         return report
+
+    def recorded_now(self) -> list[Exchange]:
+        """Return the requests of this phase. If we can't read them, the test ends here."""
+        with self.parts.replayer.limit.keep_results():
+            return self.recording.current()
+        return []
 
     def explain_crashes(self) -> list[str]:
         """Show why a part of the app stopped with an error, if that happened. Return the parts.
@@ -671,6 +693,8 @@ class ByBrowser:
         why = without_details(answer["why"])
         if why != answer["why"]:
             self.person.show(f"  {answer['why']}")
+        if answer.get("broken"):
+            self.parts.replayer.limit.missed(why)
         return why
 
     def second_account(self) -> StrangerCheck:

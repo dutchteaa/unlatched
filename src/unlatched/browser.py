@@ -1301,7 +1301,8 @@ def main():
             try:
                 answer = commands[values.pop("do")](**values)
             except Exception as error:
-                answer = {"ok": False, "why": f"the automatic browser failed: {error}"}
+                why = f"the automatic browser failed: {error}"
+                answer = {"ok": False, "why": why, "broken": True}
             answer["contacted"] = sorted(visitor.contacted)
             answer["asked"] = sorted(visitor.asked)
             answer["not_loaded"] = sorted(visitor.not_loaded)
