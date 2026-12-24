@@ -227,7 +227,8 @@ def test_an_answer_that_comes_too_late_is_not_the_one_to_the_next_command(tmp_pa
         # It could still click around in the app while we go on with the second account.
         assert removed == [("rm", "--force", "--volumes", "unlatched-0123456789ab-browser")]
         time.sleep(1)
-        assert not browser.do("fast")["ok"]
+        # The report has one reason for this, and not another one for every next command.
+        assert browser.do("fast") == late
 
 
 def test_the_browser_stops_when_the_time_of_the_run_is_up(tmp_path, monkeypatch):

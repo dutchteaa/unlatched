@@ -279,6 +279,7 @@ class AutomaticBrowser:
         self.contacted: set[str] = set()  # other servers that the pages load something from
         self.asked: set[str] = set()  # the ones in `places` that the pages asked for
         self.not_loaded: set[str] = set()  # what the pages asked for with https:// on our address
+        self.broken = ""  # why this browser is gone
 
     def __enter__(self):
         with self.log.open("w") as log:
@@ -331,6 +332,8 @@ class AutomaticBrowser:
         return answer
 
     def _send(self, message: dict, timeout: float) -> dict:
+        if self.broken:
+            return {"ok": False, "why": self.broken, "broken": True}
         try:
             self.process.stdin.write(json.dumps(message) + "\n")
             self.process.stdin.flush()
@@ -341,15 +344,17 @@ class AutomaticBrowser:
             if not self.limit.left:
                 self.limit.stop(TIME_IS_UP)
             self.remove()
-            why = "the automatic browser stopped, because it took too long"
-            return {"ok": False, "why": self.limit.why(why), "broken": True}
+            return self._gone("the automatic browser stopped, because it took too long")
         except (OSError, ValueError):  # it is gone, or we stopped it ourselves
             line = ""
         if not line:
             details = self.log.read_text()[-500:].strip()
-            why = f"the automatic browser stopped. {details}".strip()
-            return {"ok": False, "why": self.limit.why(why), "broken": True}
+            return self._gone(f"the automatic browser stopped. {details}".strip())
         return json.loads(line)
+
+    def _gone(self, why: str) -> dict:
+        self.broken = self.limit.why(why)
+        return {"ok": False, "why": self.broken, "broken": True}
 
     def _read(self) -> None:
         for line in self.process.stdout:
