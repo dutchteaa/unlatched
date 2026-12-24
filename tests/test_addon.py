@@ -362,6 +362,36 @@ def test_redirects_outside_stay_blocked_on_https_containers(proxy):
     assert response.headers["X-Unlatched-Blocked"] == "http://localhost:3000/login"
 
 
+def test_cors_allow_origin_becomes_http_for_our_hosts_on_https_containers(proxy):
+    make_https(proxy, "localhost:8000")
+    flow, _ = ask(proxy, "localhost:8000")
+    resp = answer(proxy, flow, 200, **{"Access-Control-Allow-Origin": "https://localhost:3000"})
+    assert resp.headers["Access-Control-Allow-Origin"] == "http://localhost:3000"
+    resp_line = [line for line in recorded_lines(proxy) if "response_headers" in line][-1]
+    assert dict(resp_line["response_headers"])["Access-Control-Allow-Origin"] == (
+        "http://localhost:3000"
+    )
+
+    make_https(proxy)
+    own_flow, _ = ask(proxy, HOST)
+    own_resp = answer(proxy, own_flow, 200, **{"Access-Control-Allow-Origin": f"https://{HOST}"})
+    assert own_resp.headers["Access-Control-Allow-Origin"] == f"http://{HOST}"
+
+    # Other origins and wildcards stay untouched.
+    for value in ("https://other.example.com", "*"):
+        other, _ = ask(proxy, "localhost:8000")
+        other_resp = answer(proxy, other, 200, **{"Access-Control-Allow-Origin": value})
+        assert other_resp.headers["Access-Control-Allow-Origin"] == value
+
+    # Plain HTTP containers stay untouched.
+    proxy.schemes[("web", 80)] = "http"
+    plain, _ = ask(proxy, HOST)
+    plain_resp = answer(
+        proxy, plain, 200, **{"Access-Control-Allow-Origin": "https://localhost:3000"}
+    )
+    assert plain_resp.headers["Access-Control-Allow-Origin"] == "https://localhost:3000"
+
+
 def test_redirects_are_not_rewritten_on_plain_containers(proxy):
     proxy.schemes[("web", 80)] = "http"
     flow, _ = ask(proxy, HOST)

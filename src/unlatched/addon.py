@@ -258,12 +258,14 @@ class Unlatched:
                 return
         # Never let an app forge our marker header.
         flow.response.headers.pop(HTTPS_HEADER, None)
-        if flow.metadata["https"] and "Location" in flow.response.headers:
+        if flow.metadata["https"]:
             host = flow.request.headers.get("Host", "").lower()
             own_hosts = {h for h in (host, *self.places) if h}
-            flow.response.headers["Location"] = _rewrite_scheme(
-                flow.response.headers["Location"], "https", "http", own_hosts
-            )
+            for name in ("Location", "Access-Control-Allow-Origin"):
+                if name in flow.response.headers:
+                    flow.response.headers[name] = _rewrite_scheme(
+                        flow.response.headers[name], "https", "http", own_hosts
+                    )
         self.record(
             flow,
             status=flow.response.status_code,
