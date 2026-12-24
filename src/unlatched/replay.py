@@ -701,18 +701,20 @@ class WellKnownCheck:
     results: list[Result] = field(default_factory=list)  # only the ones that are open
     asked: int = 0
     closed: list[str] = field(default_factory=list)
+    works: set[str] = field(default_factory=set)  # hosts that gave the pages a real answer
 
 
-def _is_no_use(answer: Answer | None) -> bool:
-    """Tell if a port doesn't answer, or probably only speaks HTTPS. We only speak plain HTTP.
+def _is_no_use(status: int | None, headers: list[tuple[str, str]]) -> bool:
+    """Tell if there was no answer, or one of a port that probably only speaks HTTPS.
 
-    Such a port refuses everything we ask, but over HTTPS all of it can be open. So this is not
-    the same as closed.
+    We only speak plain HTTP. Such a port refuses everything we ask, but over HTTPS all of it can
+    be open. So this is not the same as closed.
     """
-    if answer is None or answer.status == 400:
-        return True
-    location = answer.header("Location").lower()
-    return answer.status in REDIRECTS and location.startswith("https://")
+    to_https = any(
+        name.lower() == "location" and value.lower().startswith("https://")
+        for name, value in headers
+    )
+    return status in (None, 400) or (status in REDIRECTS and to_https)
 
 
 def check_well_known(
@@ -726,25 +728,31 @@ def check_well_known(
     `others` maps the addresses on localhost of the other parts of the app to their containers. We
     ask those too, also if the pages don't use them.
     """
-    paths = {e.path.partition("?")[0] for exchanges in recorded.values() for e in exchanges}
-    used = {split_address(path)[0] for path in paths} | {""}
+    exchanges = [e for group in recorded.values() for e in group]
+    paths = {e.path.partition("?")[0] for e in exchanges}
+    # A page can also try a port that doesn't work. The part that we open always does.
+    works = {""} | {
+        split_address(e.path)[0] for e in exchanges if not _is_no_use(e.status, e.response_headers)
+    }
     # A container can have more than one address, so compare containers and ask each one once.
     opened = {(others.get(host, host), path) for host, path in map(split_address, paths)}
     hosts: dict[tuple[str, int] | str, str] = {}
-    for host in [*sorted(used), *others]:
+    for host in [*sorted(works), *others]:
         hosts.setdefault(others.get(host, host), host)
     before = before_login(recorded)
     headers = without_login(before[0], []) if before else []
-    check, pages = WellKnownCheck(), None
+    check, pages = WellKnownCheck(works=works), None
     skipped = set()
     for (container, host), address in product(hosts.items(), ADDRESSES):
         if host in skipped or (container, address.path) in opened:
             continue
         path = (f"http://{host}" if host else "") + address.path
         answer = replayer.get(path, headers)
-        if host not in used and address == ADDRESSES[0] and _is_no_use(answer):
-            # Waiting for the other addresses can take minutes, and would tell us nothing.
-            skipped.add(host)
+        no_use = answer is None or _is_no_use(answer.status, answer.headers)
+        if no_use and host not in works:
+            if address == ADDRESSES[0]:
+                # Waiting for the other addresses can take minutes, and would tell us nothing.
+                skipped.add(host)
             continue
         if answer is None or answer.status == 429:
             continue

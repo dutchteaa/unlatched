@@ -200,11 +200,52 @@ def test_a_port_that_only_speaks_https_is_not_called_closed(web, answer):
     assert result.asked == len(ADDRESSES)
 
 
+TO_HTTPS = [("location", "https://localhost:9090/a")]
+NO_ANSWER = (502, {"Server": "mitmproxy 1.0"}, "")
+
+
+@pytest.mark.parametrize(
+    ("tried", "answer"),
+    [
+        ({"status": 400}, HTTPS_ONLY[0]),
+        ({"status": 301, "response_headers": TO_HTTPS}, HTTPS_ONLY[1]),
+        ({"status": None}, NO_ANSWER),
+    ],
+)
+def test_a_port_that_did_not_work_for_the_pages_is_not_called_closed(web, tried, answer):
+    web.default = only_on("localhost:9090", answer)
+    page = get("http://localhost:9090/a", COOKIE, **tried)
+    result = run(web, logged_in=[page], others=MONITOR)
+    assert {path for path, h in web.seen if h["host"] == "localhost:9090"} == {"/.git/config"}
+    assert not any("9090" in path for path in result.closed)
+    assert result.asked == len(ADDRESSES)
+
+
+@pytest.mark.parametrize("answer", [*HTTPS_ONLY, NO_ANSWER])
+def test_one_address_that_needs_https_is_not_called_closed(web, answer):
+    web.pages["/metrics"] = only_on("localhost:9090", answer)
+    result = run(web, others=MONITOR)
+    assert "http://localhost:9090/metrics" not in result.closed
+    assert "http://localhost:9090/.env" in result.closed
+    assert result.asked == 2 * len(ADDRESSES) - 1
+
+
+@pytest.mark.parametrize("status", [200, 302, 401, 403, 404, 500])
 @pytest.mark.parametrize("answer", HTTPS_ONLY)
-def test_a_part_that_the_pages_use_is_always_asked_everything(web, answer):
+def test_a_part_that_gave_the_pages_a_real_answer_is_asked_everything(web, status, answer):
     # There we know that plain HTTP works.
     web.default = only_on("localhost:9090", answer)
-    result = run(web, logged_in=[get("http://localhost:9090/a", COOKIE)], others=MONITOR)
+    pages = [get("http://localhost:9090/a", status=s) for s in (400, status, None)]
+    result = run(web, logged_in=pages, others=MONITOR)
+    assert result.asked == 2 * len(ADDRESSES)
+
+
+def test_a_container_is_asked_on_the_address_that_works(web):
+    # Some apps answer 400 if they don't know the address in `Host`.
+    web.default = only_on("127.0.0.1:9090", HTTPS_ONLY[0])
+    pages = [get("http://127.0.0.1:9090/a", status=400), get("http://localhost:9090/a")]
+    result = run(web, logged_in=pages, others=MONITOR)
+    assert "http://localhost:9090/metrics" in result.closed
     assert result.asked == 2 * len(ADDRESSES)
 
 

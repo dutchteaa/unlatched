@@ -237,7 +237,12 @@ class Parts:
         First the ones that answered when we asked for the well-known addresses, and then the ones
         that were not tested at all.
         """
-        pages = [r.path for r in results if r.verdict != Verdict.SKIPPED]
+        pages = [
+            r.path
+            for r in results
+            # Check 1 calls a redirect to https protected, but then we never saw that page.
+            if r.verdict != Verdict.SKIPPED and split_address(r.path)[0] in well_known.works
+        ]
         looked = [*(r.path for r in well_known.results), *well_known.closed]
         not_used = self._untested(pages)
         untested = self._untested(pages + looked)

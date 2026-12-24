@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from conftest import CANARY, FakePerson, address, docker, docker_objects, eventually, start
-from test_replay import App
+from test_replay import ALICE, App, get
 
 from unlatched import automatic, browser, sandbox
 from unlatched.automatic import (
@@ -208,10 +208,11 @@ def test_a_quick_look_at_the_other_ports_is_not_a_test_of_them(web):
     gone = 502, {"Server": "mitmproxy 1.0"}, ""
     web.default = lambda r: gone if r.headers["Host"] == "localhost:9200" else (404, {}, "")
 
-    check = check_well_known(Replayer(parts.url, pause=0), {}, parts.others)
+    recorded = {ALICE: [get("http://127.0.0.1:8000/notes")]}
+    check = check_well_known(Replayer(parts.url, pause=0), recorded, parts.others)
     asked = {headers["host"] for _, headers in web.seen}
     # Never a database, because that is not a website.
-    expected = {f"127.0.0.1:{port}", "localhost:8000", "localhost:9090", "localhost:9200"}
+    expected = {f"127.0.0.1:{port}", "127.0.0.1:8000", "localhost:9090", "localhost:9200"}
     assert asked == expected
     pages = [
         Result("http://127.0.0.1:8000/notes", Verdict.PROTECTED, "", "account 1"),
@@ -221,6 +222,28 @@ def test_a_quick_look_at_the_other_ports_is_not_a_test_of_them(web):
     looked, untested = parts.not_used(pages, check)
     assert looked == ["monitor on port 9090"]
     assert untested == ["gone on port 9200", "db on port 5432"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ((301, {"Location": "https://localhost:9443/"}, ""), ([], ["admin on port 9443"])),
+        ((404, {}, ""), (["admin on port 9443"], [])),
+    ],
+)
+def test_a_port_that_sent_the_pages_to_https_is_not_tested(web, answer, expected):
+    ports = {"web": 3000, "admin": 9443}
+    services = {
+        name: {"ports": [{"published": str(port), "target": port}]} for name, port in ports.items()
+    }
+    parts = Parts("r", web.server.server_port, {"services": services}, ("web", 3000), "")
+    web.default = lambda r: answer if r.headers["Host"] == "localhost:9443" else (404, {}, "")
+    path, location = "http://localhost:9443/a", [("Location", "https://localhost:9443/a")]
+    recorded = {ALICE: [get(path, status=301, response_headers=location)]}
+    check = check_well_known(Replayer(parts.url, pause=0), recorded, parts.others)
+    # The first check calls every redirect protected.
+    pages = [Result(path, Verdict.PROTECTED, "", "account 1")]
+    assert parts.not_used(pages, check) == expected
 
 
 class LateBrowser:
