@@ -9,6 +9,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import tarfile
 import tempfile
 import time
 from collections.abc import Container
@@ -19,6 +20,7 @@ import httpx
 
 from unlatched.addon import REPLAY_HEADER
 from unlatched.compose import (
+    COPIES_NAME,
     DNS_SERVICE,
     DROPPED_CAPABILITIES,
     ISOLATED_NETWORK,
@@ -38,6 +40,7 @@ from unlatched.compose import (
 ADDON = Path(__file__).with_name("addon.py")
 LOOKUPS = Path(__file__).with_name("lookups.py")
 NETWORK_SETTINGS = Path("/proc/sys/net/ipv4/conf")
+MAX_SECRET_SIZE = 1024  # bytes
 
 
 class SandboxError(Exception):
@@ -431,18 +434,72 @@ def printable(text: str) -> str:
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
 
 
+def app_containers(run_id: str) -> list[tuple[str, str]]:
+    """List the containers of the app in this run, each with the name of its service."""
+    _check_run_id(run_id)
+    form = '{{.Names}} {{.Label "com.docker.compose.service"}}'
+    listing = docker("ps", "--all", "--format", form, "--filter", f"label={LABEL}={run_id}")
+    found = [line.partition(" ")[::2] for line in listing.splitlines()]
+    # Only the automatic browser has no service, because Compose didn't start it.
+    return [(name, s) for name, s in found if s and s not in (PROXY_SERVICE, DNS_SERVICE)]
+
+
+def container_log(container: str, lines: int) -> str:
+    result = _run(["docker", "logs", "--tail", str(lines), container])
+    return printable(result.stdout + result.stderr)
+
+
 def app_logs(run_id: str, lines: int = 20, only: Container[str] | None = None) -> str:
     """Return the last log lines of every container except our own, or of `only` some services."""
-    form = '{{.ID}} {{.Label "com.docker.compose.service"}}'
-    listing = docker("ps", "--all", "--format", form, "--filter", f"label={LABEL}={run_id}")
-    parts = []
-    for line in listing.splitlines():
-        container, _, service = line.partition(" ")
-        if service not in (PROXY_SERVICE, DNS_SERVICE) and (only is None or service in only):
-            result = _run(["docker", "logs", "--tail", str(lines), container])
-            text = printable(result.stdout + result.stderr)
-            parts.append(f"--- {service} ---\n{text.strip()}")
-    return "\n".join(parts)
+    return "\n".join(
+        f"--- {service} ---\n{container_log(container, lines).strip()}"
+        for container, service in app_containers(run_id)
+        if only is None or service in only
+    )
+
+
+def read_secret(run_id: str, container: str, path: str) -> str | None:
+    """Read a small file that the app made in its own container. Return None if there is none.
+
+    The path comes from the log, so it can be anything. `docker cp` never leads outside the
+    container and runs nothing in it. It first tells what the file is, so a folder, a link or a
+    large file is never read.
+    """
+    if container not in [name for name, _ in app_containers(run_id)]:
+        raise ValueError(f"not a container of the app in this run: {container!r}")
+    with subprocess.Popen(
+        ["docker", "cp", f"{container}:{path}", "-"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as process:
+        try:
+            with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+                file = archive.next()
+                if not file or not file.isreg() or file.size > MAX_SECRET_SIZE:
+                    return None
+                text = archive.extractfile(file).read().decode(errors="replace").strip()
+        except tarfile.TarError:  # there is no such file
+            return None
+        finally:
+            process.kill()  # don't wait for the rest of a large file
+    return None if _is_the_users(run_id, text) else text
+
+
+def _is_the_users(run_id: str, text: str) -> bool:
+    """Tell if this text comes from one of the user's own files.
+
+    Small files next to the compose file are mounted from a copy. We look at the text and not at the
+    path, because a link in the container can lead to the same file.
+    """
+    try:
+        copies = [
+            file.read_text(errors="replace") for file in (run_dir(run_id) / COPIES_NAME).glob("*")
+        ]
+    except OSError:
+        return True  # the app can change who may read them, and then we can't tell
+    return any(text in copy for copy in copies)
 
 
 def likely_cause(logs: str, changes: list[Change]) -> Change | None:

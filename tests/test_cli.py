@@ -17,6 +17,7 @@ from test_report import FINE, LEAK, report, result
 from typer.testing import CliRunner
 
 from unlatched import cli, run, sandbox
+from unlatched.automatic import SetupCode
 from unlatched.classify import Verdict
 from unlatched.cli import app
 from unlatched.compose import ComposeError
@@ -241,6 +242,15 @@ def test_people_are_warned_if_the_app_can_send_them_to_their_real_one():
     assert "http://localhost:3000" in person.screen
     assert "your real app" in person.screen
     assert person.steps == ["not reached"]
+
+
+def test_people_see_where_the_code_for_the_setup_is_but_not_the_code():
+    person = FakePerson()
+    code = SetupCode("c0de-1234", "unlatched-r-web-1", "/data/code")
+    visitor = run.ByHand(person, run.Recording(sandbox.new_run_id()), 4000, "c", setup_code=code)
+    visitor.use_the_app()
+    assert "docker exec unlatched-r-web-1 cat /data/code" in person.screen
+    assert "c0de-1234" not in person.screen
 
 
 @pytest.mark.docker

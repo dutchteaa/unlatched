@@ -39,6 +39,13 @@ def test_run_folders_are_private(state_dir):
     assert folder.stat().st_mode & 0o777 == 0o700
 
 
+def test_our_own_containers_are_not_a_part_of_the_app(monkeypatch):
+    # The automatic browser has no service, and `docker` leaves out the space at the end.
+    listing = "a-web-1 web\na-proxy-1 unlatched-proxy\na-dns-1 unlatched-dns\na-browser"
+    monkeypatch.setattr(sandbox, "docker", lambda *args: listing)
+    assert sandbox.app_containers("0123456789ab") == [("a-web-1", "web")]
+
+
 @pytest.mark.docker
 def test_this_docker_isolates_the_sandbox_and_the_check_cleans_up(run_id):
     sandbox.pull_images([sandbox.PROXY_IMAGE])

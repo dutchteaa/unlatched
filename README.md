@@ -96,7 +96,7 @@ Every finding has a label:
 ## Features
 
 - Signs up, logs in, finishes setup pages and logs out by itself.
-- Finds the login in your compose file, or the password that some apps print in their log.
+- Finds the login in your compose file, the password that some apps print in their log, or the code for their setup that they save in a file.
 - Works with apps that need their own address on `localhost`, or that have their pages and their API on different ports.
 - Lets you take over in your own browser if the automatic one can't get in.
 - Says how to check every finding yourself, mostly with one `curl` command.

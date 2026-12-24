@@ -67,6 +67,8 @@ unlatched docker-compose.yml --user admin --password changeme
 
 Never use a password that you also use somewhere else.
 
+Some apps ask for a secret or a code in their setup, which they saved in a file in their own container. If the log of the app names that file, unlatched reads it from the test copy and fills in the code for you. If you take over in your own browser, it shows the command to read the code.
+
 ## 3. Read the report
 
 The report is on your screen, and saved as `unlatched-report.md` and `unlatched-report.json`. After that, unlatched removes the copy of the app.

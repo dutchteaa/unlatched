@@ -6,9 +6,10 @@ import shlex
 import textwrap
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED
@@ -198,6 +199,7 @@ def build_report(
     images: list[dict[str, str]],
     crashed: list[str],
     own: str = "",
+    setup_code: str = "",
 ) -> Report:
     login = _other_login(others.credential)
     by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
@@ -232,7 +234,7 @@ def build_report(
         after = "the old session still works"
     else:
         after = f"the old session stopped working ({logout.tested} pages tested)"
-    return Report(
+    report = Report(
         app=app,
         created=f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
         opened_by=opened_by,
@@ -261,6 +263,23 @@ def build_report(
         closed=_closed(logout, stranger, others),
         images=images,
     )
+    return _without_code(report, setup_code) if setup_code else report
+
+
+def _without_code(value, code: str):
+    """Take the setup code out of every text in the report, because an app can use it anywhere.
+
+    It is often a part of an address, and not only a parameter.
+    """
+    if type(value) is str:
+        for written in (code, quote(code), quote(code, safe="")):
+            value = value.replace(written, "<setup-code>")
+    elif isinstance(value, list):
+        value = [_without_code(part, code) for part in value]
+    elif is_dataclass(value):
+        parts = {f.name: _without_code(getattr(value, f.name), code) for f in fields(value)}
+        value = replace(value, **parts)
+    return value
 
 
 def _pages(check: Check, results: list[Result], closed: Iterable[str] = ()) -> list[Page]:
