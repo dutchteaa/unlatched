@@ -2,7 +2,9 @@
 
 **Not released yet**
 
-- Also tries the 13 fixed well-known addresses, such as `/metrics`, on the other web ports in your compose file. This is only a quick look, not a test of that port, and the usual ports of databases or ports that seem to only speak HTTPS are skipped. The report says which ports only got this quick look and which were not tested.
+- Also tries the 13 fixed well-known addresses, such as `/metrics`, on the other web ports in your compose file, and says which ports only got this quick look. The usual ports of databases and ports that seem to only speak HTTPS are skipped.
+- Checks if an app believes request headers that say who is asking or where the request comes from, such as `Remote-User` or `X-Forwarded-For`, without a login.
+- Works with compose files that use `build:` without an `image:` line, using the image you built with `docker compose build`. unlatched never builds apps itself, and warns that copied files such as `.env` can be inside the image.
 
 ## 0.2.2 - 2026-12-24
 
