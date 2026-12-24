@@ -456,10 +456,13 @@ def test_websocket_upgrades_work_on_https_containers(proxy):
 
 def test_the_addon_turns_off_upstream_certificate_checks_in_mitmproxy(proxy, monkeypatch):
     fake = ModuleType("mitmproxy")
-    fake.ctx = SimpleNamespace(options=SimpleNamespace(ssl_insecure=False))
+    fake.ctx = SimpleNamespace(
+        options=SimpleNamespace(ssl_insecure=False, connection_strategy="eager")
+    )
     monkeypatch.setitem(sys.modules, "mitmproxy", fake)
     proxy.running()
     assert fake.ctx.options.ssl_insecure is True
+    assert fake.ctx.options.connection_strategy == "lazy"
 
 
 # --- Canary -----------------------------------------------------------------

@@ -135,6 +135,9 @@ class Unlatched:
         # Apps often make their own certificates. Turning off verification is safe here because
         # server_connect only lets the proxy talk to containers in our own network.
         ctx.options.ssl_insecure = True
+        # Don't open a plain connection to the app before requestheaders can switch it to HTTPS:
+        # servers that do their TLS handshake during accept() would block on that silent socket.
+        ctx.options.connection_strategy = "lazy"
 
     def _allowed(self, address: tuple[str, int] | None) -> bool:
         return address in (self.upstream, *self.places.values())
