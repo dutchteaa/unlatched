@@ -249,9 +249,14 @@ class Unlatched:
 
     async def responseheaders(self, flow):
         container = flow.metadata.get("container")
-        if not flow.metadata["ours"] and container and container not in self.schemes:
+        if (
+            not flow.metadata["ours"]
+            and not flow.metadata["https"]
+            and container
+            and self.schemes.get(container) != "http"
+        ):
             if not _is_no_use(flow.response):
-                self.schemes[container] = "http"
+                self.schemes.setdefault(container, "http")
             elif await self._check_https(container, had_answer=True):
                 # Tell whoever is waiting to ask again; the next request will use HTTPS.
                 flow.metadata["retry_https"] = True
