@@ -837,3 +837,15 @@ def test_a_password_that_we_used_is_never_in_the_report(write):
     assert "/<your-password>/x" in text
     assert "Heron" not in text
     assert "0123456789ab" not in text
+
+
+@pytest.mark.parametrize("broken", ["unlatched-report.md", "unlatched-report.json"])
+def test_one_report_that_can_not_be_saved_does_not_stop_the_other(tmp_path, broken):
+    (tmp_path / broken / "full").mkdir(parents=True)
+    [other] = {"unlatched-report.md", "unlatched-report.json"} - {broken}
+    with pytest.raises(OSError) as problem:
+        save_report(report([LEAK]), tmp_path)
+    assert (tmp_path / other).read_text(encoding="utf-8").strip()
+    assert broken in str(problem.value)
+    assert f"Only {tmp_path / other} is saved" in str(problem.value)
+    assert (tmp_path / broken / "full").is_dir()

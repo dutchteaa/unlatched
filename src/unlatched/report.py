@@ -823,9 +823,15 @@ def save_report(report: Report, folder: Path) -> list[Path]:
     """Save the report next to the user's own files, readable only by them."""
     folder.mkdir(parents=True, exist_ok=True)
     files = {"unlatched-report.md": to_markdown, "unlatched-report.json": to_json}
-    paths = []
+    paths, problems = [], []
     for name, write in files.items():
-        paths.append(save_private(folder / name, write(report) + "\n"))
+        try:
+            paths.append(save_private(folder / name, write(report) + "\n"))
+        except OSError as problem:  # the other one can still work
+            problems.append(str(problem))
+    if problems:
+        saved = [f"Only {path} is saved" for path in paths]
+        raise OSError(". ".join(problems + saved))
     return paths
 
 
