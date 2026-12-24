@@ -272,6 +272,43 @@ def test_an_app_that_is_not_root_can_write_to_its_empty_volume(run_id, tmp_path,
     assert start(run_id, path)
 
 
+def test_only_a_small_file_that_the_app_made_is_read(run_id, tmp_path):
+    (tmp_path / "mine.txt").write_text("from-the-user\n")
+    script = """
+        echo c0de-1234 > /data/code
+        ln -s /data/code /data/link
+        mkfifo /data/pipe
+        head -c 2000 /dev/zero > /data/large
+        cp /conf/mine.txt /data/copied
+        ln -s /conf /data/folder
+        exec python3 -m http.server 8000
+    """
+    path = tmp_path / "docker-compose.yml"
+    service = {"image": "python:3-alpine", "command": ["sh", "-c", script], "expose": ["8000"]}
+    service["volumes"] = ["./mine.txt:/conf/mine.txt:ro", "/data"]
+    path.write_text(json.dumps({"services": {"web": service}}))
+    start(run_id, path)
+    [(app, _)] = sandbox.app_containers(run_id)
+
+    assert sandbox.read_secret(run_id, app, "/data/code") == "c0de-1234"
+    for other in (
+        "/data",
+        "/data/link",
+        "/data/pipe",
+        "/data/large",
+        "/nothing",
+        "/proc/1/environ",
+    ):
+        assert sandbox.read_secret(run_id, app, other) is None, other
+    # The user's own file is never read, also not through a link or after the app copied it.
+    for mine in ("/conf/mine.txt", "/data/folder/mine.txt", "/data/copied"):
+        assert sandbox.read_secret(run_id, app, mine) is None, mine
+    # Only from the app in this run.
+    for other in (f"unlatched-{run_id}-unlatched-proxy-1", "another"):
+        with pytest.raises(ValueError):
+            sandbox.read_secret(run_id, other, "/data/code")
+
+
 def test_an_app_that_never_answers_is_reported(run_id, tmp_path):
     path = broken(tmp_path, "import time; time.sleep(60)")
     with pytest.raises(SandboxError, match="did not answer"):

@@ -21,6 +21,7 @@ PROXY_PORT = 8080
 DNS_SERVICE = "unlatched-dns"
 RECORDING_NAME = "requests.jsonl"
 LOOKUPS_NAME = "lookups.jsonl"
+COPIES_NAME = "files"
 # Version 12.3.2. Pinned by digest, so nobody can swap the image under us.
 PROXY_IMAGE = (
     "mitmproxy/mitmproxy@sha256:1287b9c8624fb66542863408db36775f990404ad3963df85557ad430057e7687"
@@ -277,7 +278,7 @@ class _Mounts:
         copy = next((c for c in self.sandbox.copies if c.source == source), None)
         if copy is None:
             number = len(self.sandbox.copies) + 1
-            copy = FileCopy(source, self.run_dir / "files" / f"{number}-{source.name}")
+            copy = FileCopy(source, self.run_dir / COPIES_NAME / f"{number}-{source.name}")
             self.sandbox.copies.append(copy)
         self._note(service, "volumes", f"{source} is mounted from a copy")
         return {
