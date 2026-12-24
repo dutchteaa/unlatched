@@ -808,3 +808,9 @@ def test_a_run_that_was_cut_short_is_not_a_clean_result(write):
     assert "but the test is not complete: it took too long, so we stopped before the end." in text
     assert "A part of the app was not tested" in text
     assert built.incomplete
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_uploads_that_all_failed_are_mentioned(write):
+    assert "every upload failed" in write(report([FINE], uploads_failed=True))
+    assert "upload failed" not in write(report([FINE]))

@@ -14,7 +14,7 @@ import threading
 import time
 from contextlib import suppress
 from urllib.parse import unquote, urljoin, urlsplit
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener
 
 LOG_IN = re.compile(r"\b(log|sign)[ -]?(in|on)\b", re.I)
 SIGN_UP = re.compile(
@@ -220,7 +220,7 @@ class Visitor:
         self.page = self.context.new_page()
         self.old_labels = set()  # buttons that were there before we opened a dialog
         self.names = []  # account names that we may have signed up with
-        self.uploads = 0
+        self.uploads = self.failed_uploads = 0
         self.made = 0
         self.tried = set()
         self.deadline = 0.0
@@ -977,7 +977,8 @@ class Visitor:
         seen = self.visit_pages([self.start], create=True, limit=25)
         # Once more, because the lists now show what we made.
         self.visit_pages([self.start, *seen], create=False, limit=60)
-        return {"ok": True, "pages": len(seen), "made": self.made, "uploads": self.uploads}
+        counts = {"uploads": self.uploads, "failed_uploads": self.failed_uploads}
+        return {"ok": True, "pages": len(seen), "made": self.made, **counts}
 
     def clear_the_way(self):
         """Close welcome messages and finish or skip an introduction."""
@@ -1105,7 +1106,9 @@ class Visitor:
 
     def canary_file(self, picture: bool) -> dict:
         kind = "png" if picture else "txt"
-        with urlopen(f"{self.base}/__unlatched__/canary.{kind}", timeout=10) as response:
+        # Not through a proxy, because Docker can put one in here from the settings of the user.
+        address = f"{self.base}/__unlatched__/canary.{kind}"
+        with build_opener(ProxyHandler({})).open(address, timeout=10) as response:
             content = response.read()
         mime = "image/png" if picture else "text/plain"
         return {"name": f"{self.canary}.{kind}", "mimeType": mime, "buffer": content}
@@ -1114,17 +1117,25 @@ class Visitor:
         for info, field in self.fields(root):
             if info["kind"] == "file":
                 only_pictures = "image" in info["accept"] or "png" in info["accept"]
-                with suppress(Exception):
-                    field.set_input_files(self.canary_file(picture or only_pictures))
-                    self.uploads += 1
+                if self.upload(field.set_input_files, picture or only_pictures):
                     self.settle()
 
     def choose_files(self, chooser):
         """Answer the window that a button such as "Upload" opens."""
+        accept = ""
         with suppress(Exception):
             accept = chooser.element.get_attribute("accept") or ""
-            chooser.set_files(self.canary_file("image" in accept or "png" in accept))
-            self.uploads += 1
+        self.upload(chooser.set_files, "image" in accept or "png" in accept)
+
+    def upload(self, choose, picture: bool) -> bool:
+        """Choose our file. Count what fails, because without any upload a leak can stay hidden."""
+        try:
+            choose(self.canary_file(picture))
+        except Exception:
+            self.failed_uploads += 1
+            return False
+        self.uploads += 1
+        return True
 
     # --- Getting out --------------------------------------------------------
 

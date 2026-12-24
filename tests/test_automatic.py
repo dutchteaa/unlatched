@@ -4,6 +4,7 @@ import contextlib
 import errno
 import hashlib
 import io
+import ipaddress
 import json
 import queue
 import re
@@ -26,6 +27,7 @@ from test_replay import ALICE, App, get
 
 from unlatched import automatic, browser, sandbox
 from unlatched.automatic import (
+    PROXY_SETTINGS,
     AutomaticBrowser,
     SetupCode,
     code_files_from_logs,
@@ -452,7 +454,7 @@ class LateBrowser:
         if command == "enter":
             self.asked.add("localhost:8000")
         return {"ok": ok, "why": "no login", "how": "", "setup": False} | dict.fromkeys(
-            ("pages", "made", "uploads"), 1
+            ("pages", "made", "uploads", "failed_uploads"), 1
         )
 
 
@@ -607,6 +609,58 @@ def test_a_step_never_has_what_we_filled_in(capsys):
     ]  # fmt: skip
     for secret in ("heron", "Walrus", "c0de", "a title"):
         assert secret not in said
+
+
+def uploading(monkeypatch, works):
+    """Return a visitor on a page with a field for files."""
+
+    def canary_file(self, picture):
+        if not works:
+            raise OSError("no route to the proxy")
+        return {}
+
+    monkeypatch.setattr(browser.Visitor, "canary_file", canary_file)
+    visitor = object.__new__(browser.Visitor)
+    visitor.uploads = visitor.failed_uploads = 0
+    choose = SimpleNamespace(set_input_files=lambda file: None)
+    visitor.fields = lambda root: [({"kind": "file", "accept": ""}, choose)]
+    visitor.settle = lambda: None
+    return visitor
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_uploads_that_fail_are_counted(monkeypatch, works):
+    visitor = uploading(monkeypatch, works)
+    visitor.set_files(None, picture=False)
+    window = SimpleNamespace(set_files=lambda file: None, element=None)
+    visitor.choose_files(window)
+    assert (visitor.uploads, visitor.failed_uploads) == ((2, 0) if works else (0, 2))
+
+
+@pytest.mark.parametrize(
+    ("uploads", "failed", "expected"), [(0, 0, False), (0, 2, True), (1, 2, False), (3, 0, False)]
+)
+def test_only_an_app_where_every_upload_failed_gets_a_warning(uploads, failed, expected):
+    counts = {"uploads": uploads, "failed_uploads": failed, "pages": 1, "made": 1}
+    answers = {"ok": True, "how": "", "setup": False, **counts}
+    inside = SimpleNamespace(do=lambda *_, **__: answers, asked=set())
+    parts = SimpleNamespace(own=None, wait_for=lambda _: [], https=lambda: [], run_id="r")
+    recording = SimpleNamespace(start=lambda *_: None)
+    visitor = ByBrowser(FakePerson(), recording, inside, parts)
+    visitor.look_for_setup_code = lambda: None
+    visitor.use_the_app()
+    assert visitor.uploads_failed == expected
+
+
+def test_our_file_never_comes_through_a_proxy_of_the_user(web, monkeypatch):
+    web.pages["/__unlatched__/canary.txt"] = CANARY
+    for name in PROXY_SETTINGS:
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.canary = web.url, CANARY
+    assert visitor.canary_file(picture=False)["buffer"] == CANARY.encode()
 
 
 def test_an_error_with_text_of_the_app_only_goes_to_the_screen():
@@ -1148,6 +1202,21 @@ def test_every_bug_in_leaky_is_found(state_dir):
 
 
 @pytest.mark.docker
+def test_settings_of_the_user_do_not_change_the_result(tmp_path, monkeypatch):
+    # Docker gives this proxy to each container that `docker run` starts. It doesn't exist.
+    proxies = {"httpProxy": "http://192.0.2.1:3128", "httpsProxy": "http://192.0.2.1:3128"}
+    config = tmp_path / "docker"
+    config.mkdir()
+    (config / "config.json").write_text(json.dumps({"proxies": {"default": proxies}}))
+    monkeypatch.setenv("DOCKER_CONFIG", str(config))
+    for name in PROXY_SETTINGS[:-2]:
+        monkeypatch.setenv(name, "http://192.0.2.1:3128")
+    report = run_app(LEAKY, FakePerson(interactive=False))
+    assert len(report.findings) == 10
+    assert not report.uploads_failed
+
+
+@pytest.mark.docker
 def test_nothing_is_found_in_tight():
     report = run_app(TIGHT, FakePerson(interactive=False))
     assert report.findings == []
@@ -1429,6 +1498,8 @@ def test_the_browser_only_reaches_the_app(run_id):
 def test_a_browser_that_takes_too_long_is_removed(run_id):
     port = int(start(run_id, TIGHT, entry=("notes", 8000)).rpartition(":")[2])
     with AutomaticBrowser(run_id, port, CANARY) as visitor:
+        # By address, because another container could have the name of the proxy.
+        assert ipaddress.ip_address(visitor.config["proxy"])
         assert not visitor.do("before", timeout=0.5)["ok"]
         assert docker("ps", "--all", "--quiet", "--filter", f"name=^{visitor.name}$") == ""
         assert not visitor.do("first look")["ok"]

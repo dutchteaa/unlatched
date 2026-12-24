@@ -283,6 +283,7 @@ def test_report_shows_readable_name_while_docker_only_gets_the_id(tmp_path, monk
         names=set(),
         contacted=None,
         not_loaded=(),
+        uploads_failed=False,
         setup_code=SimpleNamespace(code=""),
         second_account=lambda: StrangerCheck(no_sign_up="not tested"),
         log_out=lambda: "not tested",

@@ -176,6 +176,7 @@ class Report:
     well_known_only_ports: list[str] = field(default_factory=list)  # they only got check 6
     crashed: list[str] = field(default_factory=list)  # parts that stopped with an error
     cut_short: bool = False  # the time was up, so a part was not tested
+    uploads_failed: bool = False  # the app has a field for files, but no file got in
     https: bool = False  # the part that we opened speaks HTTPS itself
     not_loaded: list[str] = field(default_factory=list)  # https addresses the browser can't open
     host_power: list[str] = field(default_factory=list)
@@ -228,6 +229,7 @@ def build_report(
     images: list[dict[str, str]],
     crashed: list[str],
     cut_short: bool = False,
+    uploads_failed: bool = False,
     https: Iterable[str] = (),
     not_loaded: Iterable[str] = (),
     own: str = "",
@@ -292,6 +294,7 @@ def build_report(
         well_known_only_ports=well_known_only_ports,
         crashed=crashed,
         cut_short=cut_short,
+        uploads_failed=uploads_failed,
         https=url.removeprefix("http://") in https,
         not_loaded=[*not_loaded],
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
@@ -529,6 +532,11 @@ def _details(report: Report) -> list[str]:
         lines.append(
             "Careful: the test took too long, so we stopped before the end. A part of the app was "
             "not tested"
+        )
+    if report.uploads_failed:
+        lines.append(
+            "Careful: the app has a field for files, but every upload failed. So we don't know who "
+            "can open uploaded files"
         )
     if report.crashed:
         lines.append(
@@ -775,6 +783,7 @@ def to_json(report: Report) -> str:
             "well_known_only_ports": report.well_known_only_ports,
             "crashed": report.crashed,
             "cut_short": report.cut_short,
+            "uploads_failed": report.uploads_failed,
             "https": report.https,
             "not_loaded": report.not_loaded,
             "host_power": report.host_power,

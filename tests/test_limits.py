@@ -156,6 +156,7 @@ def slow_browser(tmp_path, monkeypatch, limit=None):
 
     monkeypatch.setattr(automatic.sandbox, "docker", docker)
     monkeypatch.setattr(automatic, "download_packages", lambda: "")
+    monkeypatch.setattr(automatic, "proxy_address", lambda run_id: "192.0.2.80")
     monkeypatch.setattr(automatic, "run_dir", lambda run_id: tmp_path)
     monkeypatch.setattr(automatic.os, "getuid", lambda: 1, raising=False)
     monkeypatch.setattr(automatic.os, "getgid", lambda: 1, raising=False)

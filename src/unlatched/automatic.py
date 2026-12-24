@@ -4,6 +4,7 @@ import contextlib
 import errno
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import platform
@@ -62,6 +63,11 @@ COMMON_LOGINS = [
     ("admin", "password"),
     ("admin", "changeme"),
     ("admin@example.com", "changeme"),
+]
+PROXY_SETTINGS = [
+    name
+    for kind in ("HTTP", "HTTPS", "FTP", "ALL", "NO")
+    for name in (f"{kind}_PROXY", f"{kind}_PROXY".lower())
 ]
 
 
@@ -197,6 +203,19 @@ class StrangerCheck:
     no_sign_up: str = ""  # why a stranger didn't get one
 
 
+def proxy_address(run_id: str) -> str:
+    """Return the address of our proxy. Another container could have the same name."""
+    ours = ("--filter", f"label={LABEL}={run_id}")
+    service = ("--filter", f"label=com.docker.compose.service={PROXY_SERVICE}")
+    network = f'(index .NetworkSettings.Networks "unlatched-{run_id}_{APP_NETWORK}")'
+    try:
+        [container] = sandbox.docker("ps", "--quiet", *ours, *service).split()
+        address = sandbox.docker("inspect", "--format", f"{{{{{network}.IPAddress}}}}", container)
+        return str(ipaddress.IPv4Address(address))
+    except ValueError:
+        raise SandboxError("Can't find the proxy of the sandbox.") from None
+
+
 class AutomaticBrowser:
     """The browser container. Use it with `with`, and give it one command at a time."""
 
@@ -221,7 +240,7 @@ class AutomaticBrowser:
             "address": own or f"127.0.0.1:{port}",
             "places": list(places),  # all other addresses on localhost that lead to the app
             "container_ports": container_ports or {},  # to name the right one if it can't get in
-            "proxy": PROXY_SERVICE,
+            "proxy": proxy_address(run_id),
             "proxy_port": PROXY_PORT,
             "canary": canary,
             "password": f"Unlatched-{secrets.token_hex(6)}-7",
@@ -241,6 +260,8 @@ class AutomaticBrowser:
             *("--memory", "2g", "--shm-size", "512m", "--pull", "never"),
             *("--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp"),
             *("--env", "PYTHONPATH=/unlatched/packages"),
+            # Docker gives the proxy from the user's settings to every container that it starts.
+            *(part for name in PROXY_SETTINGS for part in ("--env", f"{name}=")),
             *("--volume", f"{SCRIPT}:/unlatched/browser.py:ro"),
             *("--volume", f"{packages}:/unlatched/packages:ro"),
             *(IMAGE, "python3", "/unlatched/browser.py"),

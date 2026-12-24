@@ -425,6 +425,7 @@ class _Test:
             well_known_only_ports=only_looked_at,
             crashed=crashed,
             cut_short=replayer.limit.cut_short,
+            uploads_failed=visitor.uploads_failed,
             https=https,
             not_loaded=sorted(visitor.not_loaded),
             own=visitor.own or "",
@@ -556,6 +557,7 @@ class ByBrowser:
         self.browser = browser
         self.parts = parts
         self.setup_code = SetupCode()
+        self.uploads_failed = False  # True: the app has a field for files, but none got in
 
     @property
     def own(self) -> str | None:
@@ -595,6 +597,7 @@ class ByBrowser:
         self.person.show("Saving test data and clicking around. This can take a few minutes...")
         self.recording.start(LOGGED_IN, "account 1")
         done = self.do("use")
+        self.uploads_failed = bool(done["failed_uploads"] and not done["uploads"])
         self.person.show(
             f"  opened {done['pages']} pages, sent {done['made']} forms, "
             f"uploaded {done['uploads']} files"
@@ -680,6 +683,7 @@ class ByHand:
     not_loaded = ()  # the same, but then they see it themselves
     own = None  # someone's own browser always uses the address of the sandbox
     names = ()  # we don't know what the user called their account
+    uploads_failed = False  # the same as with `not_loaded`
 
     def __init__(
         self,
