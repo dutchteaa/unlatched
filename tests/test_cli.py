@@ -63,6 +63,7 @@ def test_a_login_from_the_test_values_is_tried(tmp_path, compose_file, monkeypat
     monkeypatch.setattr(run, "_get_ready", lambda *args: None)
     for step in ("check_isolation", "start", "wait_until_ready"):
         monkeypatch.setattr(sandbox, step, lambda *args: None)
+    monkeypatch.setattr(run.Replayer, "get", lambda *args: None)  # there is no proxy
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "")
     seen = []
     monkeypatch.setattr(run, "_Test", lambda *args, **values: seen.append(args[5]) or 1 / 0)
@@ -227,6 +228,13 @@ def test_pages_that_did_not_load_completely_are_a_failure(monkeypatch, tmp_path)
     missed = ["https://127.0.0.1:4000/app.js"]
     for results, code in (([FINE], 2), ([LEAK], 1)):
         monkeypatch.setattr(cli, "run_app", lambda *args, r=results: report(r, not_loaded=missed))
+        args = ["a.yml", "--yes", "--output", str(tmp_path)]
+        assert CliRunner().invoke(app, args).exit_code == code
+
+
+def test_a_run_that_was_cut_short_is_a_failure(monkeypatch, tmp_path):
+    for results, code in (([FINE], 2), ([LEAK], 1)):
+        monkeypatch.setattr(cli, "run_app", lambda *args, r=results: report(r, cut_short=True))
         args = ["a.yml", "--yes", "--output", str(tmp_path)]
         assert CliRunner().invoke(app, args).exit_code == code
 

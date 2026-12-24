@@ -180,7 +180,7 @@ def run(
             typer.echo(f"\nSaved as {printable(saved)}")
         if report.found:
             raise typer.Exit(1)
-        if report.too_little or report.crashed or report.not_loaded:
+        if report.incomplete:
             raise typer.Exit(2)  # or a script would take it for a clean result
 
 
