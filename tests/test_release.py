@@ -79,6 +79,20 @@ def test_nothing_is_built_with_a_tool_that_is_not_locked():
                 assert "--require-hashes" in line
 
 
+def test_the_package_is_made_where_nothing_else_ran():
+    # `uv sync` and `uv run` build our package too, with the newest tools and not the locked ones.
+    # Such a tool could change our code before the real build.
+    jobs = WORKFLOWS["release.yml"]
+    commands = {
+        name: "\n".join(s.get("run", "") for s in job["steps"]) for name, job in jobs.items()
+    }
+    assert [name for name, text in commands.items() if "uv build" in text] == ["build"]
+    assert [name for name, text in commands.items() if "uv sync" in text] == ["test"]
+    assert not re.search("uv (sync|run)|uvx|pytest", commands["build"])
+    assert "uv run pytest" in commands["test"]
+    assert set(jobs["publish"]["needs"]) == {"build", "test"}
+
+
 def test_the_checks_that_github_waits_for_still_have_the_same_names():
     # With another name, nothing can be merged anymore.
     names = set()
