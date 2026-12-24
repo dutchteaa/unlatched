@@ -798,3 +798,13 @@ def test_code_in_markdown_is_never_closed_by_the_text(text):
     row, inside = re.fullmatch(r"(`+)([^`].*[^`]|[^`])\1", _code(text), re.S).groups()
     assert row not in re.findall("`+", inside)
     assert text in inside
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_run_that_was_cut_short_is_not_a_clean_result(write):
+    assert not report([FINE]).incomplete
+    built = report([FINE], cut_short=True)
+    text = " ".join(write(built).split())
+    assert "but the test is not complete: it took too long, so we stopped before the end." in text
+    assert "A part of the app was not tested" in text
+    assert built.incomplete

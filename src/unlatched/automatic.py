@@ -22,6 +22,7 @@ import httpx
 
 from unlatched import sandbox
 from unlatched.compose import APP_NETWORK, LABEL, PROXY_PORT, PROXY_SERVICE
+from unlatched.replay import TimeLimit
 from unlatched.sandbox import SandboxError, run_dir
 
 SCRIPT = Path(__file__).with_name("browser.py")
@@ -128,6 +129,7 @@ def logins_from_logs(logs: str) -> list[tuple[str, str]]:
     """Find the password that some apps make up at the first start and print in their log."""
     logins, user = [], "admin"
     for line in logs.splitlines():
+        line = line[:1000]  # the patterns below are slow with a very long line
         if named := re.search(r"\buser(?:name)?\b\W+(?:is\W+)?([\w.@-]+)", line, re.I):
             if not re.fullmatch("password|name", named[1], re.I):
                 user = named[1]
@@ -209,7 +211,9 @@ class AutomaticBrowser:
         container_ports: dict[int, int] | None = None,
         login: tuple[str, str] | None = None,
         compose_logins: list[tuple[str, str]] | None = None,
+        limit: TimeLimit | None = None,
     ):
+        self.limit = limit or TimeLimit()
         self.name = f"unlatched-{run_id}-browser"
         self.config = {
             # This container has a localhost of its own, so there an app can have the address
@@ -280,6 +284,12 @@ class AutomaticBrowser:
         except subprocess.TimeoutExpired:
             self.process.kill()  # cleanup removes the container
 
+    def remove(self) -> None:
+        """Stop the browser right now, also in the middle of a command."""
+        with contextlib.suppress(SandboxError):
+            sandbox.docker("rm", "--force", "--volumes", self.name)
+        self.close()
+
     def do(self, command: str, timeout: float = 300, **values) -> dict:
         """Run one command. The answer always has `ok`, and `why` if it did not work."""
         if command == "start over":
@@ -297,8 +307,14 @@ class AutomaticBrowser:
         try:
             self.process.stdin.write(json.dumps(message) + "\n")
             self.process.stdin.flush()
-            line = self.answers.get(timeout=timeout)
-        except (OSError, queue.Empty):
+            line = self.answers.get(timeout=min(timeout, self.limit.left))
+        except queue.Empty:
+            # A late answer would look like the one to the next command. And this browser would
+            # still use the app, while we think that it is someone else.
+            self.limit.cut_short |= not self.limit.left
+            self.remove()
+            return {"ok": False, "why": "the automatic browser stopped, because it took too long"}
+        except (OSError, ValueError):  # it is gone, or we stopped it ourselves
             line = ""
         if not line:
             details = self.log.read_text()[-500:].strip()

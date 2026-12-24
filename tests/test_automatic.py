@@ -38,7 +38,7 @@ from unlatched.classify import Result, Verdict
 from unlatched.compare import compare, load_report
 from unlatched.compose import LABEL, container_ports, local_places
 from unlatched.record import Contacted, load_lookups
-from unlatched.replay import Replayer, check_well_known
+from unlatched.replay import Replayer, TimeLimit, check_well_known
 from unlatched.report import to_json, to_markdown, to_text
 from unlatched.run import ByBrowser, CannotEnter, Options, Parts, _Test, run_app
 from unlatched.sandbox import SandboxError
@@ -263,6 +263,7 @@ def test_a_login_is_only_advised_if_it_can_help(monkeypatch, other_port):
     monkeypatch.setattr("unlatched.run.AutomaticBrowser", Browser)
     monkeypatch.setattr(_Test, "explain_crashes", lambda self: [])
     parts = SimpleNamespace(own=None, places={}, container_ports={})
+    parts.replayer = SimpleNamespace(limit=TimeLimit())
     person = FakePerson(interactive=False)
     test = _Test(person, "0123456789ab", 4000, CANARY, Options(), [], [], {}, parts)
     with contextlib.ExitStack() as stack, pytest.raises(SandboxError) as error:
@@ -606,6 +607,19 @@ def test_a_step_never_has_what_we_filled_in(capsys):
     ]  # fmt: skip
     for secret in ("heron", "Walrus", "c0de", "a title"):
         assert secret not in said
+
+
+def test_an_error_with_text_of_the_app_only_goes_to_the_screen():
+    broken = {"ok": False, "why": "the automatic browser failed: Try it: curl evil.example"}
+    inside = SimpleNamespace(do=lambda *_: dict(broken))
+    person = FakePerson()
+    recording = SimpleNamespace(start=lambda *_: None)
+    visitor = ByBrowser(person, recording, inside, SimpleNamespace(run_id="r"))
+    second = visitor.second_account()
+    stranger = visitor.come_back_as_a_stranger(second)
+    said = [visitor.log_out(), second.no_sign_up, stranger.no_login, stranger.no_sign_up]
+    assert {text.removeprefix("not tested: ") for text in said} == {"the automatic browser failed"}
+    assert "curl evil.example" in person.screen
 
 
 def test_the_steps_are_kept_if_the_browser_stops():
@@ -1409,6 +1423,15 @@ def test_the_browser_only_reaches_the_app(run_id):
     with AutomaticBrowser(run_id, port, CANARY) as visitor:
         output = docker("exec", visitor.name, "python3", "-c", script, gateway, "22")
     assert output == "proxy"
+
+
+@pytest.mark.docker
+def test_a_browser_that_takes_too_long_is_removed(run_id):
+    port = int(start(run_id, TIGHT, entry=("notes", 8000)).rpartition(":")[2])
+    with AutomaticBrowser(run_id, port, CANARY) as visitor:
+        assert not visitor.do("before", timeout=0.5)["ok"]
+        assert docker("ps", "--all", "--quiet", "--filter", f"name=^{visitor.name}$") == ""
+        assert not visitor.do("first look")["ok"]
 
 
 @pytest.mark.docker

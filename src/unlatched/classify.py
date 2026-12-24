@@ -128,7 +128,8 @@ def _address_forms(path: str) -> set[str]:
     full, path = path, split_address(path)[1]
     without_query = path.partition("?")[0]
     forms = {full, path, without_query, without_query.rstrip("/").rpartition("/")[2]}
-    forms |= {part.partition("=")[2] for part in path.partition("?")[2].split("&")}
+    # Not more, because an address can have thousands of values, and we look for all of them.
+    forms |= {part.partition("=")[2] for part in path.partition("?")[2].split("&", 50)[:50]}
     forms |= {unquote(form) for form in forms}
     # An address can have bytes that are not text (see `_raw` in replay.py).
     odd = {"errors": "surrogateescape"}
@@ -169,9 +170,10 @@ def came_with_the_app(answer: Answer, started: float) -> bool:
 
 def is_listing(answer: Answer) -> bool:
     """Recognise the page a web server makes when a folder has no page of its own."""
-    text = answer.text
+    # Both are at the top. Without these limits, an app can keep us busy for hours.
+    text = answer.text[:100_000]
     title = r"<(title|h1)>\s*(index of|directory listing|listing directory|directory:)\s"
-    parent = r"<a [^>]*href=\"?(\.\./?\"|[^>]*>\s*parent directory)"
+    parent = r"<a [^<>]*href=\"?(\.\./?\"|[^<>]{0,500}>\s*parent directory)"
     return answer.ok and any(re.search(p, text, re.IGNORECASE) for p in (title, parent))
 
 

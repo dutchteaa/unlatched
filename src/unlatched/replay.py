@@ -9,10 +9,11 @@ import re
 import secrets
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import product
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import httpx
 
@@ -69,6 +70,37 @@ LOGOUT = re.compile(r"(?<![a-z])(log|sign)[-_]?(out|off)(?![a-z])", re.IGNORECAS
 Recorded = dict[Phase, list[Exchange]]
 
 
+class TimeLimit:
+    """How long one run may test an app. The time that we wait for the user doesn't count.
+
+    An app can keep us busy with pages that are endless, slow or refused, also without meaning to.
+    """
+
+    def __init__(self, seconds: float = 60 * 60):
+        self.end = time.monotonic() + seconds
+        self.cut_short = False  # True: something was not tested because of this
+
+    @property
+    def left(self) -> float:
+        return max(self.end - time.monotonic(), 0)
+
+    def each(self, things: Iterable) -> Iterator:
+        """Go through these until the time is up. The rest is then not tested."""
+        for thing in things:
+            if not self.left:
+                self.cut_short = True
+                return
+            yield thing
+
+    @contextmanager
+    def paused(self):
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self.end += time.monotonic() - started
+
+
 class Replayer:
     """Sends one GET request at a time to the sandbox."""
 
@@ -80,11 +112,13 @@ class Replayer:
         live_timeout: float = 4,
         max_size: int = 5 * 1024 * 1024,
         pause: float = 5,
+        limit: TimeLimit | None = None,
     ):
         # Hard rule 1: only test what we started. The sandbox always listens on this address.
         if urlsplit(url).hostname != "127.0.0.1":
             raise ValueError(f"not a sandbox address: {url}")
         self.url = httpx.URL(url)
+        self.limit = limit or TimeLimit()
         self.timeout = timeout
         self.live_timeout = live_timeout
         self.live: set[str] = set()  # pages that never end, such as live updates
@@ -394,7 +428,7 @@ def check_logged_out(
             continue
         session = Session(exchanges)
         private = []
-        for exchange in _unique_pages(exchanges, report.skipped):
+        for exchange in replayer.limit.each(_unique_pages(exchanges, report.skipped)):
             control = replayer.get(exchange.path, session.headers(exchange))
             if control:
                 session.learn(control.headers)
@@ -427,7 +461,7 @@ def check_logged_out(
                     private.append((path, exchange, control, anonymous))
         # Ask for these once more. The logout check needs to know which parts always change, and
         # if they don't work anymore, the session ended while we were testing.
-        for path, exchange, control, anonymous in private:
+        for path, exchange, control, anonymous in replayer.limit.each(private):
             again = replayer.get(exchange.path, session.headers(exchange))
             if again is None or again.status != control.status:
                 report.session_ended = True
@@ -444,7 +478,7 @@ def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
     The logout check compares with these. With old samples, a page such as "2 members" would look
     like a session that ended.
     """
-    for page in first.private:
+    for page in replayer.limit.each(first.private):
         samples = []
         for _ in range(2):
             headers = page.session.headers(page.exchange)
@@ -561,7 +595,8 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
             if file.canary_received:
                 names.append(unquote(file.path.partition("?")[0].rpartition("/")[2]))
         folders = {folder: file for file in files for folder in _folders_above(file.path)}
-        for folder, file in sorted(folders.items(), key=lambda item: item[0]):
+        in_order = sorted(folders.items(), key=lambda item: item[0])
+        for folder, file in replayer.limit.each(in_order):
             answer = replayer.get(folder, without_login(file, before))
             if answer is None:
                 continue
@@ -570,7 +605,10 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
                 continue
             ours = next((name for name in names if contains(answer, name)), None)
             verdict = Verdict.CONFIRMED if ours else Verdict.REVIEW
-            reason = f"the list of files contains {ours}" if ours else "shows a list of files"
+            # Without spaces and new lines, a name can't look like a sentence or command of ours.
+            reason = "shows a list of files"
+            if ours:
+                reason = f"the list of files contains {quote(ours)}"
             check.results.append(Result(folder, verdict, reason, phase.account))
     return check
 
@@ -605,19 +643,23 @@ def check_after_logout(
         return LogoutCheck(not_tested="no logout request was recorded")
 
     check = LogoutCheck()
-    for page in first.private:
+    for page in replayer.limit.each(first.private):
         # The app may have replaced the cookies right up to the logout itself.
         for exchange in after[: after.index(logout) + 1]:
             for name, value in exchange.request_headers:
                 if name.lower() == "cookie":
                     page.session.cookies.update(_cookies(value))
         answer = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+        if answer is None or answer.status == 429:
+            continue
         check.tested += 1
-        if answer and same_page(answer, page.samples):
+        if same_page(answer, page.samples):
             check.still_open.append(page.path)
             check.token_expires = token_expiry(page.session)
             if page.session.authorization:
                 check.credential = "Authorization"
+    if not check.tested:
+        check.not_tested = "the private pages did not answer"
     return check
 
 
@@ -633,7 +675,9 @@ def _is_logout_request(exchange: Exchange) -> bool:
 
 
 def _removes_cookie(set_cookie: str) -> bool:
-    return bool(re.search(r"max-age=(0|-\d+)\b|expires=[^;]*\b(1970|1969)\b", set_cookie, re.I))
+    return bool(
+        re.search(r"max-age=(0|-\d+)\b|expires=[^;]{0,40}\b(1970|1969)\b", set_cookie, re.I)
+    )
 
 
 def token_expiry(session: Session) -> float | None:
@@ -680,7 +724,7 @@ def check_other_account(
 
     shared = any(e.canary_received for e in second)
     check = OtherAccountCheck()
-    for page in first.protected:
+    for page in replayer.limit.each(first.protected):
         control = replayer.get(page.exchange.path, page.session.headers(page.exchange))
         # A page without our text can look the same for everyone, so it proves nothing.
         if control is None or not control.ok:
@@ -779,7 +823,7 @@ def check_well_known(
     headers = without_login(before[0], []) if before else []
     check, pages = WellKnownCheck(works=works), None
     skipped = set()
-    for (container, host), address in product(hosts.items(), ADDRESSES):
+    for (container, host), address in replayer.limit.each(product(hosts.items(), ADDRESSES)):
         if host in skipped or (container, address.path) in opened:
             continue
         path = (f"http://{host}" if host else "") + address.path
@@ -854,7 +898,7 @@ def check_login_headers(
         return _shows_canary(replayer, page.path, headers, answer, canary)
 
     # Something else can have opened a page since the first check. Then it says nothing here.
-    closed = [page for page in private[:5] if not opens(page, [])]
+    closed = [page for page in replayer.limit.each(private[:5]) if not opens(page, [])]
     check = LoginHeaderCheck(only_admin=not names)
     check.user = _believed(closed, who_is_asking(names), opens)
     # Apart, because some apps refuse everything from a place that they don't trust.

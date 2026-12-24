@@ -192,10 +192,15 @@ def image_name(image: str) -> str:
     return name if not has_registry or first in PUBLIC_REGISTRIES else "from another registry"
 
 
+def without_details(reason: str) -> str:
+    """Keep only our own words. An error can have text of the app or a path of ours in it."""
+    ours = r"the automatic browser (stopped(, because it took too long)?|failed)"
+    broken = re.match(ours, reason)
+    return broken[0] if broken else reason
+
+
 def help_text(facts: Facts, reason: str, steps: list[dict], private: Private) -> str:
-    # What comes after this can be an error with a path of this computer in it.
-    broken = re.match(r"the automatic browser (stopped|failed)", reason)
-    reason = broken[0] if broken else URL.sub(lambda url: private.address(url[0]), reason)
+    reason = URL.sub(lambda url: private.address(url[0]), without_details(reason))
     # People can make up keys that start with `x-`.
     changed = [key for key in facts.changed if not key.startswith("x-")]
     lines = [

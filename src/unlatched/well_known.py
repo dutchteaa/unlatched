@@ -28,7 +28,7 @@ class Address:
 
 
 GIT = "this is a git folder, which gives away the source code and its history"
-API = r'(?=.*"(openapi|swagger)"\s*:)(?=.*"paths"\s*:)'
+API = r'\A(?=.*"(openapi|swagger)"\s*:)(?=.*"paths"\s*:)'
 DESCRIPTION = "this describes the addresses of the app"
 
 ADDRESSES = [

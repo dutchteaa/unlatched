@@ -175,6 +175,7 @@ class Report:
     untested_ports: list[str] = field(default_factory=list)
     well_known_only_ports: list[str] = field(default_factory=list)  # they only got check 6
     crashed: list[str] = field(default_factory=list)  # parts that stopped with an error
+    cut_short: bool = False  # the time was up, so a part was not tested
     https: bool = False  # the part that we opened speaks HTTPS itself
     not_loaded: list[str] = field(default_factory=list)  # https addresses the browser can't open
     host_power: list[str] = field(default_factory=list)
@@ -196,6 +197,11 @@ class Report:
             page.check == Check.LOGGED_OUT and page.path != "/" and page.result in private
             for page in self.pages
         )
+
+    @property
+    def incomplete(self) -> bool:
+        """Tell if a script may not take this for a clean result."""
+        return bool(self.too_little or self.crashed or self.not_loaded or self.cut_short)
 
     @property
     def confirmed(self) -> bool:
@@ -221,6 +227,7 @@ def build_report(
     well_known_only_ports: list[str],
     images: list[dict[str, str]],
     crashed: list[str],
+    cut_short: bool = False,
     https: Iterable[str] = (),
     not_loaded: Iterable[str] = (),
     own: str = "",
@@ -284,6 +291,7 @@ def build_report(
         untested_ports=untested_ports,
         well_known_only_ports=well_known_only_ports,
         crashed=crashed,
+        cut_short=cut_short,
         https=url.removeprefix("http://") in https,
         not_loaded=[*not_loaded],
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
@@ -479,10 +487,13 @@ def _conclusion(report: Report) -> str:
             f"{confirmed} confirmed and {len(report.findings) - confirmed} to review, "
             f"in the {report.tested} requests we tested."
         )
-    if report.not_loaded:
+    if report.not_loaded or report.cut_short:
+        why = "the browser could not load a part of the pages"
+        if report.cut_short:
+            why = "it took too long, so we stopped before the end"
         return (
             f"Nothing found in the {report.tested} requests we tested, but the test is not "
-            "complete: the browser could not load a part of the pages."
+            f"complete: {why}."
         )
     return f"Nothing found in the {report.tested} requests we tested."
 
@@ -513,6 +524,11 @@ def _details(report: Report) -> list[str]:
             f"Careful: the pages also load {', '.join(report.not_loaded[:3])}"
             f"{f' and {more} more' if more > 0 else ''}, and https:// does not work in the "
             "sandbox. So a part of the app may not be tested"
+        )
+    if report.cut_short:
+        lines.append(
+            "Careful: the test took too long, so we stopped before the end. A part of the app was "
+            "not tested"
         )
     if report.crashed:
         lines.append(
@@ -758,6 +774,7 @@ def to_json(report: Report) -> str:
             "untested_ports": report.untested_ports,
             "well_known_only_ports": report.well_known_only_ports,
             "crashed": report.crashed,
+            "cut_short": report.cut_short,
             "https": report.https,
             "not_loaded": report.not_loaded,
             "host_power": report.host_power,
