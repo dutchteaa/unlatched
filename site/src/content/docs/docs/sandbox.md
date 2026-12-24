@@ -23,7 +23,7 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 
 ## What the app can reach
 
-Nothing outside the sandbox. The app can't reach the internet, your network or services on your computer. The automatic browser is locked in too. And unlatched itself only sends requests to the containers of this test, also if the app stops halfway.
+Nothing outside the sandbox. The app can't reach the internet, your network or services on your computer. The automatic browser is locked in too, and its pages can't reach another container by its internal name either (your own browser normally can't do that, and the report names any address a page tried to open that way). And unlatched itself only sends requests to the containers of this test, also if the app stops halfway.
 
 With [`--manual`](../options/#--manual), your own browser can still reach the internet and other servers on your network. unlatched stops redirects out of the sandbox, but a page can still send your browser elsewhere through a script or a link, so use `--manual` only for an app you would also open normally.
 

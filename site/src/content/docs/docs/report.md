@@ -107,7 +107,13 @@ Does it say **A part of the app stopped with an error**? Often that is a databas
 
 Does it say **The app speaks HTTPS itself**? That is only information. The sandbox speaks HTTPS to the app for you, so the `curl` commands in the report start with `http://`.
 
-Does it say **the test is not complete**? That means either the browser could not load scripts, pictures or requests from a full `https://` address of the app itself (the report names up to three), or it took too long and stopped at the one-hour limit before the end. Either way, the exit code is `2` unless something was found.
+Does it say **the test is not complete**? Something stopped part of the test from running, and the exit code is `2` unless something was found (anything found before that is still in the report). The report names the reason:
+
+- **The time was up, or the browser stopped:** the app was too slow or too big, or the browser ran into a problem. Use [`--manual`](../options/#--manual) and open the pages you care about yourself.
+- **The proxy stopped, or the app got too many requests:** the recording grew too large, or an upload was too big. Run again without very large uploads, or open fewer pages with `--manual`.
+- **Pages tried to load a full `https://` address of the app, or the address of a container:** the report names up to three addresses. Look in the app's settings to see if it should use another address (pages normally can't reach a container by its internal name in your own browser either).
+
+Does it say **the automatic browser stopped clicking around**? It ran out of time before opening every page of a big app. That doesn't change the exit code; use [`--manual`](../options/#--manual) if you want to open more pages yourself.
 
 If more was skipped than tested, the report warns you. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses, and which were not tested at all. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
@@ -145,4 +151,4 @@ An empty list doesn't mean that the app contacts nobody. unlatched can't see ser
 
 ## Before you share a report
 
-Your session is replaced with `<your-session-cookie>`, and a code from the setup of the app with `<setup-code>`. If a login header worked, the name of the test account is in the finding and its `curl` command, also if it came from `--user`. The names and addresses inside the app are still in the report, so read it before you send it to someone. The JSON file even has every address that was opened, also the ones without a problem.
+Your session is replaced with `<your-session-cookie>`, and a code from the setup of the app with `<setup-code>`. A password that an app writes in an unusual way (for example in HTML, base64, or with different capitals) can still stay in the report. If a login header worked, the name of the test account is in the finding and its `curl` command, also if it came from `--user`. The names and addresses inside the app are still in the report, so read it before you send it to someone. The JSON file even has every address that was opened, also the ones without a problem.
