@@ -37,14 +37,28 @@ def test_any_other_address_on_the_bridge_is_a_problem(address):
     assert sandbox.reachable_addresses([LINK_LOCAL, address]) == [address["local"]]
 
 
+@pytest.fixture
+def hosts(monkeypatch, tmp_path):
+    file = tmp_path / "hosts"
+    file.write_text(
+        "127.0.0.1 localhost\n127.0.1.1\tmy-pc.lan my-pc # comment\n\nodd line\n"
+        "::1 localhost ip6-localhost\n0.0.0.0 Blocked.example.com\n192.168.1.5 nas\n"
+    )
+    monkeypatch.setattr(sandbox, "HOSTS", file)
+
+
 @pytest.mark.parametrize(
     "image",
     [
         *("127.0.0.1:5000/a:1", "localhost/a", "localhost:5000/a", "192.168.1.1/admin/restart"),
-        *("127.1:80/a", "0x7f.1/a", "[::1]:5000/a", "LOCALHOST:1/a"),
+        *("127.1:80/a", "0x7f.1/a", "[::1]:5000/a", "LOCALHOST:1/a", "LOCALHOST/a"),
+        *("localhost.localdomain/a", "a.localhost.localdomain:5000/a"),
+        # Names from the file with names of this computer. Docker takes one with capitals for a
+        # server, also without a port.
+        *("ip6-localhost:5000/a", "IP6-LOCALHOST/a", "my-pc:5000/a", "blocked.example.com/a"),
     ],
 )
-def test_an_image_is_never_downloaded_from_an_address(monkeypatch, image):
+def test_an_image_is_never_downloaded_from_an_address(monkeypatch, hosts, image):
     # Docker would send requests there, and it can be a router or an app at home.
     commands = []
 
@@ -62,9 +76,14 @@ def test_an_image_is_never_downloaded_from_an_address(monkeypatch, image):
 
 
 @pytest.mark.parametrize(
-    "image", ["nginx", "nginx:1", "me/app:1", "ghcr.io/me/app", "nas.example.com:5000/app", "1/a"]
+    "image",
+    [
+        *("nginx", "nginx:1", "me/app:1", "ghcr.io/me/app", "nas.example.com:5000/app", "1/a"),
+        *("nas:5000/app", "comment:5000/app"),
+        "ip6-localhost/app",  # without a port, this is a name on Docker Hub
+    ],
 )
-def test_an_image_from_a_registry_with_a_name_is_downloaded(monkeypatch, image):
+def test_an_image_from_a_registry_with_a_name_is_downloaded(monkeypatch, hosts, image):
     commands = []
 
     def run(args, **options):

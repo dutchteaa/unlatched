@@ -346,7 +346,7 @@ def _gives_power(key: str, value) -> bool:
 
 def is_an_address(name: str) -> bool:
     """Tell if Linux reads this name as an address, such as `127.1` or `2886795265`."""
-    if name.lower() == "localhost" or name.lower().endswith(".localhost"):
+    if "localhost" in name.lower().split("."):  # also `localhost.localdomain`
         return True
     try:
         socket.inet_aton(name)
