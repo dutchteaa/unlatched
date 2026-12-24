@@ -231,6 +231,89 @@ def test_signing_up_is_tried_again_after_a_setup_page():
     assert steps == ["sign up", "wait", "sign up"]
 
 
+class FakePages(browser.Visitor):
+    """A visitor who sees these forms, one after another. A form is a list of field names.
+
+    It gets in as soon as there is no form left.
+    """
+
+    def __init__(self, *forms):
+        self.forms, self.typed = list(forms), []
+        self.password, self.names, self.given_logins, self.full_name = "ours", [], [], "test"
+        self.page = SimpleNamespace(url="http://127.0.0.1:1/")
+        self.base = "http://127.0.0.1:1"
+
+    def fields(self, root=None):
+        form = self.forms[0] if self.forms else {}
+        for name in form:
+            kind = "password" if name != "user" else "text"
+            info = {"kind": kind, "visible": True, "name": name, "value": form[name]}
+            yield info, SimpleNamespace(fill=lambda text, name=name: form.update({name: text}))
+
+    def fill(self, root, text, user=None, password=None):
+        for info, field in self.fields():
+            if user or not info["value"]:
+                own = password or self.password
+                field.fill(own if info["kind"] == "password" else user or text)
+
+    def send(self, root, sign_up=False):
+        self.typed.append(self.forms.pop(0))
+        return True
+
+    def form_with_password(self):
+        return None
+
+    def go_to_login(self):
+        return True
+
+    def logged_in(self):
+        return not self.forms
+
+
+def form(*names):
+    return dict.fromkeys(names, "")
+
+
+@pytest.mark.parametrize(
+    ("names", "for_old"),
+    [
+        (("current-password", "new-password", "confirm"), "current-password"),
+        (("new", "again", "Your old password"), "Your old password"),
+        (("Password", "New password", "Confirm it"), "Password"),
+        (("New password (not the current one)", "Repeat it"), None),
+        (("password", "password2"), None),
+        (("newPassword",), None),
+    ],
+)
+def test_the_old_password_goes_in_the_right_field(names, for_old):
+    visitor = FakePages(form("user", "password"), form(*names))
+    assert visitor.log_in("admin", "first")
+    assert visitor.typed[1] == {name: "first" if name == for_old else "ours" for name in names}
+    # If the browser has to start over, only the new password works.
+    assert visitor.given_logins == [("admin", "ours")]
+
+
+def test_logging_in_again_after_a_new_password():
+    visitor = FakePages(form("user", "password"), form("old", "new"), form("user", "password"))
+    assert visitor.log_in("admin", "first")
+    assert visitor.typed[2] == {"user": "admin", "password": "ours"}
+
+
+def test_a_refused_login_next_to_a_sign_up_form_is_not_about_a_new_password():
+    page = ("user", "password", "sign up password", "confirm password")
+    visitor = FakePages(form(*page), form(*page))
+    assert not visitor.log_in("admin", "wrong")
+    assert len(visitor.typed) == 1
+    assert visitor.given_logins == []
+
+
+def test_a_new_password_that_the_app_refuses_is_not_remembered():
+    ask = ("old", "new")
+    visitor = FakePages(form("user", "password"), *(form(*ask) for _ in range(5)))
+    assert not visitor.log_in("admin", "first")
+    assert visitor.given_logins == []
+
+
 # --- Someone without an account ---------------------------------------------
 
 
@@ -546,6 +629,20 @@ def test_an_app_that_needs_a_setup_first_is_tested_completely():
     assert "created an account" in person.screen
     assert report.canary_seen
     assert "the old session stopped working" in report.logout
+    assert report.findings == []
+
+
+@pytest.mark.docker
+def test_an_app_that_wants_a_new_password_first_is_tested_completely():
+    person = FakePerson(interactive=False)
+    report = run_app(APPS / "lobby" / "docker-compose.yml", person)
+    assert (
+        "logged in with the well-known login admin/admin, and chose a new password" in person.screen
+    )
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    # Nobody else gets in with that login anymore, so it is not a finding.
+    assert report.logins == "none of the 4 we tried works"
     assert report.findings == []
 
 

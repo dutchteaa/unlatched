@@ -19,6 +19,8 @@ Log in with this account instead of signing up. They belong together.
 unlatched docker-compose.yml --user admin --password changeme
 ```
 
+Some apps want a new password right after the first login. The browser then chooses one, only in the test copy.
+
 Other programs on your computer can see a password in a command. Set `UNLATCHED_PASSWORD` instead if you mind that.
 
 ### `--manual`

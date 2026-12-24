@@ -45,6 +45,9 @@ GO_AWAY = re.compile(
     r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close|dismiss)\b", re.I
 )
 NOT_SEND = re.compile(r"cancel|back|show|hide|forgot|help|language|theme", re.I)
+# How forms that change a password name their fields.
+OLD_PASSWORD = re.compile(r"current|existing|old", re.I)
+NEW_PASSWORD = re.compile(r"new|confirm|repeat|again", re.I)
 
 LOGIN_PATHS = ("/login", "/signin", "/auth/login", "/user/login", "/admin", "/account/login")
 SIGNUP_PATHS = ("/signup", "/register", "/setup", "/install", "/auth/register", "/auth/signup")
@@ -325,8 +328,7 @@ class Visitor:
         return False
 
     def passwords(self, page=None) -> int:
-        fields = self.fields(page)
-        return sum(info["kind"] == "password" and info["visible"] for info, _ in fields)
+        return len(self.password_fields(page))
 
     def here(self) -> str:
         """Return the address of this page, without the host if it is in the part that we open."""
@@ -531,6 +533,10 @@ class Visitor:
         if not answer["ok"] and self.missing:
             needs = ", ".join(sorted(self.missing))
             answer["why"] += f". Its pages also need {needs}, which is not in the compose file"
+        if self.changed:
+            answer["changed"] = self.changed
+            if answer["ok"]:
+                answer["how"] += ", and chose a new password"
         return answer
 
     def find_a_way_in(self) -> dict:
@@ -594,9 +600,44 @@ class Visitor:
             self.fill(root, user, user=user)
             self.send(root)
             root = self.form_with_password()
+        asked = self.asks_new_password()
         self.fill(root, user, user=user, password=password)
         self.send(root)
+        # With our own password, this account doesn't need a new one.
+        if self.asks_new_password() and not asked and password != self.password:
+            return self.change_password(user, password)
         return self.logged_in()
+
+    def password_fields(self, root=None) -> list:
+        return [(i, f) for i, f in self.fields(root) if i["kind"] == "password" and i["visible"]]
+
+    def asks_new_password(self) -> bool:
+        fields = self.password_fields()
+        return len(fields) > 1 or any(NEW_PASSWORD.search(info["name"]) for info, _ in fields)
+
+    changed = None  # the account that we had to give a new password
+
+    def change_password(self, user: str, old: str) -> bool:
+        """Give this account our own password. Some apps want that right after the first login."""
+        root = self.form_with_password()
+        fields = self.password_fields(root)
+        for_old = [
+            (info, field)
+            for info, field in fields
+            if OLD_PASSWORD.search(info["name"]) and not NEW_PASSWORD.search(info["name"])
+        ]
+        if not for_old and len(fields) == 3:
+            for_old = fields  # whatever its name is, the first one is for the old password
+        for _, field in for_old[:1]:
+            with suppress(Exception):
+                field.fill(old)
+        self.fill_and_send(root)  # this fills in our own password in the fields that are left
+        if not self.asks_new_password():
+            # The old one doesn't work anymore, and we need this one if we have to start over.
+            self.changed = user
+            self.given_logins = [(user, self.password), *self.given_logins]
+        # Some apps want you to log in again after this.
+        return self.logged_in() or self.log_in(user, self.password)
 
     def go_to_login(self) -> bool:
         self.open("/")

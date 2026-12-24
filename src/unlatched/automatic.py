@@ -230,6 +230,8 @@ class AutomaticBrowser:
         answer = self._send({"do": command, **values}, timeout)
         self.contacted.update(answer.pop("contacted", []))
         self.asked.update(answer.pop("asked", []))
+        # The app wanted a new password for this account, so it now has ours.
+        self.user = answer.pop("changed", self.user)
         return answer
 
     def _send(self, message: dict, timeout: float) -> dict:

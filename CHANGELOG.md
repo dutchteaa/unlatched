@@ -4,6 +4,7 @@
 
 - Stops before it starts an app if a filter in Linux (`rp_filter`) is off, and shows the command that turns it on. Without that filter, an app in the sandbox could send packets to services on your computer. It never got an answer.
 - Notices when a part of the app stops with an error, such as a database without a password. The report names it and shows its last messages on the screen. Before, the result could still be "Nothing found". Now the exit code is then `2`, unless something was found.
+- Gets into apps that want a new password right after the first login. The browser chooses one.
 
 ## 0.2.1 - 2026-12-23
 
