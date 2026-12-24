@@ -1,16 +1,21 @@
 """mitmproxy addon. Runs inside the proxy container, so it can't import the rest of unlatched."""
 
+import asyncio
 import html
 import json
 import os
 import re
+import ssl
 import struct
 import zlib
 from collections.abc import Iterable
+from contextlib import suppress
 from urllib.parse import urlsplit
 
 REPLAY_HEADER = "X-Unlatched-Replay"
 OUR_PATH = "/__unlatched__/"
+REDIRECTS = (301, 302, 303, 307, 308)
+PROBE_TIMEOUT = 2.0
 
 BLOCKED_PAGE = """<!doctype html>
 <title>Blocked by unlatched</title>
@@ -86,6 +91,14 @@ def canary_png(canary: str) -> bytes:
     )
 
 
+def _is_no_use(response) -> bool:
+    """Tell if a plain-HTTP answer looks like a container that only speaks HTTPS."""
+    if response.status_code == 400:
+        return True
+    location = response.headers.get("Location", "")
+    return response.status_code in REDIRECTS and location.lower().startswith("https://")
+
+
 class Unlatched:
     def __init__(self):
         name, _, port = os.environ["UNLATCHED_UPSTREAM"].rpartition(":")
@@ -98,8 +111,51 @@ class Unlatched:
             "/__unlatched__/canary.txt": ("text/plain; charset=utf-8", self.canary.encode()),
             "/__unlatched__/canary.png": ("image/png", canary_png(self.canary)),
         }
+        # Per container: "http", "https", or missing when not known yet.
+        self.schemes: dict[tuple[str, int], str] = {}
+        self._locks: dict[tuple[str, int], asyncio.Lock] = {}
         # Open it now: if we can't record, the proxy must stop instead of losing requests.
         self.recording = open(os.environ["UNLATCHED_RECORDING"], "a", buffering=1)  # noqa: SIM115
+
+    def running(self):
+        from mitmproxy import ctx  # only exists inside the proxy container
+
+        # Apps often make their own certificates. Turning off verification is safe here because
+        # server_connect only lets the proxy talk to containers in our own network.
+        ctx.options.ssl_insecure = True
+
+    def _allowed(self, address: tuple[str, int] | None) -> bool:
+        return address in (self.upstream, *self.places.values())
+
+    async def speaks_tls(self, container: tuple[str, int]) -> bool:
+        """Try one TLS handshake with a container in this run."""
+        if not self._allowed(container):
+            return False
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(*container, ssl=context), timeout=PROBE_TIMEOUT
+            )
+        except (OSError, TimeoutError):
+            return False
+        writer.close()
+        with suppress(OSError, TimeoutError):
+            await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+        return True
+
+    async def _check_https(self, container: tuple[str, int], *, had_answer: bool) -> bool:
+        """Probe once whether `container` speaks TLS, and remember the result."""
+        async with self._locks.setdefault(container, asyncio.Lock()):
+            if container in self.schemes:
+                return self.schemes[container] == "https"
+            if await self.speaks_tls(container):
+                self.schemes[container] = "https"
+                return True
+            if had_answer:
+                self.schemes[container] = "http"
+            return False
 
     def record(self, flow, **values):
         """Add what we just learned about a request. `record.py` joins the lines by id."""
@@ -113,13 +169,23 @@ class Unlatched:
         # With this, a browser only asks if a page may send the real request.
         question = "Access-Control-Request-Method" in flow.request.headers
         record = not (replay or ours or (flow.request.method == "OPTIONS" and question))
-        flow.metadata.update(replay=replay, ours=ours, record=record, part="")
         host = flow.request.headers.get("Host", "")
         container = self.places.get(host.lower(), self.upstream)
+        https = not ours and self.schemes.get(container) == "https"
+        flow.metadata.update(
+            replay=replay,
+            ours=ours,
+            record=record,
+            part="",
+            container=container,
+            https=https,
+        )
         if container != self.upstream:
             flow.metadata["part"] = f"http://{host.lower()}"
             flow.request.host, flow.request.port = container
             flow.request.headers["Host"] = host  # mitmproxy changes this one too
+        if https:
+            flow.request.scheme = "https"
         # Compressed responses would hide the canary from us.
         flow.request.headers["Accept-Encoding"] = "identity"
 
@@ -152,10 +218,18 @@ class Unlatched:
 
     def server_connect(self, data):
         # The app can reach this proxy too. Never let it be a way to the internet.
-        if data.server.address not in (self.upstream, *self.places.values()):
+        if not self._allowed(data.server.address):
             data.server.error = "unlatched only connects to the app in the sandbox"
 
-    def responseheaders(self, flow):
+    async def responseheaders(self, flow):
+        container = flow.metadata.get("container")
+        if not flow.metadata["ours"] and container and container not in self.schemes:
+            if not _is_no_use(flow.response):
+                self.schemes[container] = "http"
+            elif await self._check_https(container, had_answer=True):
+                # Tell whoever is waiting to ask again; the next request will use HTTPS.
+                flow.metadata["retry_https"] = True
+                return
         self.record(
             flow,
             status=flow.response.status_code,
@@ -174,6 +248,14 @@ class Unlatched:
         flow.response.stream = pass_on
 
     def response(self, flow):
+        if flow.metadata.get("retry_https"):
+            flow.response.status_code = 502
+            flow.response.reason = "Bad Gateway"
+            flow.response.headers.clear()
+            flow.response.headers["Server"] = "mitmproxy"
+            flow.response.headers["Content-Type"] = "text/plain; charset=utf-8"
+            flow.response.text = "switching to HTTPS"
+            return
         self.finish(flow)
         location = self.blocked_redirect(flow)
         if location is not None:
@@ -187,9 +269,17 @@ class Unlatched:
             flow.response.headers.pop("Content-Encoding", None)
             flow.response.text = page
 
-    def error(self, flow):
+    async def error(self, flow):
         # For example when the browser closes a page that still gets live updates.
         self.finish(flow)
+        container = flow.metadata.get("container")
+        if (
+            not flow.metadata.get("ours")
+            and flow.response is None
+            and container
+            and container not in self.schemes
+        ):
+            await self._check_https(container, had_answer=False)
 
     def finish(self, flow):
         scanner = flow.metadata.get("scanner")
