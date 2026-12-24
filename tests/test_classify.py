@@ -107,10 +107,29 @@ def test_a_page_like_the_login_page_with_something_extra_is_not_protected():
 
 @pytest.mark.parametrize(
     "kind",
-    ["text/css", "text/javascript; charset=utf-8", "application/javascript", "font/woff2"],
+    [
+        "text/css",
+        "text/javascript; charset=utf-8",
+        "application/javascript",
+        "application/wasm",
+        "font/woff2",
+    ],
 )
 def test_code_and_fonts_came_with_the_app(kind):
     assert verdict(answer("x", Content_Type=kind)) == Verdict.SHIPPED
+
+
+@pytest.mark.parametrize(
+    "kind", ["application/octet-stream", "application/zip", "application/wasm-other", ""]
+)
+def test_another_binary_file_can_be_an_upload(kind):
+    # The bytes are those of a WebAssembly file, but only the content type counts.
+    assert verdict(answer(b"\0asm\1\0\0\0", Content_Type=kind)) == Verdict.REVIEW
+
+
+def test_code_with_the_canary_is_still_a_leak():
+    leak = answer(b"\0asm\1\0\0\0" + CANARY.encode(), Content_Type="application/wasm")
+    assert verdict(leak) == Verdict.CONFIRMED
 
 
 def test_a_file_from_before_the_run_came_with_the_app():

@@ -206,7 +206,7 @@ For each unique GET recorded while logged in, send it once with credentials (the
 3. 401, 403, 404 or a redirect: protected.
 4. Same as the login page, or as the page for a random path that doesn't exist: protected. Many single-page apps answer 200 for everything.
 5. The URL was also loaded before login: public by design. This comes after the login page rule, because some apps show their login page on every address.
-6. It came with the app: public. That is a script, stylesheet or font, or a file with a `Last-Modified` date from before the run, because the sandbox starts empty. Ignore dates up to 1980, which some apps send for live pages. The report shows how many files this covers.
+6. It came with the app: public. That is a script, stylesheet, font or WebAssembly file (`application/wasm`), or a file with a `Last-Modified` date from before the run, because the sandbox starts empty. Ignore dates up to 1980, which some apps send for live pages. The report shows how many files this covers.
 7. 2xx and matches the control: **review**.
 8. Anything else: **review**, with the reason.
 
