@@ -20,6 +20,7 @@ import httpx
 
 from unlatched.addon import REPLAY_HEADER
 from unlatched.compose import (
+    BUILT_IMAGES,
     COPIES_NAME,
     DNS_SERVICE,
     DROPPED_CAPABILITIES,
@@ -91,8 +92,15 @@ def pull_images(images: list[str]) -> None:
     for image in dict.fromkeys(images):
         if has_image(image):
             continue
+        if image.startswith("sha256:"):
+            raise SandboxError(
+                f"The local image {image} is gone. Build it again with `docker compose build`."
+            )
         if _run(["docker", "pull", image], show=True).returncode:
-            raise SandboxError(f"Could not download the image {image}.")
+            raise SandboxError(
+                f"Could not download the image {image}. If you build it yourself, run "
+                "`docker compose build` in the folder of the compose file first."
+            )
 
 
 def image_digest(image: str) -> str:
@@ -149,8 +157,48 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
     if env_file:
         used = [Path(p) for paths in env_file_paths(project).values() for p in paths]
         _refuse_real_env_file(env_file, used)
+    _resolve_built_images(project, path)
     blank = sorted(n for n, v in unset.items() if not v["PresenceValue"])
     return Parsed(project, test_env, blank)
+
+
+def _local_image(name: str) -> tuple[str, str] | None:
+    """Return (id, date) of a local image, or None if it is not on this machine."""
+    result = _run(["docker", "image", "inspect", name])
+    if result.returncode:
+        return None
+    found = json.loads(result.stdout)[0]
+    image_id = found.get("Id", "")
+    if not image_id.startswith("sha256:"):
+        return None
+    return image_id, (found.get("Created") or "")[:10]
+
+
+def _resolve_built_images(project: dict, path: Path) -> None:
+    """Replace services without `image:` with the id of the image the user built locally.
+
+    Passing the id (`sha256:...`) instead of `<project>-<service>` keeps Docker from ever
+    downloading a stranger's image with the same name from Docker Hub.
+    """
+    project.pop(BUILT_IMAGES, None)
+    project_name = project.get("name") or path.parent.name
+    built = {}
+    for name, service in project["services"].items():
+        if service.get("image") or not service.get("build"):
+            continue
+        image = f"{project_name}-{name}"
+        found = _local_image(image)
+        if found is None:
+            raise ComposeError(
+                f"Service `{name}` is built from source, and the image `{image}` is not on this "
+                "computer. unlatched never builds apps itself. Run "
+                f"`docker compose -p {project_name} build` in {path.parent} (or "
+                "`docker compose build` if your `.env` doesn't set `COMPOSE_PROJECT_NAME`), and "
+                "try again."
+            )
+        service["image"], built[name] = found
+    if built:
+        project[BUILT_IMAGES] = built
 
 
 def _refuse_real_env_file(env_file: Path, real: list[Path]) -> None:
