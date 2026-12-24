@@ -12,6 +12,7 @@ from conftest import CANARY, FakePerson
 from unlatched import sandbox
 from unlatched.compose import Change, private_values
 from unlatched.help import MAX_LINES, Facts, Private, help_text, image_name
+from unlatched.replay import TimeLimit
 from unlatched.run import CannotEnter, Options, _Test, run_app
 from unlatched.sandbox import SandboxError
 
@@ -150,7 +151,7 @@ def test_an_image_is_only_named_if_it_comes_from_a_public_registry(image, shown)
 FACTS = Facts(
     versions="unlatched 1, Docker 2, Compose 3, x86_64",
     images=[("postgres:16", "sha256:abc")],
-    changed=["ports", "volumes", "x-zebra"],
+    changed=["image", "ports", "volumes", "x-zebra"],
 )
 
 
@@ -303,6 +304,7 @@ def try_to_get_in(monkeypatch, tmp_path):
         options = Options(login=("heron", "Walrus-9"), output=output)
         images = {"web": ("giraffe-home-web", "sha256:123")}
         parts = SimpleNamespace(own=None, places={}, container_ports={}, way_out=lambda: None)
+        parts.replayer = SimpleNamespace(limit=TimeLimit())
         private = [*private_values(COMPOSE), ("folder", "giraffe-home")]
         test = _Test(
             *(person, "0123456789ab", 4000, CANARY, options, [], [], images, parts),

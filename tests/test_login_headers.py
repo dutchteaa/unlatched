@@ -1,7 +1,7 @@
 """Check 7: does the app believe a request that just says who is asking?"""
 
 import pytest
-from test_replay import CANARY, COOKIE, App, check, get
+from test_replay import CANARY, COOKIE, SECRET, App, check, get
 
 from unlatched.login_headers import HEADERS, Kind
 from unlatched.replay import Replayer, check_login_headers
@@ -38,7 +38,7 @@ def run(web, *paths, names=OWNER, before=(), change=lambda: None, **options):
     first = check(web, [get(path, COOKIE) for path in paths], before)
     change()
     web.seen.clear()
-    replayer = Replayer(web.url, pause=0, **options)
+    replayer = Replayer(web.url, SECRET, pause=0, **options)
     return check_login_headers(replayer, first, names, canary=CANARY)
 
 
@@ -184,7 +184,7 @@ def test_nothing_of_a_session_is_ever_sent(web):
     page = get("/notes/1", COOKIE, ("Authorization", "Bearer x"), ("X-Key", "k"), ("Accept", "a"))
     first = check(web, [page])
     web.seen.clear()
-    check_login_headers(Replayer(web.url, pause=0), first, OWNER, canary=CANARY)
+    check_login_headers(Replayer(web.url, SECRET, pause=0), first, OWNER, canary=CANARY)
     assert web.seen
     for _, headers in web.seen:
         assert not {"cookie", "authorization", "x-key"} & set(headers)

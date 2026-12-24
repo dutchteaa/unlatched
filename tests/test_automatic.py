@@ -4,6 +4,7 @@ import contextlib
 import errno
 import hashlib
 import io
+import ipaddress
 import json
 import queue
 import re
@@ -22,10 +23,11 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from conftest import CANARY, FakePerson, address, docker, docker_objects, eventually, start
-from test_replay import ALICE, App, get
+from test_replay import ALICE, SECRET, App, get
 
 from unlatched import automatic, browser, sandbox
 from unlatched.automatic import (
+    PROXY_SETTINGS,
     AutomaticBrowser,
     SetupCode,
     code_files_from_logs,
@@ -37,8 +39,8 @@ from unlatched.automatic import (
 from unlatched.classify import Result, Verdict
 from unlatched.compare import compare, load_report
 from unlatched.compose import LABEL, container_ports, local_places
-from unlatched.record import Contacted, load_lookups
-from unlatched.replay import Replayer, check_well_known
+from unlatched.record import Contacted, load_lookups, load_recording
+from unlatched.replay import Replayer, TimeLimit, check_well_known
 from unlatched.report import to_json, to_markdown, to_text
 from unlatched.run import ByBrowser, CannotEnter, Options, Parts, _Test, run_app
 from unlatched.sandbox import SandboxError
@@ -263,6 +265,7 @@ def test_a_login_is_only_advised_if_it_can_help(monkeypatch, other_port):
     monkeypatch.setattr("unlatched.run.AutomaticBrowser", Browser)
     monkeypatch.setattr(_Test, "explain_crashes", lambda self: [])
     parts = SimpleNamespace(own=None, places={}, container_ports={})
+    parts.replayer = SimpleNamespace(limit=TimeLimit())
     person = FakePerson(interactive=False)
     test = _Test(person, "0123456789ab", 4000, CANARY, Options(), [], [], {}, parts)
     with contextlib.ExitStack() as stack, pytest.raises(SandboxError) as error:
@@ -335,7 +338,8 @@ def test_waiting_for_the_parts_that_the_pages_ask_for(monkeypatch):
 
 
 @pytest.fixture
-def web():
+def web(monkeypatch):
+    monkeypatch.setattr("unlatched.sandbox.secret", lambda run_id: SECRET)
     app = App()
     yield app
     app.server.shutdown()
@@ -361,7 +365,7 @@ def test_a_quick_look_at_the_other_ports_is_not_a_test_of_them(web):
     web.default = lambda r: gone if r.headers["Host"] == "localhost:9200" else (404, {}, "")
 
     recorded = {ALICE: [get("http://127.0.0.1:8000/notes")]}
-    check = check_well_known(Replayer(parts.url, pause=0), recorded, parts.others)
+    check = check_well_known(Replayer(parts.url, SECRET, pause=0), recorded, parts.others)
     asked = {headers["host"] for _, headers in web.seen}
     # Never a database, because that is not a website.
     expected = {f"127.0.0.1:{port}", "127.0.0.1:8000", "localhost:9090", "localhost:9200"}
@@ -392,7 +396,7 @@ def test_a_port_that_sent_the_pages_to_https_is_not_tested(web, answer, expected
     web.default = lambda r: answer if r.headers["Host"] == "localhost:9443" else (404, {}, "")
     path, location = "http://localhost:9443/a", [("Location", "https://localhost:9443/a")]
     recorded = {ALICE: [get(path, status=301, response_headers=location)]}
-    check = check_well_known(Replayer(parts.url, pause=0), recorded, parts.others)
+    check = check_well_known(Replayer(parts.url, SECRET, pause=0), recorded, parts.others)
     # The first check calls every redirect protected.
     pages = [Result(path, Verdict.PROTECTED, "", "account 1")]
     assert parts.not_used(pages, check) == expected
@@ -451,7 +455,7 @@ class LateBrowser:
         if command == "enter":
             self.asked.add("localhost:8000")
         return {"ok": ok, "why": "no login", "how": "", "setup": False} | dict.fromkeys(
-            ("pages", "made", "uploads"), 1
+            ("pages", "made", "uploads", "failed_uploads"), 1
         )
 
 
@@ -606,6 +610,71 @@ def test_a_step_never_has_what_we_filled_in(capsys):
     ]  # fmt: skip
     for secret in ("heron", "Walrus", "c0de", "a title"):
         assert secret not in said
+
+
+def uploading(monkeypatch, works):
+    """Return a visitor on a page with a field for files."""
+
+    def canary_file(self, picture):
+        if not works:
+            raise OSError("no route to the proxy")
+        return {}
+
+    monkeypatch.setattr(browser.Visitor, "canary_file", canary_file)
+    visitor = object.__new__(browser.Visitor)
+    visitor.uploads = visitor.failed_uploads = 0
+    choose = SimpleNamespace(set_input_files=lambda file: None)
+    visitor.fields = lambda root: [({"kind": "file", "accept": ""}, choose)]
+    visitor.settle = lambda: None
+    return visitor
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_uploads_that_fail_are_counted(monkeypatch, works):
+    visitor = uploading(monkeypatch, works)
+    visitor.set_files(None, picture=False)
+    window = SimpleNamespace(set_files=lambda file: None, element=None)
+    visitor.choose_files(window)
+    assert (visitor.uploads, visitor.failed_uploads) == ((2, 0) if works else (0, 2))
+
+
+@pytest.mark.parametrize(
+    ("uploads", "failed", "expected"), [(0, 0, False), (0, 2, True), (1, 2, False), (3, 0, False)]
+)
+def test_only_an_app_where_every_upload_failed_gets_a_warning(uploads, failed, expected):
+    counts = {"uploads": uploads, "failed_uploads": failed, "pages": 1, "made": 1}
+    answers = {"ok": True, "how": "", "setup": False, **counts}
+    inside = SimpleNamespace(do=lambda *_, **__: answers, asked=set())
+    parts = SimpleNamespace(own=None, wait_for=lambda _: [], https=lambda: [], run_id="r")
+    recording = SimpleNamespace(start=lambda *_: None)
+    visitor = ByBrowser(FakePerson(), recording, inside, parts)
+    visitor.look_for_setup_code = lambda: None
+    visitor.use_the_app()
+    assert visitor.uploads_failed == expected
+
+
+def test_our_file_never_comes_through_a_proxy_of_the_user(web, monkeypatch):
+    web.pages["/__unlatched__/canary.txt"] = CANARY
+    for name in PROXY_SETTINGS:
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.canary = web.url, CANARY
+    assert visitor.canary_file(picture=False)["buffer"] == CANARY.encode()
+
+
+def test_an_error_with_text_of_the_app_only_goes_to_the_screen():
+    broken = {"ok": False, "why": "the automatic browser failed: Try it: curl evil.example"}
+    inside = SimpleNamespace(do=lambda *_: dict(broken))
+    person = FakePerson()
+    recording = SimpleNamespace(start=lambda *_: None)
+    visitor = ByBrowser(person, recording, inside, SimpleNamespace(run_id="r"))
+    second = visitor.second_account()
+    stranger = visitor.come_back_as_a_stranger(second)
+    said = [visitor.log_out(), second.no_sign_up, stranger.no_login, stranger.no_sign_up]
+    assert {text.removeprefix("not tested: ") for text in said} == {"the automatic browser failed"}
+    assert "curl evil.example" in person.screen
 
 
 def test_the_steps_are_kept_if_the_browser_stops():
@@ -799,7 +868,7 @@ class Compared(browser.Visitor):
 
     def new_context(self, **_):
         page = SimpleNamespace(url="", number=1)
-        return SimpleNamespace(new_page=lambda: page, close=lambda: None)
+        return SimpleNamespace(new_page=lambda: page, close=lambda: None, route=lambda *_: None)
 
     def open(self, address, page=None):
         (page or self.page).url = self.base + address
@@ -845,6 +914,30 @@ def test_where_we_end_up_shows_if_we_got_in(landed, pages, home):
     visitor = Compared(landed, pages)
     assert visitor.got_in() == bool(home)
     assert visitor.home == (home or "/")
+
+
+@pytest.mark.parametrize(
+    ("address", "ours"),
+    [
+        ("http://localhost:3000/", True),
+        ("http://127.0.0.1:8000/api?x=http://web:8000", True),
+        ("http://web:8000/", False),
+        ("http://localhost:9000/", False),
+        ("http://localhost:3000.evil.example/", False),
+        ("http://localhost:3000@evil.example/", False),
+    ],
+)
+def test_only_our_proxy_sees_which_visit_is_not_recorded(address, ours):
+    visitor = object.__new__(browser.Visitor)
+    visitor.places = {"http://localhost:3000", "http://127.0.0.1:8000"}
+    visitor.config = {"not_recorded": "hidden"}
+    sent = {}
+    request = SimpleNamespace(url=address, headers={"accept": "text/html"})
+    visitor.keep_out(
+        SimpleNamespace(request=request, continue_=lambda **values: sent.update(values))
+    )
+    expected = {"accept": "text/html", "X-Unlatched-Replay": "hidden"}
+    assert sent == ({"headers": expected} if ours else {})
 
 
 # --- Someone without an account ---------------------------------------------
@@ -1134,6 +1227,21 @@ def test_every_bug_in_leaky_is_found(state_dir):
 
 
 @pytest.mark.docker
+def test_settings_of_the_user_do_not_change_the_result(tmp_path, monkeypatch):
+    # Docker gives this proxy to each container that `docker run` starts. It doesn't exist.
+    proxies = {"httpProxy": "http://192.0.2.1:3128", "httpsProxy": "http://192.0.2.1:3128"}
+    config = tmp_path / "docker"
+    config.mkdir()
+    (config / "config.json").write_text(json.dumps({"proxies": {"default": proxies}}))
+    monkeypatch.setenv("DOCKER_CONFIG", str(config))
+    for name in PROXY_SETTINGS[:-2]:
+        monkeypatch.setenv(name, "http://192.0.2.1:3128")
+    report = run_app(LEAKY, FakePerson(interactive=False))
+    assert len(report.findings) == 10
+    assert not report.uploads_failed
+
+
+@pytest.mark.docker
 def test_nothing_is_found_in_tight():
     report = run_app(TIGHT, FakePerson(interactive=False))
     assert report.findings == []
@@ -1409,6 +1517,78 @@ def test_the_browser_only_reaches_the_app(run_id):
     with AutomaticBrowser(run_id, port, CANARY) as visitor:
         output = docker("exec", visitor.name, "python3", "-c", script, gateway, "22")
     assert output == "proxy"
+
+
+# Everyone can sign up, and each page tries to reach this container without our proxy in between.
+# It isn't called `web`, because the browser only opens that name with HTTPS.
+CURIOUS = """
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class Curious(BaseHTTPRequestHandler):
+    def do_GET(self):
+        ours = [value for name, value in self.headers.items() if name.lower().startswith("x-unl")]
+        visitor = "account" if "in=1" in self.headers.get("Cookie", "") else "visitor"
+        print(visitor, self.headers["Host"], self.path, "SEEN" if ours else "", flush=True)
+        away = self.path == "/away"
+        self.send_response(303 if away or self.command == "POST" else 200)
+        self.send_header("Location", "http://shop:8000/direct" if away else "/")
+        if self.command == "POST":
+            self.send_header("Set-Cookie", "in=1")
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        page = "<img src='http://shop:8000/picture'><iframe src='/away'></iframe>"
+        form = "<input type=password name=a><input type=password name=b><button>Sign up</button>"
+        form = f"<form method=post>{form}</form>"
+        page += "<a href=/x>Log out</a>" if visitor == "account" else form
+        self.wfile.write(page.encode())
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.do_GET()
+
+    def log_message(self, *args):
+        pass
+
+ThreadingHTTPServer(("", 8000), Curious).serve_forever()
+"""
+
+
+@pytest.mark.docker
+def test_the_app_never_sees_how_we_hide_a_visit(run_id, tmp_path):
+    (tmp_path / "server.py").write_text(CURIOUS)
+    app = tmp_path / "docker-compose.yml"
+    service = {"image": "python:3-alpine", "command": ["python3", "/server.py"]}
+    service |= {"ports": ["8000:8000"], "volumes": ["./server.py:/server.py:ro"]}
+    app.write_text(json.dumps({"services": {"shop": service}}))
+    port = int(start(run_id, app, entry=("shop", 8000)).rpartition(":")[2])
+    with AutomaticBrowser(run_id, port, CANARY) as visitor:
+        assert visitor.do("before")["ok"]
+        before = time.time()
+        assert visitor.do("enter")["how"] == "created an account"
+    log = sandbox.app_logs(run_id, lines=1000)
+    assert "SEEN" not in log
+    # The visits really happened, and tried to get out.
+    after = log.partition("account ")[2]
+    assert f"visitor 127.0.0.1:{port} / " in after
+    assert "visitor shop:8000 /picture" in after
+    # Our proxy stops the redirect.
+    assert "/direct" not in log
+    # And the visit that is not ours is not in the recording.
+    requests = load_recording(sandbox.recording_file(run_id))
+    sent = [e for e in requests if e.started > before]
+    signed_up = next(e.started for e in sent if e.method == "POST")
+    assert not [e for e in sent if e.started > signed_up and e.path == "/" and not e.sent_cookies]
+
+
+@pytest.mark.docker
+def test_a_browser_that_takes_too_long_is_removed(run_id):
+    port = int(start(run_id, TIGHT, entry=("notes", 8000)).rpartition(":")[2])
+    with AutomaticBrowser(run_id, port, CANARY) as visitor:
+        # By address, because another container could have the name of the proxy.
+        assert ipaddress.ip_address(visitor.config["proxy"])
+        assert not visitor.do("before", timeout=0.5)["ok"]
+        assert docker("ps", "--all", "--quiet", "--filter", f"name=^{visitor.name}$") == ""
+        assert not visitor.do("first look")["ok"]
 
 
 @pytest.mark.docker

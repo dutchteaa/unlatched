@@ -36,7 +36,7 @@ from unlatched.compose import (
     published_ports,
     untested_ports,
 )
-from unlatched.help import NAME, Facts, Private, help_text, image_name
+from unlatched.help import NAME, Facts, Private, help_text, image_name, without_details
 from unlatched.record import (
     AFTER_LOGOUT,
     BEFORE_LOGIN,
@@ -56,6 +56,7 @@ from unlatched.replay import (
     LogoutCheck,
     OtherAccountCheck,
     Replayer,
+    TimeLimit,
     WellKnownCheck,
     check_after_logout,
     check_listings,
@@ -66,11 +67,12 @@ from unlatched.replay import (
     find_own_address,
     find_way_out,
     look_again,
+    private_passwords,
 )
 from unlatched.report import Report, build_report, save_private, to_text
 from unlatched.sandbox import Parsed, SandboxError
 
-STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 
 class Person(Protocol):
@@ -198,9 +200,16 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             # this. The app only keeps running if the user could read how to remove it.
             if not kept:
                 try:
-                    clean_up(run_id)
-                except KeyboardInterrupt:
-                    clean_up(run_id)  # the first Ctrl+C came just now, and the next are ignored
+                    try:
+                        clean_up(run_id)
+                    except KeyboardInterrupt:
+                        clean_up(run_id)  # the first Ctrl+C came just now, and the next are ignored
+                except SandboxError as error:
+                    if not finished:
+                        raise
+                    # The report is worth more than this, and nothing else would show it.
+                    person.show(f"\nCould not remove everything: {error}")
+                    person.show(f"Try it again with: unlatched clean {run_id}")
     return report
 
 
@@ -225,6 +234,7 @@ class Parts:
         self, run_id: str, port: int, project: dict, entry: tuple[str, int], settings: str
     ):
         self.run_id = run_id
+        self.replayer = Replayer(f"http://127.0.0.1:{port}", sandbox.secret(run_id))
         self.url = f"http://127.0.0.1:{port}"
         self.project = project
         self.entry = entry
@@ -240,7 +250,7 @@ class Parts:
         if self.own:
             return False
         ports, others = own_ports(self.project, self.entry), other_ports(self.project, self.entry)
-        own = find_own_address(Replayer(self.url), self.settings, ports, others, asked)
+        own = find_own_address(self.replayer, self.settings, ports, others, asked)
         # Without a port, an https address can look like the one of another part on port 80.
         self.own = own if self.places.get(own) == self.entry else None
         return bool(self.own)
@@ -248,14 +258,13 @@ class Parts:
     def way_out(self) -> str | None:
         """Return where the app can send someone's own browser, if that is not the sandbox."""
         ports = [*own_ports(self.project, self.entry), *other_ports(self.project, self.entry)]
-        host = find_way_out(Replayer(self.url), self.settings, ports)
+        host = find_way_out(self.replayer, self.settings, ports)
         return self.link(host) if host else None
 
     def https(self) -> list[str]:
         """List the addresses of the parts that speak HTTPS themselves. The proxy tells us."""
-        replayer = Replayer(self.url)
         parts = {self.entry: "/", **{self.places[h]: f"http://{h}/" for h in self.ready}}
-        answers = {container: replayer.get(address, []) for container, address in parts.items()}
+        answers = {part: self.replayer.get(address, []) for part, address in parts.items()}
         places = {self.url.removeprefix("http://"): self.entry, **self.places}
         return [
             host
@@ -363,13 +372,20 @@ class _Test:
         self.changes = preview.changes
         with contextlib.ExitStack() as stack:
             visitor = self.get_in(stack)
-            replayer = Replayer(f"http://127.0.0.1:{self.port}")
+            replayer = self.parts.replayer
             https = self.parts.https()
             recorded = self.recording.split()
             self.person.show("\nAsking for the same pages without a login...")
             code = visitor.setup_code.code
+            passwords = private_passwords(
+                [*self.compose_logins, *filter(None, [self.options.login])]
+            )
             logged_out = check_logged_out(
-                replayer, recorded, canary=self.canary, started=started, setup_code=code
+                *(replayer, recorded),
+                canary=self.canary,
+                started=started,
+                setup_code=code,
+                passwords=passwords,
             )
             listings = check_listings(replayer, recorded, canary=self.canary)
             well_known = check_well_known(replayer, recorded, self.parts.others)
@@ -423,10 +439,13 @@ class _Test:
             untested_ports=untested,
             well_known_only_ports=only_looked_at,
             crashed=crashed,
+            cut_short=replayer.limit.cut_short,
+            uploads_failed=visitor.uploads_failed,
             https=https,
             not_loaded=sorted(visitor.not_loaded),
             own=visitor.own or "",
             setup_code=code,
+            passwords=passwords,
         )
         if old := self.options.compare:
             report.comparison = compare(
@@ -461,6 +480,7 @@ class _Test:
                 container_ports=self.parts.container_ports,
                 login=self.options.login,
                 compose_logins=self.compose_logins,
+                limit=self.parts.replayer.limit,
             )
             stack.enter_context(browser)
             visitor = ByBrowser(self.person, self.recording, browser, self.parts)
@@ -486,7 +506,10 @@ class _Test:
         way_out = self.parts.way_out()
         if not setup_code.code:
             setup_code = find_setup_code(self.run_id)
-        visitor = ByHand(self.person, self.recording, self.port, self.canary, way_out, setup_code)
+        visitor = ByHand(
+            *(self.person, self.recording, self.port, self.canary, way_out, setup_code),
+            self.parts.replayer.limit,
+        )
         visitor.use_the_app()
         return visitor
 
@@ -550,6 +573,7 @@ class ByBrowser:
         self.browser = browser
         self.parts = parts
         self.setup_code = SetupCode()
+        self.uploads_failed = False  # True: the app has a field for files, but none got in
 
     @property
     def own(self) -> str | None:
@@ -589,6 +613,7 @@ class ByBrowser:
         self.person.show("Saving test data and clicking around. This can take a few minutes...")
         self.recording.start(LOGGED_IN, "account 1")
         done = self.do("use")
+        self.uploads_failed = bool(done["failed_uploads"] and not done["uploads"])
         self.person.show(
             f"  opened {done['pages']} pages, sent {done['made']} forms, "
             f"uploaded {done['uploads']} files"
@@ -638,7 +663,14 @@ class ByBrowser:
         """Log out. Return why that did not work, if it didn't."""
         self.person.show("Logging out, to test if the session really ends...")
         answer = self.browser.do("leave")
-        return None if answer["ok"] else answer["why"]
+        return None if answer["ok"] else self.why(answer)
+
+    def why(self, answer: dict) -> str:
+        """Return what goes in the report. An error can have text of the app in it."""
+        why = without_details(answer["why"])
+        if why != answer["why"]:
+            self.person.show(f"  {answer['why']}")
+        return why
 
     def second_account(self) -> StrangerCheck:
         self.person.show("Trying to make a second account, to test what that one can see...")
@@ -648,14 +680,14 @@ class ByBrowser:
         if answer["ok"]:
             answer = self.browser.do("second")
         if not answer.pop("ok"):
-            return not_tested(answer["why"])
+            return not_tested(self.why(answer))
         return StrangerCheck(**answer)
 
     def come_back_as_a_stranger(self, so_far: StrangerCheck) -> StrangerCheck:
         self.person.show("Trying to get in as a stranger...")
         answer = self.browser.do("stranger")
         if not answer.pop("ok"):
-            return replace(so_far, no_login=NOT_TESTED + answer["why"])
+            return replace(so_far, no_login=NOT_TESTED + self.why(answer))
         return replace(so_far, **answer)
 
 
@@ -667,6 +699,7 @@ class ByHand:
     not_loaded = ()  # the same, but then they see it themselves
     own = None  # someone's own browser always uses the address of the sandbox
     names = ()  # we don't know what the user called their account
+    uploads_failed = False  # the same as with `not_loaded`
 
     def __init__(
         self,
@@ -676,7 +709,9 @@ class ByHand:
         canary: str,
         way_out: str | None = None,
         setup_code: SetupCode = SetupCode(),  # noqa: B008
+        limit: TimeLimit | None = None,
     ):
+        self.limit = limit or TimeLimit()
         self.way_out = way_out
         self.setup_code = setup_code
         self.person = person
@@ -740,11 +775,12 @@ class ByHand:
     def step(self, number: int, text: str, prompt: str) -> None:
         name = self.recording.phases[-1].name
         self.person.show(f"\nStep {number} of 3: {name}\n{text}\n")
-        while True:
-            self.person.wait(prompt)
-            missing = what_is_missing(name, self.recording.current(), self.canary)
-            if not missing or self.person.confirm(f"{missing} Go on anyway?"):
-                return
+        with self.limit.paused():
+            while True:
+                self.person.wait(prompt)
+                missing = what_is_missing(name, self.recording.current(), self.canary)
+                if not missing or self.person.confirm(f"{missing} Go on anyway?"):
+                    return
 
 
 # --- Before the start -------------------------------------------------------

@@ -3,7 +3,7 @@
 import time
 
 import pytest
-from test_replay import ALICE, BEFORE, COOKIE, App, get
+from test_replay import ALICE, BEFORE, COOKIE, SECRET, App, get
 
 from unlatched.classify import Verdict
 from unlatched.replay import Replayer, check_well_known
@@ -38,7 +38,7 @@ def web():
 
 def run(web, before=(), logged_in=(), others=None, **options):
     recorded = {BEFORE: list(before), ALICE: list(logged_in)}
-    return check_well_known(Replayer(web.url, pause=0, **options), recorded, others or {})
+    return check_well_known(Replayer(web.url, SECRET, pause=0, **options), recorded, others or {})
 
 
 def found(result):

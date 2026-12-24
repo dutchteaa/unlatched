@@ -9,14 +9,15 @@ import re
 import secrets
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from itertools import product
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit
 
 import httpx
 
-from unlatched.addon import HTTPS_HEADER, REPLAY_HEADER
+from unlatched.addon import ANSWER_HEADER, HTTPS_HEADER, REPLAY_HEADER
 from unlatched.classify import (
     REDIRECTS,
     Answer,
@@ -30,6 +31,7 @@ from unlatched.classify import (
 from unlatched.compose import local_address, local_host
 from unlatched.login_headers import Headers, from_this_computer, usable, who_is_asking
 from unlatched.record import BEFORE_LOGIN, Exchange, Phase, split_address
+from unlatched.sandbox import SandboxError
 from unlatched.well_known import ADDRESSES, Kind, what_it_shows
 
 HARMLESS_HEADERS = {
@@ -61,30 +63,75 @@ NOT_REPEATED = {
 }
 CREDENTIAL_PARAMETERS = re.compile(
     r"(access|auth|refresh|id|session|api|x)?[_-]?(token|api[_-]?key|apikey|jwt|sig|signature)"
-    r"|auth|session|session[_-]?id|sid|password|secret",
+    r"|auth|session|session[_-]?id|sid|password|passwd|passphrase|pass|pwd|pw|secret",
     re.IGNORECASE,
 )
+# The ones that the automatic browser makes up, also for the second account.
+OUR_PASSWORD = re.compile(r"Unlatched-[0-9a-f]{12}-\d")
 LOGOUT = re.compile(r"(?<![a-z])(log|sign)[-_]?(out|off)(?![a-z])", re.IGNORECASE)
 
 Recorded = dict[Phase, list[Exchange]]
 
 
+class TimeLimit:
+    """How long one run may test an app. The time that we wait for the user doesn't count.
+
+    An app can keep us busy with pages that are endless, slow or refused, also without meaning to.
+    """
+
+    def __init__(self, seconds: float = 60 * 60):
+        self.end = time.monotonic() + seconds
+        self.cut_short = False  # True: something was not tested because of this
+
+    @property
+    def left(self) -> float:
+        return max(self.end - time.monotonic(), 0)
+
+    def each(self, things: Iterable) -> Iterator:
+        """Go through these until the time is up. The rest is then not tested."""
+        for thing in things:
+            if not self.left:
+                self.cut_short = True
+                return
+            yield thing
+
+    @contextmanager
+    def paused(self):
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self.end += time.monotonic() - started
+
+
+class _NoAnswer(Exception):
+    """Our proxy is there, but it got no answer from the app."""
+
+
 class Replayer:
-    """Sends one GET request at a time to the sandbox."""
+    """Sends one GET request at a time to the sandbox.
+
+    `secret` is only known to us and our proxy. If the proxy stops, another program can get its
+    port, and that one would get our requests and give us its pages.
+    """
 
     def __init__(
         self,
         url: str,
+        secret: str,
         *,
         timeout: float = 10,
         live_timeout: float = 4,
         max_size: int = 5 * 1024 * 1024,
         pause: float = 5,
+        limit: TimeLimit | None = None,
     ):
         # Hard rule 1: only test what we started. The sandbox always listens on this address.
         if urlsplit(url).hostname != "127.0.0.1":
             raise ValueError(f"not a sandbox address: {url}")
         self.url = httpx.URL(url)
+        self.secret = secret
+        self.limit = limit or TimeLimit()
         self.timeout = timeout
         self.live_timeout = live_timeout
         self.live: set[str] = set()  # pages that never end, such as live updates
@@ -94,19 +141,20 @@ class Replayer:
 
     def get(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
         """Return the answer, or None if there was none."""
+        answer = self._ask(path, headers)
+        if answer and answer.status == 429:
+            wait = re.fullmatch("[0-9]{1,6}", answer.header("Retry-After"))
+            time.sleep(min(int(wait[0]), 30) if wait else self.pause)
+            answer = self._ask(path, headers)
+        return answer
+
+    def _ask(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
         # The app can close a connection at the moment that the proxy wants to use it again. That is
         # an error from the proxy and says nothing about the app, so ask again.
         for _ in range(3):
-            answer = self._get_once(path, headers)
-            if not (answer and _is_from_the_proxy(answer)):
-                break
-        else:
-            return None
-        if answer and answer.status == 429:
-            wait = answer.header("Retry-After")
-            time.sleep(min(int(wait), 30) if wait.isdigit() else self.pause)
-            answer = self._get_once(path, headers)
-        return answer
+            with suppress(_NoAnswer):
+                return self._get_once(path, headers)
+        return None
 
     def _get_once(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
         # Another part of the app is on the same port of this machine. The proxy looks at `Host`.
@@ -116,7 +164,7 @@ class Replayer:
         if host:
             headers = [("Host", host), *(h for h in headers if h[0].lower() != "host")]
         # httpx tidies up addresses, such as `/a/../b`. This sends it exactly as the browser did.
-        exact = {"target": target.encode()}
+        exact = {"target": _raw(target)}
         body = b""
         page = path.partition("?")[0]
         timeout = self.live_timeout if page in self.live else self.timeout
@@ -126,28 +174,57 @@ class Replayer:
             with self.client.stream(
                 "GET",
                 self.url,
-                headers=[*headers, (REPLAY_HEADER, "1")],
+                headers=[(_raw(n), _raw(v)) for n, v in [*headers, (REPLAY_HEADER, self.secret)]],
                 extensions=exact,
                 timeout=timeout,
             ) as response:
+                self._check(response)
                 if "event-stream" in response.headers.get("content-type", ""):
                     self.live.add(page)
+                # Packed twice, a few hundred bytes can fill the memory, and nobody asked for that.
+                packed_twice = "," in response.headers.get("content-encoding", "")
+                chunks = response.iter_raw() if packed_twice else response.iter_bytes()
                 # A page can be endless, such as live updates. The start is enough.
-                for chunk in response.iter_bytes():
+                for chunk in chunks:
                     body += chunk
                     if len(body) > self.max_size or time.monotonic() > deadline:
                         break
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            raise SandboxError(
+                "The proxy of the sandbox stopped, so the test can't go on."
+            ) from None
         except (httpx.TransportError, httpx.DecodingError):
             if response is None:
                 return None
         finally:
             # httpx remembers cookies, which would turn the next request into a logged-in one.
             self.client.cookies.clear()
-        return Answer(path, response.status_code, response.headers.multi_items(), body)
+        received = [(_text(name).lower(), _text(value)) for name, value in response.headers.raw]
+        received = [(name, value) for name, value in received if name != ANSWER_HEADER.lower()]
+        return Answer(path, response.status_code, received, body)
+
+    def _check(self, response: httpx.Response) -> None:
+        """Stop if this is not from our proxy. Don't try again, because someone else gets it."""
+        if response.headers.get(ANSWER_HEADER) == self.secret:
+            return
+        # The proxy makes this error itself, and then it can't add our header.
+        made_by_proxy = response.headers.get("server", "").startswith("mitmproxy")
+        if response.status_code == 502 and made_by_proxy:
+            raise _NoAnswer
+        raise SandboxError(
+            "Another program answered in place of the sandbox, so we stopped and don't use it."
+        )
 
 
-def _is_from_the_proxy(answer: Answer) -> bool:
-    return answer.status == 502 and answer.header("Server").startswith("mitmproxy")
+# An app can send any byte. The proxy writes down addresses and headers in the same way.
+
+
+def _raw(text: str) -> bytes:
+    return text.encode("utf-8", "surrogateescape")
+
+
+def _text(raw: bytes) -> str:
+    return raw.decode("utf-8", "surrogateescape")
 
 
 # --- The address of the app itself ------------------------------------------
@@ -211,7 +288,10 @@ def _start_page(replayer: Replayer, host: str) -> tuple[int, str, bool]:
         status, text = answer.status, text + answer.text
         https = bool(answer.header(HTTPS_HEADER))
         # Only follow a redirect inside the app. Another address can be the user's live app.
-        target = urlsplit(urljoin(f"http://{host}{path}", answer.header("Location")))
+        try:
+            target = urlsplit(urljoin(f"http://{host}{path}", answer.header("Location")))
+        except ValueError:
+            break
         if status not in REDIRECTS or target.netloc != host:
             break
         path = (target.path or "/") + (f"?{target.query}" if target.query else "")
@@ -237,9 +317,21 @@ def without_credentials(path: str, *, secrets: set[str]) -> str:
         name, _, value = parameter.partition("=")
         if music_api and name in ("u", "p", "t", "s"):
             continue
-        if not CREDENTIAL_PARAMETERS.fullmatch(unquote(name)) and unquote(value) not in secrets:
+        # A form writes a space as `+`.
+        if {unquote(value), unquote_plus(value)} & secrets or OUR_PASSWORD.search(value):
+            continue
+        if not CREDENTIAL_PARAMETERS.fullmatch(unquote(name)):
             kept.append(parameter)
     return base + question + "&".join(kept) if any(kept) else base
+
+
+def private_passwords(logins: Iterable[tuple[str, str]]) -> set[str]:
+    """Return the passwords that may not be in the report, or in a request without a login.
+
+    A simple one, such as `admin` or `demo`, is a normal word. An address can have that for another
+    reason, and hiding it everywhere would give it away.
+    """
+    return {p for _, p in logins if len(p) >= (12 if p.isalpha() else 6)}
 
 
 def without_login(exchange: Exchange, before: list[Exchange]) -> list[tuple[str, str]]:
@@ -363,11 +455,17 @@ class LoggedOutCheck:
 
 
 def check_logged_out(
-    replayer: Replayer, recorded: Recorded, *, canary: str, started: float, setup_code: str = ""
+    replayer: Replayer,
+    recorded: Recorded,
+    *,
+    canary: str,
+    started: float,
+    setup_code: str = "",
+    passwords: Iterable[str] = (),
 ) -> LoggedOutCheck:
     """Request every page that was opened while logged in once more, with and without a login.
 
-    A stranger doesn't know the setup code, so it counts as a credential.
+    A stranger doesn't know the setup code or the passwords, so those count as credentials.
     """
     before = before_login(recorded)
     public = {e.path for e in before if e.method == "GET" and (e.status or 500) < 300}
@@ -379,11 +477,11 @@ def check_logged_out(
             continue
         session = Session(exchanges)
         private = []
-        for exchange in _unique_pages(exchanges, report.skipped):
+        for exchange in replayer.limit.each(_unique_pages(exchanges, report.skipped)):
             control = replayer.get(exchange.path, session.headers(exchange))
             if control:
                 session.learn(control.headers)
-            known_secrets = session.secrets | ({setup_code} if setup_code else set())
+            known_secrets = session.secrets | {*passwords, setup_code} - {""}
             path = without_credentials(exchange.path, secrets=known_secrets)
             headers = without_login(exchange, before)
             anonymous = known = None
@@ -412,7 +510,7 @@ def check_logged_out(
                     private.append((path, exchange, control, anonymous))
         # Ask for these once more. The logout check needs to know which parts always change, and
         # if they don't work anymore, the session ended while we were testing.
-        for path, exchange, control, anonymous in private:
+        for path, exchange, control, anonymous in replayer.limit.each(private):
             again = replayer.get(exchange.path, session.headers(exchange))
             if again is None or again.status != control.status:
                 report.session_ended = True
@@ -429,7 +527,7 @@ def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
     The logout check compares with these. With old samples, a page such as "2 members" would look
     like a session that ended.
     """
-    for page in first.private:
+    for page in replayer.limit.each(first.private):
         samples = []
         for _ in range(2):
             headers = page.session.headers(page.exchange)
@@ -546,7 +644,8 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
             if file.canary_received:
                 names.append(unquote(file.path.partition("?")[0].rpartition("/")[2]))
         folders = {folder: file for file in files for folder in _folders_above(file.path)}
-        for folder, file in sorted(folders.items(), key=lambda item: item[0]):
+        in_order = sorted(folders.items(), key=lambda item: item[0])
+        for folder, file in replayer.limit.each(in_order):
             answer = replayer.get(folder, without_login(file, before))
             if answer is None:
                 continue
@@ -555,7 +654,10 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
                 continue
             ours = next((name for name in names if contains(answer, name)), None)
             verdict = Verdict.CONFIRMED if ours else Verdict.REVIEW
-            reason = f"the list of files contains {ours}" if ours else "shows a list of files"
+            # Without spaces and new lines, a name can't look like a sentence or command of ours.
+            reason = "shows a list of files"
+            if ours:
+                reason = f"the list of files contains {quote(ours)}"
             check.results.append(Result(folder, verdict, reason, phase.account))
     return check
 
@@ -590,19 +692,23 @@ def check_after_logout(
         return LogoutCheck(not_tested="no logout request was recorded")
 
     check = LogoutCheck()
-    for page in first.private:
+    for page in replayer.limit.each(first.private):
         # The app may have replaced the cookies right up to the logout itself.
         for exchange in after[: after.index(logout) + 1]:
             for name, value in exchange.request_headers:
                 if name.lower() == "cookie":
                     page.session.cookies.update(_cookies(value))
         answer = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+        if answer is None or answer.status == 429:
+            continue
         check.tested += 1
-        if answer and same_page(answer, page.samples):
+        if same_page(answer, page.samples):
             check.still_open.append(page.path)
             check.token_expires = token_expiry(page.session)
             if page.session.authorization:
                 check.credential = "Authorization"
+    if not check.tested:
+        check.not_tested = "the private pages did not answer"
     return check
 
 
@@ -618,7 +724,9 @@ def _is_logout_request(exchange: Exchange) -> bool:
 
 
 def _removes_cookie(set_cookie: str) -> bool:
-    return bool(re.search(r"max-age=(0|-\d+)\b|expires=[^;]*\b(1970|1969)\b", set_cookie, re.I))
+    return bool(
+        re.search(r"max-age=(0|-\d+)\b|expires=[^;]{0,40}\b(1970|1969)\b", set_cookie, re.I)
+    )
 
 
 def token_expiry(session: Session) -> float | None:
@@ -629,10 +737,12 @@ def token_expiry(session: Session) -> float | None:
             continue
         try:
             payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
-        if isinstance(payload, dict) and isinstance(payload.get("exp"), int | float):
-            return payload["exp"]
+        expires = payload.get("exp") if isinstance(payload, dict) else None
+        # Some apps write milliseconds by mistake, and then it works for thousands of years.
+        if type(expires) in (int, float) and 0 < expires < 1e11:
+            return expires
     return None
 
 
@@ -663,7 +773,7 @@ def check_other_account(
 
     shared = any(e.canary_received for e in second)
     check = OtherAccountCheck()
-    for page in first.protected:
+    for page in replayer.limit.each(first.protected):
         control = replayer.get(page.exchange.path, page.session.headers(page.exchange))
         # A page without our text can look the same for everyone, so it proves nothing.
         if control is None or not control.ok:
@@ -762,7 +872,7 @@ def check_well_known(
     headers = without_login(before[0], []) if before else []
     check, pages = WellKnownCheck(works=works), None
     skipped = set()
-    for (container, host), address in product(hosts.items(), ADDRESSES):
+    for (container, host), address in replayer.limit.each(product(hosts.items(), ADDRESSES)):
         if host in skipped or (container, address.path) in opened:
             continue
         path = (f"http://{host}" if host else "") + address.path
@@ -837,7 +947,7 @@ def check_login_headers(
         return _shows_canary(replayer, page.path, headers, answer, canary)
 
     # Something else can have opened a page since the first check. Then it says nothing here.
-    closed = [page for page in private[:5] if not opens(page, [])]
+    closed = [page for page in replayer.limit.each(private[:5]) if not opens(page, [])]
     check = LoginHeaderCheck(only_admin=not names)
     check.user = _believed(closed, who_is_asking(names), opens)
     # Apart, because some apps refuse everything from a place that they don't trust.

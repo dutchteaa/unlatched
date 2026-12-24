@@ -1,7 +1,7 @@
 """Check 5: can another account open what the first one made?"""
 
 import pytest
-from test_replay import CANARY, App, check, get
+from test_replay import CANARY, SECRET, App, check, get
 
 from unlatched.classify import Verdict
 from unlatched.record import Exchange
@@ -35,7 +35,7 @@ def run(web, *paths, bob=(), change=lambda: None, headers=(ALICE_COOKIE,)):
     change()
     web.seen.clear()
     second = [get("/", BOB_COOKIE, started=21), *bob]
-    return check_other_account(Replayer(web.url, pause=0), first, second, canary=CANARY)
+    return check_other_account(Replayer(web.url, SECRET, pause=0), first, second, canary=CANARY)
 
 
 def verdicts(result):
@@ -181,7 +181,7 @@ def test_sessions_that_are_replaced_with_every_answer_keep_working(web):
     first = check(web, [get(p, ("Cookie", "session=s1-0")) for p in web.pages])
     assert not first.session_ended
     second = [get("/", ("Cookie", "session=s2-0"), started=21)]
-    replayer = Replayer(web.url, pause=0)
+    replayer = Replayer(web.url, SECRET, pause=0)
     result = check_other_account(replayer, first, second, canary=CANARY)
     assert result.not_tested is None
     # With a session that ended, the second account would see nothing, and all would look fine.
@@ -198,7 +198,7 @@ def test_the_logout_check_knows_that_there_is_a_second_account(web):
     web.pages["/members"] = page("1 member", "no")
     first = check(web, [get("/members", ALICE_COOKIE)])
     web.pages["/members"] = page("2 members", "no")
-    replayer = Replayer(web.url, pause=0)
+    replayer = Replayer(web.url, SECRET, pause=0)
     look_again(replayer, first)
     logout = Exchange(started=31, method="POST", path="/logout", status=302)
     assert check_after_logout(replayer, first, [logout]).still_open == ["/members"]
@@ -209,5 +209,5 @@ def test_a_session_that_ends_because_of_the_second_account_is_noticed(web):
     first = check(web, [get("/me", ALICE_COOKIE)])
     assert not first.session_ended
     web.pages["/me"] = page((401, {}, ""), "bob")
-    look_again(Replayer(web.url, pause=0), first)
+    look_again(Replayer(web.url, SECRET, pause=0), first)
     assert first.session_ended

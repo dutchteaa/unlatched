@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import signal
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ import pytest
 from conftest import TINY, FakePerson, docker_objects, eventually
 
 from unlatched import run, sandbox
+from unlatched.cli import _stoppable
 from unlatched.run import Options, run_app
 from unlatched.sandbox import Parsed, SandboxError
 
@@ -153,3 +155,27 @@ def test_a_terminal_that_closes_leaves_nothing_behind(state_dir, kind, moment):
             os.close(ours)
         if run_id:
             sandbox.cleanup(run_id)
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_a_cleanup_that_fails_does_not_hide_a_finished_report(docker_calls, monkeypatch, starts):
+    def cleanup(run_id):
+        raise SandboxError("Docker is busy")
+
+    monkeypatch.setattr(sandbox, "cleanup", cleanup)
+    person = FakePerson(interactive=False)
+    if starts:
+        assert run_app(TINY, person) == "report"
+        assert "Could not remove everything: Docker is busy" in person.screen
+        assert "unlatched clean " in person.screen
+    else:
+        monkeypatch.setattr(sandbox, "start", fails)
+        with pytest.raises(SandboxError):
+            run_app(TINY, person)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not have these signals")
+@pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"])
+def test_every_way_to_stop_from_the_keyboard_cleans_up_first(name):
+    with pytest.raises(KeyboardInterrupt), _stoppable():
+        os.kill(os.getpid(), getattr(signal, name))

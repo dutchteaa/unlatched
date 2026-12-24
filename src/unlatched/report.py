@@ -7,19 +7,20 @@ import shlex
 import tempfile
 import textwrap
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import quote
 
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED
 from unlatched.classify import Result, Verdict
 from unlatched.compare import FORMAT, Check, Comparison, Page
 from unlatched.compose import Change
+from unlatched.help import one_line
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
+    OUR_PASSWORD,
     Believed,
     ListingCheck,
     LoggedOutCheck,
@@ -29,7 +30,6 @@ from unlatched.replay import (
     WellKnownCheck,
     without_credentials,
 )
-from unlatched.sandbox import printable
 from unlatched.well_known import KINDS, Kind
 
 SHOWN = 10  # addresses per finding in the terminal
@@ -150,8 +150,8 @@ class Finding:
         if self.steps:
             return ""
         part, path = split_address(self.paths[0])
-        host = f" -H 'Host: {part or self.own}'" if part or self.own else ""
-        return f"curl {shlex.quote(self.url + path)}{host}{self.login}"
+        host = f"-H 'Host: {part or self.own}'" if part or self.own else ""
+        return " ".join(filter(None, ["curl", shlex.quote(self.url + path), host, self.login]))
 
 
 @dataclass
@@ -175,6 +175,8 @@ class Report:
     untested_ports: list[str] = field(default_factory=list)
     well_known_only_ports: list[str] = field(default_factory=list)  # they only got check 6
     crashed: list[str] = field(default_factory=list)  # parts that stopped with an error
+    cut_short: bool = False  # the time was up, so a part was not tested
+    uploads_failed: bool = False  # the app has a field for files, but no file got in
     https: bool = False  # the part that we opened speaks HTTPS itself
     not_loaded: list[str] = field(default_factory=list)  # https addresses the browser can't open
     host_power: list[str] = field(default_factory=list)
@@ -196,6 +198,11 @@ class Report:
             page.check == Check.LOGGED_OUT and page.path != "/" and page.result in private
             for page in self.pages
         )
+
+    @property
+    def incomplete(self) -> bool:
+        """Tell if a script may not take this for a clean result."""
+        return bool(self.too_little or self.crashed or self.not_loaded or self.cut_short)
 
     @property
     def confirmed(self) -> bool:
@@ -221,10 +228,13 @@ def build_report(
     well_known_only_ports: list[str],
     images: list[dict[str, str]],
     crashed: list[str],
+    cut_short: bool = False,
+    uploads_failed: bool = False,
     https: Iterable[str] = (),
     not_loaded: Iterable[str] = (),
     own: str = "",
     setup_code: str = "",
+    passwords: Iterable[str] = (),
 ) -> Report:
     login = _other_login(others.credential)
     by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
@@ -243,7 +253,7 @@ def build_report(
         if logout.token_expires:
             reason += f", {_expiry(logout.token_expires)}"
         secret = "login-token" if logout.credential == "Authorization" else "session-cookie"
-        login = f" -H '{logout.credential}: <your-{secret}>'"
+        login = f"-H '{logout.credential}: <your-{secret}>'"
         old_session = (*OLD_SESSION, reason, logout.still_open, Check.LOGOUT, url, login)
         findings.append(Finding(Verdict.CONFIRMED, *old_session))
     findings += _as_a_stranger(stranger, url, own, https)
@@ -284,6 +294,8 @@ def build_report(
         untested_ports=untested_ports,
         well_known_only_ports=well_known_only_ports,
         crashed=crashed,
+        cut_short=cut_short,
+        uploads_failed=uploads_failed,
         https=url.removeprefix("http://") in https,
         not_loaded=[*not_loaded],
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
@@ -296,23 +308,45 @@ def build_report(
         closed=_closed(logout, stranger, others, login_headers),
         images=images,
     )
-    return _without_code(report, setup_code) if setup_code else report
+    names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
+    secrets = [(_written(secret), name) for secret, name in names.items() if secret]
+    secrets.append((OUR_PASSWORD, "<your-password>"))
+    return _change_texts(report, lambda text: _without_secrets(text, secrets))
 
 
-def _without_code(value, code: str):
-    """Take the setup code out of every text in the report, because an app can use it anywhere.
-
-    It is often a part of an address, and not only a parameter.
-    """
+def _change_texts(value, change: Callable[[str], str]):
+    """Change every text in the report, also in the parts that someone adds later."""
     if type(value) is str:
-        for written in (code, quote(code), quote(code, safe="")):
-            value = value.replace(written, "<setup-code>")
-    elif isinstance(value, list):
-        value = [_without_code(part, code) for part in value]
-    elif is_dataclass(value):
-        parts = {f.name: _without_code(getattr(value, f.name), code) for f in fields(value)}
-        value = replace(value, **parts)
+        return change(value)
+    if isinstance(value, list | set):
+        return type(value)(_change_texts(part, change) for part in value)
+    if isinstance(value, dict):
+        pairs = {_change_texts(k, change): _change_texts(v, change) for k, v in value.items()}
+        return type(value)(pairs)
+    if is_dataclass(value):
+        parts = {f.name: _change_texts(getattr(value, f.name), change) for f in fields(value)}
+        return replace(value, **parts)
     return value
+
+
+def _without_secrets(text: str, secrets: list[tuple[re.Pattern, str]]) -> str:
+    """Take out the setup code and passwords, because an app can use those anywhere.
+
+    They are often a part of an address, and not only a parameter.
+    """
+    for written, name in secrets:
+        text = written.sub(name, text)
+    return text
+
+
+def _written(secret: str) -> re.Pattern:
+    """Match a text in every way that an address can have it. A browser only escapes some of it."""
+
+    def forms(character: str) -> str:
+        escaped = "".join(f"%{byte:02x}" for byte in character.encode())
+        return f"(?:{re.escape(character)}|(?i:{escaped}){'|[+]' if character == ' ' else ''})"
+
+    return re.compile("".join(map(forms, secret)))
 
 
 def _pages(check: Check, results: list[Result], closed: Iterable[str] = ()) -> list[Page]:
@@ -375,7 +409,7 @@ def _as_a_stranger(
 def _by_header(check: Check, believed: Believed, url: str, text: tuple[str, str]) -> Finding:
     lines = [f"{name}: {value}" for name, value in believed.headers]
     reason = f"private pages with our test text open with {', '.join(lines)}"
-    extra = "".join(f" -H {shlex.quote(line)}" for line in lines)
+    extra = " ".join(f"-H {shlex.quote(line)}" for line in lines)
     return Finding(Verdict.CONFIRMED, *text, reason, believed.paths, check, url, extra)
 
 
@@ -395,7 +429,7 @@ def _login_by_header(check: LoginHeaderCheck) -> str:
 
 def _other_login(credential: str) -> str:
     secret = "login-token" if credential == "Authorization" else "session-cookie"
-    return f" -H '{credential}: <{secret}-of-another-account>'"
+    return f"-H '{credential}: <{secret}-of-another-account>'"
 
 
 def _other_accounts(others: OtherAccountCheck) -> str:
@@ -470,10 +504,13 @@ def _conclusion(report: Report) -> str:
             f"{confirmed} confirmed and {len(report.findings) - confirmed} to review, "
             f"in the {report.tested} requests we tested."
         )
-    if report.not_loaded:
+    if report.not_loaded or report.cut_short:
+        why = "the browser could not load a part of the pages"
+        if report.cut_short:
+            why = "it took too long, so we stopped before the end"
         return (
             f"Nothing found in the {report.tested} requests we tested, but the test is not "
-            "complete: the browser could not load a part of the pages."
+            f"complete: {why}."
         )
     return f"Nothing found in the {report.tested} requests we tested."
 
@@ -504,6 +541,16 @@ def _details(report: Report) -> list[str]:
             f"Careful: the pages also load {', '.join(report.not_loaded[:3])}"
             f"{f' and {more} more' if more > 0 else ''}, and https:// does not work in the "
             "sandbox. So a part of the app may not be tested"
+        )
+    if report.cut_short:
+        lines.append(
+            "Careful: the test took too long, so we stopped before the end. A part of the app was "
+            "not tested"
+        )
+    if report.uploads_failed:
+        lines.append(
+            "Careful: the app has a field for files, but every upload failed. So we don't know who "
+            "can open uploaded files"
         )
     if report.crashed:
         lines.append(
@@ -623,8 +670,11 @@ KEEP = "You can only try these while the sandbox runs. Use --keep to leave it on
 
 # --- Formats ----------------------------------------------------------------
 
+# Each one starts with `one_line`: with a new line in it, a text of the app could look like ours.
+
 
 def to_text(report: Report) -> str:
+    report = _change_texts(report, one_line)
     comparison = report.comparison
     lines = [f"Result: {_conclusion(report)}"]
     if comparison:
@@ -677,10 +727,12 @@ def _wrap(text: str, indent: str = "") -> str:
 
 
 def to_markdown(report: Report) -> str:
+    report = _change_texts(report, one_line)
     lines = [f"# unlatched report: {_code(report.app)}", "", f"{report.created}", ""]
     lines += [f"**{_conclusion(report)}**", ""]
     if report.comparison:
-        lines += [f"{_comparison(report.comparison)}. {_app_version(report.comparison)}.", ""]
+        lines += [_plain(f"{_comparison(report.comparison)}. {_app_version(report.comparison)}.")]
+        lines += [""]
         for title, findings in [
             ("New", [_one_line(finding) for finding in report.comparison.new]),
             *_short_lists(report.comparison),
@@ -695,22 +747,31 @@ def to_markdown(report: Report) -> str:
             lines += ["", "```bash", finding.curl, "```", ""]
         else:
             lines += ["", f"Try it: {_code(finding.steps)}", ""]
-    lines += ["## Details", "", *(f"- {line}" for line in _details(report)), ""]
-    lines += [f"## {CONTACTED}", "", *(f"- {line}" for line in _contacted(report)), ""]
+    lines += ["## Details", "", *(f"- {_plain(line)}" for line in _details(report)), ""]
+    lines += [f"## {CONTACTED}", "", *(f"- {_plain(line)}" for line in _contacted(report)), ""]
     lines += [CONTACTED_WHY, ""]
     if report.findings:
         lines += [KEEP, ""]
     if report.confirmed:
         lines += [PRIVATELY, ""]
-    return printable("\n".join(lines))
+    return "\n".join(lines)
 
 
 def _code(text: str) -> str:
-    # Addresses come from the app. Two backticks keep one inside from ending the code.
-    return f"`` {text} ``" if "`" in text else f"`{text}`"
+    # Addresses come from the app. A longer row than any inside keeps the text from ending the code.
+    if "`" not in text:
+        return f"`{text}`"
+    row = "`" * (max(map(len, re.findall("`+", text))) + 1)
+    return f"{row} {text} {row}"
+
+
+def _plain(text: str) -> str:
+    """Keep links, pictures and HTML in a text of the app from working."""
+    return re.sub(r"([\\`\[\]<])", r"\\\1", text)
 
 
 def to_json(report: Report) -> str:
+    report = _change_texts(report, one_line)
     return json.dumps(
         {
             "format": FORMAT,
@@ -735,6 +796,8 @@ def to_json(report: Report) -> str:
             "untested_ports": report.untested_ports,
             "well_known_only_ports": report.well_known_only_ports,
             "crashed": report.crashed,
+            "cut_short": report.cut_short,
+            "uploads_failed": report.uploads_failed,
             "https": report.https,
             "not_loaded": report.not_loaded,
             "host_power": report.host_power,
@@ -760,9 +823,15 @@ def save_report(report: Report, folder: Path) -> list[Path]:
     """Save the report next to the user's own files, readable only by them."""
     folder.mkdir(parents=True, exist_ok=True)
     files = {"unlatched-report.md": to_markdown, "unlatched-report.json": to_json}
-    paths = []
+    paths, problems = [], []
     for name, write in files.items():
-        paths.append(save_private(folder / name, write(report) + "\n"))
+        try:
+            paths.append(save_private(folder / name, write(report) + "\n"))
+        except OSError as problem:  # the other one can still work
+            problems.append(str(problem))
+    if problems:
+        saved = [f"Only {path} is saved" for path in paths]
+        raise OSError(". ".join(problems + saved))
     return paths
 
 
@@ -775,6 +844,8 @@ def save_private(path: Path, text: str) -> Path:
     with tempfile.TemporaryDirectory(dir=path.parent) as folder:
         new = Path(folder) / path.name
         # "x" never opens something that is there already, so not a link either.
-        with open(new, "x", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
+        opener = {"opener": lambda name, flags: os.open(name, flags, 0o600)}
+        # Not in the language settings of the user, because those can't always write everything.
+        with open(new, "x", encoding="utf-8", **opener) as file:
             file.write(text)
         return new.replace(path)
