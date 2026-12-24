@@ -105,6 +105,10 @@ Does it say **Too little was tested**? Then the browser got no further than the 
 
 Does it say **A part of the app stopped with an error**? Often that is a database without a password. The last messages of that part are on your screen, above the report. If it misses a value, pass a made-up one with [`--env-file`](../options/#--env-file) and test again. If it needs something that the sandbox never gives, such as `docker.sock`, then unlatched can't test the pages that use it.
 
+Does it say **The app speaks HTTPS itself**? That is only information. The sandbox speaks HTTPS to the app for you, so the `curl` commands in the report start with `http://`.
+
+Does it say **the test is not complete: the browser could not load a part of the pages**? The app loaded scripts, pictures or requests from a full `https://` address of itself, which doesn't work in the sandbox. The report names up to three of those addresses, and the exit code is `2` unless something was found.
+
 If more was skipped than tested, the report warns you. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses, and which were not tested at all. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
 ## Compare with an earlier report
@@ -116,7 +120,7 @@ Compared with 2026-12-23 14:02 UTC: 1 new, 5 the same, 1 gone, 1 not tested this
 Updated since then: notes
 ```
 
-- **New:** the earlier run didn't find this. If it also didn't test that address, the report says so, because then the problem can be older than the update.
+- **New:** the earlier run didn't find this. If it also didn't test that address or that check, the report says so, because then the problem can be older than the update.
 - **The same:** it was in the earlier report too. It is still a problem.
 - **Gone:** unlatched asked for the same address again, and now it is closed.
 - **Not tested this time:** the browser didn't come across it. It can still be there, so don't count on it being solved.

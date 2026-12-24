@@ -29,9 +29,21 @@ There is one exception. unlatched also asks for 13 addresses that scanners try o
 
 ## Other ports
 
-Some compose files open more than one port, such as a page to manage the database or numbers for monitoring. unlatched opens one of them per run. If its pages use another port, such as an API, that part is tested too. On the other web ports, it only takes a quick look at the 13 fixed addresses above, which is not a test of that port. The usual ports of databases and other ports that are not a website are not asked. A port without a fixed number in the compose file, such as `ports: ["9090"]`, is not asked either, and is listed as not tested. unlatched only speaks plain HTTP, so a port that seems to only speak HTTPS is skipped and listed as not tested, because everything can still be open over HTTPS. The report says which ports only got this quick look and which were not tested. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). That doesn't work for a port that only speaks HTTPS.
+Some compose files open more than one port, such as a page to manage the database or numbers for monitoring. unlatched opens one of them per run, and prefers a plain HTTP port over `443` or `8443` when the same service has both. If its pages use another port, such as an API, that part is tested too.
+
+On the other web ports, unlatched only takes a quick look at the 13 fixed addresses above, which is not a test of that port. That includes ports that only speak HTTPS. The usual ports of databases and other ports that are not a website are not asked, and ports `443` and `8443` are skipped if the same service also publishes another web port. A port without a fixed number in the compose file, such as `ports: ["9090"]`, is not asked either.
+
+The report says which ports only got this quick look and which were not tested. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port).
 
 Pages can only use another port if they ask for it on `localhost` or `127.0.0.1`, and if the port is in the compose file. An app in two parts that each have their own real address, such as `app.example.com` and `api.example.com`, can't be tested yet. With [`--manual`](../options/#--manual), the pages can't use another port at all.
+
+## Apps that speak HTTPS
+
+unlatched can test apps that only speak HTTPS, even with a self-signed certificate. A few things still don't work:
+
+- Scripts, pictures or requests that a page loads from a full `https://` address of the app itself. The report lists them and warns that the test is not complete.
+- Apps that only speak HTTP/2, or that ask visitors for a client certificate of their own.
+- An app that starts in plain HTTP and only switches to HTTPS after its setup.
 
 ## Everything the app contacts
 

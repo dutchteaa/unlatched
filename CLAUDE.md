@@ -33,7 +33,7 @@ The user answers one question and gets a report. By default, a browser in the sa
 
 If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. Step 7 and the second account are then "not tested". In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies. Over SSH, show the `ssh -L` command that brings the address to their own computer, instead of listening on another address (rule 5).
 
-Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result. The same goes for a run that tested nothing behind the start page, and for a run where a part of the app stopped with an error, also with a terminal.
+Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result. The same goes for a run that tested nothing behind the start page, where a part of the app stopped with an error, or where pages could not load part of the app over `https://`, also with a terminal.
 
 Not included: a web UI, replaying POST requests, linting compose files (other tools do that), CVE lookups.
 
@@ -88,7 +88,9 @@ src/unlatched/
   report.py     terminal, Markdown and JSON output
 tests/
   apps/leaky/      small app with bugs for checks 1 to 6
-  apps/tight/      the same app done right. In trusting.yml, it believes a login header
+  apps/tight/      the same app done right. In trusting.yml, it believes a login header;
+                   in https.yml (HTTPS=1), it only speaks HTTPS
+  apps/sealed/     small app that only speaks HTTPS, with a test-only self-signed certificate
   apps/awkward/    no bugs, but hard for a browser to use
   apps/setup/      no bugs, needs a setup first and then starts again. In secret.yml,
                    that setup asks for a secret from a file
@@ -159,9 +161,16 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 
 - Never open that port on the user's machine. The live app can be on it, or a reverse proxy that would send strangers to the sandbox.
 - Look for the address on the start page first, and then in `environment`. Never follow a redirect to it from the host.
+- If the app speaks HTTPS itself, `https://` addresses on localhost (such as `https://localhost:8443`) count too. The automatic browser opens them as `http://` inside the sandbox and rewrites `<a href>` and `<form action>` links on those hosts to `http://` (`USE_HTTP` in `browser.py`). Scripts, pictures and requests loaded from a full `https://` address of the app itself can't load there, so the browser records them in `not_loaded`.
 - Replays use our `127.0.0.1` address with the `Host` header that the browser sent, and so do the `curl` commands in the report.
 - In someone's own browser this can't work. With `--manual`, suggest the address of the sandbox instead. If the app still uses its own one, warn and ask before the first step.
 - If the pages need a port that isn't in the compose file, say so in the error.
+
+**Apps that only speak HTTPS.** The proxy starts with plain HTTP (using `connection_strategy = "lazy"` so TLS servers don't hang during `accept()`). If a container answers with a `400`, a redirect to `https://`, or no answer, `addon.py` probes once whether TLS works there and switches that container to HTTPS.
+
+- Certificate verification is off (`ssl_insecure = True`), which is fine because `server_connect` only allows containers of this run.
+- The browser and `curl` commands still use `http://`: the proxy rewrites `Origin` and `Referer` to `https://` going in, and `Location` and `Access-Control-Allow-Origin` to `http://` coming out, and marks replay responses with `X-Unlatched-Https: 1`.
+- Ports `443` and `8443` (`HTTPS_PORTS`) are left out when choosing what to open only if the same service also has another web port, because they almost always serve the same pages. If another service has a web port, unlatched asks which one to open. If the plain port redirects to HTTPS on another port, the error tells the user to choose that port with `--port`.
 
 **A code for the setup.** Some apps ask for a secret, token or code before anyone can do their setup. They save it in a file in their own container, and only their log says where. After the first look at the start page, `automatic.py` searches the logs for such a file, and gives the code to the automatic browser. With `--manual`, show the command that reads it.
 
@@ -261,8 +270,8 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 | A description of the API | `/openapi.json`, `/swagger.json`, `/api-docs` | Review |
 
 - A 200 alone is never enough. The answer must contain a text that only the real thing has, and must not be the login page or the page for an address that doesn't exist.
-- Ask each container port once, even if it is published twice or already used by the pages, with addresses such as `http://localhost:9090/metrics`. Only ports with a fixed published number count (`other_ports()`); the usual ports of databases and other ports in `NOT_A_WEBSITE`, and UDP ports, are never asked.
-- We only ask in plain HTTP. No answer, a 400 or a redirect to `https://` tells us nothing, because everything can still be open over HTTPS. On a port where the pages got no other answer than that, never count it as closed. If it is the first answer, skip the rest and list the port as not tested.
+- Ask each container port once, even if it is published twice or already used by the pages, with addresses such as `http://localhost:9090/metrics`. Only ports with a fixed published number count (`other_ports()`); the usual ports of databases and other ports in `NOT_A_WEBSITE`, UDP ports, and `HTTPS_PORTS` (`443`, `8443`) of a service that already publishes another web port are never asked.
+- The proxy switches to HTTPS on ports that need it, so HTTPS-only web ports are asked too. No answer, a 400 or a redirect to `https://` (for example to another port, or when the port wants a client certificate) still tells us nothing, because everything can still be open there. On a port where the pages got no other answer than that, never count it as closed, and if it is the first answer, skip the rest and list the port as not tested.
 - For ports that the pages don't use, this is only a quick look and not a test of that port. The report says which ports only got this quick look and points to `--service` and `--port`.
 - If the browser opened the address itself, leave it to check 1, so nothing is reported twice.
 - From `/.env`, report only the names of the settings, never a value.
@@ -286,13 +295,14 @@ Some apps trust a reverse proxy in front of them to do the login, and believe a 
 - If a confirmed address has a long random code in it, say "anyone with the link" instead of "anyone". It stays confirmed.
 - If more was skipped than tested (writing requests and live connections, including Socket.IO polling), say that only a small part of the app was tested.
 - Other published ports that the pages didn't use go in `well_known_only_ports` if check 6 got an answer that it can use, and otherwise in `untested_ports` (`format` stays `2`).
+- If the app speaks HTTPS itself, say so (the sandbox handles HTTPS, so `curl` commands start with `http://`). If pages tried to load scripts, pictures or requests from a full `https://` address of the app, warn that the test is not complete and list up to 3 of them. In JSON, these are `https` and `not_loaded` (`format` stays `2`).
 - Replace credentials with `<your-session-cookie>` or similar, in every output format.
 - Text from an app can have control characters that change the user's terminal. Use `printable` before showing it.
 - Save the report as `unlatched-report.md` and `unlatched-report.json` in this folder or the one from `--output`, readable only by the user. The JSON also has every tested address, the version of each image, and which check a finding comes from.
 - `--keep` leaves the sandbox running so the `curl` commands work. `unlatched clean` removes leftovers.
 - Show which other servers the app looked up, and which ones its pages load something from. This is information and never a finding: it doesn't change the exit code, and the text doesn't say that it is bad. Say what we can't see: servers with a fixed address, and what the app only does after a while. No lookups means "looked up no names during this test", never "contacts nobody".
 - If something is confirmed, tell the user to first look in the settings and the documentation if it is meant to be open, because confirmed doesn't mean that it is a mistake. If it isn't, they can report it privately to the project. Link to its security policy if known. Don't suggest a public issue.
-- Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed, tested nothing behind the start page, or a part of the app stopped with an error. A finding is never hidden by that: then it is `1`. With `--compare`, `1` means that something new was found.
+- Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed, tested nothing behind the start page, a part of the app stopped with an error, or pages could not load part of the app over `https://`. A finding is never hidden by that: then it is `1`. With `--compare`, `1` means that something new was found.
 - Recordings contain working sessions. Store them in a `0700` folder and delete them on cleanup.
 
 ### Compare with an earlier report
