@@ -354,9 +354,12 @@ class LoggedOutCheck:
 
 
 def check_logged_out(
-    replayer: Replayer, recorded: Recorded, *, canary: str, started: float
+    replayer: Replayer, recorded: Recorded, *, canary: str, started: float, setup_code: str = ""
 ) -> LoggedOutCheck:
-    """Request every page that was opened while logged in once more, with and without a login."""
+    """Request every page that was opened while logged in once more, with and without a login.
+
+    A stranger doesn't know the setup code, so it counts as a credential.
+    """
     before = before_login(recorded)
     public = {e.path for e in before if e.method == "GET" and (e.status or 500) < 300}
     pages = _KnownPages(replayer, before)
@@ -371,7 +374,8 @@ def check_logged_out(
             control = replayer.get(exchange.path, session.headers(exchange))
             if control:
                 session.learn(control.headers)
-            path = without_credentials(exchange.path, secrets=session.secrets)
+            known_secrets = session.secrets | ({setup_code} if setup_code else set())
+            path = without_credentials(exchange.path, secrets=known_secrets)
             headers = without_login(exchange, before)
             anonymous = known = None
             echoes = []

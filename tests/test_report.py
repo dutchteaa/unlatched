@@ -77,6 +77,30 @@ def test_pages_with_the_same_problem_are_one_finding():
     assert "/p29" in to_markdown(built)
 
 
+@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
+def test_a_setup_code_is_never_in_the_report(write):
+    code = "ab+c/d=="
+    stranger = StrangerCheck(
+        sign_up="yes", sign_up_page=f"/join/{code}", no_login=f"failed: {code}"
+    )
+    text = write(
+        report(
+            [
+                result(f"/ready/{code}", Verdict.CONFIRMED, f"contains {code}"),
+                result("/ready/ab%2Bc%2Fd%3D%3D/x", Verdict.REVIEW, "same"),
+                result("/ready/ab%2Bc/d%3D%3D/y", Verdict.PROTECTED),
+            ],
+            logout=LogoutCheck(not_tested=f"no page {code}"),
+            stranger=stranger,
+            setup_code=code,
+        )
+    )
+    assert "/ready/<setup-code>" in text
+    assert "/join/<setup-code>" in text
+    assert "ab+c" not in text
+    assert "ab%2Bc" not in text
+
+
 def test_the_same_page_with_other_values_is_shown_once():
     paths = ["/me.png?v=1", "/me.png?v=2", "/b", "/me.png?v=3&w=1"]
     built = report([result(path, Verdict.REVIEW, "same") for path in paths])

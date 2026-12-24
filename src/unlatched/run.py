@@ -3,6 +3,7 @@
 import contextlib
 import getpass
 import os
+import shlex
 import signal
 import time
 from collections.abc import Iterable
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Protocol
 
 from unlatched import automatic, sandbox
-from unlatched.automatic import AutomaticBrowser, StrangerCheck
+from unlatched.automatic import AutomaticBrowser, SetupCode, StrangerCheck, find_setup_code
 from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
 from unlatched.compose import (
@@ -272,7 +273,10 @@ class _Test:
             replayer = Replayer(f"http://127.0.0.1:{self.port}")
             recorded = self.recording.split()
             self.person.show("\nAsking for the same pages without a login...")
-            logged_out = check_logged_out(replayer, recorded, canary=self.canary, started=started)
+            code = visitor.setup_code.code
+            logged_out = check_logged_out(
+                replayer, recorded, canary=self.canary, started=started, setup_code=code
+            )
             listings = check_listings(replayer, recorded, canary=self.canary)
             well_known = check_well_known(replayer, recorded)
 
@@ -319,6 +323,7 @@ class _Test:
             untested_ports=self.parts.untested(logged_out.results),
             crashed=crashed,
             own=visitor.own or "",
+            setup_code=code,
         )
         if old := self.options.compare:
             report.comparison = compare(
@@ -342,6 +347,7 @@ class _Test:
 
     def get_in(self, stack: contextlib.ExitStack):
         """Get to the point where someone is logged in and has used the app."""
+        setup_code = SetupCode()
         if not self.options.manual:
             browser = AutomaticBrowser(
                 self.run_id,
@@ -370,8 +376,11 @@ class _Test:
                 self.person.show("Please do it yourself, in your own browser. If your account")
                 self.person.show(f"already exists, try {browser.user} with {browser.password}")
                 self.recording.phases.clear()
+                setup_code = visitor.setup_code
         way_out = self.parts.way_out()
-        visitor = ByHand(self.person, self.recording, self.port, self.canary, way_out)
+        if not setup_code.code:
+            setup_code = find_setup_code(self.run_id)
+        visitor = ByHand(self.person, self.recording, self.port, self.canary, way_out, setup_code)
         visitor.use_the_app()
         return visitor
 
@@ -399,6 +408,7 @@ class ByBrowser:
         self.recording = recording
         self.browser = browser
         self.parts = parts
+        self.setup_code = SetupCode()
 
     @property
     def own(self) -> str | None:
@@ -450,8 +460,9 @@ class ByBrowser:
         self.person.show("browser opens that one inside the sandbox, not on this machine.")
 
     def get_in(self) -> None:
+        self.look_for_setup_code()
         self.person.show("\nOpening the app as a new visitor...")
-        self.do("start over", address=self.own)
+        self.do("start over", address=self.own, setup_code=self.setup_code.code)
         self.recording.start(BEFORE_LOGIN)
         setup = self.do("before")["setup"]
         self.person.show("Trying to get in...")
@@ -463,6 +474,14 @@ class ByBrowser:
             self.do("pause")
             self.recording.start(BEFORE_LOGIN)
             self.do("before again")
+
+    def look_for_setup_code(self) -> None:
+        # Not earlier, because some apps only make this code when the first visitor comes.
+        found = find_setup_code(self.parts.run_id)
+        if found.code:  # keep the old one if the app removed the file after its setup
+            self.setup_code = found
+            self.person.show(f"\nThe log of the app names a file with a code: {found.path}. If the")
+            self.person.show("setup asks for one, the browser uses that code.")
 
     def log_out(self) -> str | None:
         """Log out. Return why that did not work, if it didn't."""
@@ -503,8 +522,10 @@ class ByHand:
         port: int,
         canary: str,
         way_out: str | None = None,
+        setup_code: SetupCode = SetupCode(),  # noqa: B008
     ):
         self.way_out = way_out
+        self.setup_code = setup_code
         self.person = person
         self.recording = recording
         self.port = port
@@ -520,6 +541,13 @@ class ByHand:
         url = f"http://127.0.0.1:{self.port}"
         self.person.show(f"\nThe app is ready. Open {url}")
         _show_tunnel(self.person, self.port)
+        if self.setup_code.code:
+            command = ["docker", "exec", self.setup_code.container, "cat", self.setup_code.path]
+            self.person.show(
+                "\nDoes its setup ask for a code? The log of the app names a file for that."
+            )
+            self.person.show("To see what is in it, run this in a second terminal:")
+            self.person.show(f"\n  {shlex.join(command)}")
         self.recording.start(BEFORE_LOGIN)
         self.step(
             1,

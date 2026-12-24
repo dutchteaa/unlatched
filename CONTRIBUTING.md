@@ -38,7 +38,7 @@ The last command tests an app with mistakes on purpose. It should find ten.
 | [tests/apps/leaky](tests/apps/leaky) | A small app with a mistake for every check. unlatched must find them all |
 | [tests/apps/tight](tests/apps/tight) | The same app without the mistakes. unlatched must stay silent |
 | [tests/apps/awkward](tests/apps/awkward) | An app without mistakes that is hard for a browser to use |
-| [tests/apps/setup](tests/apps/setup) | An app without mistakes that needs a setup first, and then starts again |
+| [tests/apps/setup](tests/apps/setup) | An app without mistakes that needs a setup first, and then starts again. In `secret.yml`, that setup asks for a secret from a file |
 | [tests/apps/lobby](tests/apps/lobby) | An app without mistakes that starts with `admin / admin`, wants a new password first, and has the same start page for everyone |
 | [tests/apps/homebound](tests/apps/homebound) | An app with one mistake that only works on its own address, `http://localhost:3000` |
 | [tests/apps/apart](tests/apps/apart) | An app in two parts: a page, and an API on another port. The mistake is in the API |

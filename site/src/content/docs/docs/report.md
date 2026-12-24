@@ -135,4 +135,4 @@ An empty list doesn't mean that the app contacts nobody. unlatched can't see ser
 
 ## Before you share a report
 
-Your session is replaced with `<your-session-cookie>`. The names and addresses inside the app are still in the report, so read it before you send it to someone. The JSON file even has every address that was opened, also the ones without a problem.
+Your session is replaced with `<your-session-cookie>`, and a code from the setup of the app with `<setup-code>`. The names and addresses inside the app are still in the report, so read it before you send it to someone. The JSON file even has every address that was opened, also the ones without a problem.
