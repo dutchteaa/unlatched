@@ -900,6 +900,7 @@ def test_every_bug_in_leaky_is_found(state_dir):
     assert source == ("CONFIRMED", ["/.git/config"])
     assert found.pop("Anyone can see numbers about the server") == ("REVIEW", ["/metrics"])
     assert found == {}
+    assert report.login_by_header == "not accepted"
     assert list(state_dir.iterdir()) == []
 
     # Another run made up other ids, names and canaries, and that is not a difference.
@@ -917,6 +918,8 @@ def test_nothing_is_found_in_tight():
     assert report.verdicts[Verdict.PROTECTED] >= 5
     assert "the old session stopped working" in report.logout
     assert report.logins == "none of the 4 we tried works"
+    # It greets whoever the header names, but that is all.
+    assert report.login_by_header == "not accepted"
     assert report.sign_up == "could not create a second account"
     assert report.other_accounts == "not tested: could not create a second account"
     assert report.well_known_addresses == "none of the 13 answered"
@@ -938,6 +941,28 @@ def test_accounts_that_can_not_see_each_other_are_fine():
     # Silence only means something if there were private pages to open.
     assert re.match(r"could not open any of the [1-9]\d* private pages", report.other_accounts)
     assert "the old session stopped working" in report.logout
+
+
+@pytest.mark.docker
+def test_an_app_that_believes_who_you_say_you_are_is_found(state_dir):
+    try:
+        app, person = APPS / "tight" / "trusting.yml", FakePerson(interactive=False)
+        report = run_app(app, person, Options(keep=True))
+        [finding] = report.findings
+        assert finding.title == "Anyone can say that they are you"
+        assert finding.verdict == Verdict.CONFIRMED
+        assert report.login_by_header == "works with Remote-User"
+        assert any(re.fullmatch(r"/notes/\d+", path) for path in finding.paths)
+        assert "the old session stopped working" in report.logout
+        # The command must work without anything from our session.
+        assert "Cookie" not in finding.curl
+        answer = subprocess.run(
+            shlex.split(finding.curl), capture_output=True, text=True, timeout=30, check=True
+        )
+        assert re.search(r"unlatched-[0-9a-f]{8}", answer.stdout)
+    finally:
+        for run in state_dir.iterdir():
+            sandbox.cleanup(run.name)
 
 
 @pytest.mark.docker
