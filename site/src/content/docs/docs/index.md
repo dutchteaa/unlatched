@@ -57,7 +57,7 @@ unlatched unlatched/tests/apps/leaky/docker-compose.yml
 
 ### If the browser can't get in
 
-Some apps have a sign-up page that is too unusual for the automatic browser. unlatched then asks you to do that part in your own browser, and tells you what to click.
+Some apps have a sign-up page that is too unusual for the automatic browser. unlatched then asks you to do that part in your own browser, and tells you what to click. It also saves `unlatched-help.md` so you can share where the browser got stuck; see [Questions](questions/#the-browser-cant-log-in-what-now).
 
 Does the app have a fixed login, such as `admin` with a password you know? Then give it to unlatched:
 
