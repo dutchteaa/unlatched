@@ -316,6 +316,144 @@ def test_the_tls_handshake_never_connects_outside_the_sandbox(proxy, monkeypatch
     assert not asyncio.run(proxy.speaks_tls(("api", 22)))
 
 
+def recorded_lines(proxy):
+    return [json.loads(line) for line in Path(proxy.recording.name).read_text().splitlines()]
+
+
+def make_https(proxy, host=HOST):
+    """Switch the container behind `host` to HTTPS."""
+    container = proxy.places.get(host.lower(), proxy.upstream)
+    proxy.schemes[container] = "https"
+
+
+def test_redirects_to_our_host_or_places_become_http_on_https_containers(proxy):
+    make_https(proxy)
+    flow, _ = ask(proxy, HOST)
+    response = answer(proxy, flow, 302, Location=f"https://{HOST}/login?next=/a%20b")
+    assert response.status_code == 302
+    assert response.headers["Location"] == f"http://{HOST}/login?next=/a%20b"
+    # Recorded after rewriting, so the recording shows http:// too.
+    resp_line = [line for line in recorded_lines(proxy) if "response_headers" in line][-1]
+    assert dict(resp_line["response_headers"])["Location"] == f"http://{HOST}/login?next=/a%20b"
+
+    # A redirect between two parts in `places` is rewritten and allowed for the automatic browser.
+    make_https(proxy, "localhost:8000")
+    api_flow, _ = ask(proxy, "localhost:8000")
+    api_resp = answer(proxy, api_flow, 302, Location="HTTPS://localhost:3000/login")
+    assert api_resp.status_code == 302
+    assert api_resp.headers["Location"] == "http://localhost:3000/login"
+
+
+def test_redirects_outside_stay_blocked_on_https_containers(proxy):
+    make_https(proxy)
+    for target in (
+        "https://live.example.com/login",
+        f"https://{HOST}@live.example.com/",
+        "https://127.0.0.1:8080/login",
+    ):
+        flow, _ = ask(proxy, HOST)
+        response = answer(proxy, flow, 302, Location=target)
+        assert response.status_code == 403
+        assert response.headers["X-Unlatched-Blocked"] == target
+    # On our own address (not in `places`), a redirect to a place is still blocked.
+    flow, _ = ask(proxy, HOST)
+    response = answer(proxy, flow, 302, Location="https://localhost:3000/login")
+    assert response.status_code == 403
+    assert response.headers["X-Unlatched-Blocked"] == "http://localhost:3000/login"
+
+
+def test_redirects_are_not_rewritten_on_plain_containers(proxy):
+    proxy.schemes[("web", 80)] = "http"
+    flow, _ = ask(proxy, HOST)
+    response = answer(proxy, flow, 302, Location=f"https://{HOST}/login")
+    assert response.status_code == 302
+    assert response.headers["Location"] == f"https://{HOST}/login"
+
+
+def test_origin_and_referer_become_https_for_the_app_but_stay_http_in_recording(proxy):
+    make_https(proxy)
+    flow, _ = ask(
+        proxy,
+        HOST,
+        method="POST",
+        Origin=f"http://{HOST}",
+        Referer=f"http://{HOST}/login?a=1",
+    )
+    assert flow.request.headers["Origin"] == f"https://{HOST}"
+    assert flow.request.headers["Referer"] == f"https://{HOST}/login?a=1"
+    # The recording keeps what the browser really sent.
+    req_headers = dict(recorded_lines(proxy)[-1]["request_headers"])
+    assert req_headers["Origin"] == f"http://{HOST}"
+    assert req_headers["Referer"] == f"http://{HOST}/login?a=1"
+
+
+def test_foreign_origin_and_referer_and_plain_containers_are_not_rewritten(proxy):
+    make_https(proxy)
+    flow, _ = ask(
+        proxy,
+        HOST,
+        Origin="http://other.example.com",
+        Referer=f"http://{HOST}@evil.example.com/page",
+    )
+    assert flow.request.headers["Origin"] == "http://other.example.com"
+    assert flow.request.headers["Referer"] == f"http://{HOST}@evil.example.com/page"
+
+    # Plain HTTP container leaves Origin and Referer untouched.
+    proxy.schemes[("web", 80)] = "http"
+    plain, _ = ask(proxy, HOST, Origin=f"http://{HOST}", Referer=f"http://{HOST}/form")
+    assert plain.request.headers["Origin"] == f"http://{HOST}"
+    assert plain.request.headers["Referer"] == f"http://{HOST}/form"
+
+
+def test_origin_from_another_part_only_becomes_https_if_that_part_is_https(proxy):
+    make_https(proxy, "localhost:8000")
+    proxy.schemes[("web", 80)] = "http"
+    flow, _ = ask(proxy, "localhost:8000", Origin="http://localhost:3000")
+    assert flow.request.headers["Origin"] == "http://localhost:3000"
+
+    proxy.schemes[("web", 80)] = "https"
+    flow2, _ = ask(proxy, "localhost:8000", Origin="http://localhost:3000")
+    assert flow2.request.headers["Origin"] == "https://localhost:3000"
+
+
+def test_https_header_is_only_sent_on_replays_and_stripped_from_app_answers(proxy):
+    make_https(proxy)
+    # Replay to HTTPS container gets X-Unlatched-Https: 1.
+    replay_flow, _ = ask(proxy, HOST, **{"X-Unlatched-Replay": "1"})
+    replay_resp = answer(proxy, replay_flow, 200)
+    assert replay_resp.headers["X-Unlatched-Https"] == "1"
+
+    # Browser request to HTTPS container does not get it, even if the app sends it itself.
+    browser_flow, _ = ask(proxy, HOST)
+    browser_resp = answer(proxy, browser_flow, 200, **{"X-Unlatched-Https": "1"})
+    assert "X-Unlatched-Https" not in browser_resp.headers
+    resp_line = [line for line in recorded_lines(proxy) if "response_headers" in line][-1]
+    assert "X-Unlatched-Https" not in dict(resp_line["response_headers"])
+
+    # Plain HTTP container never gets it, even on replay when the app tries to spoof it.
+    proxy.schemes[("web", 80)] = "http"
+    plain_replay, _ = ask(proxy, HOST, **{"X-Unlatched-Replay": "1"})
+    plain_resp = answer(proxy, plain_replay, 200, **{"x-unlatched-https": "1"})
+    assert "X-Unlatched-Https" not in plain_resp.headers
+
+
+def test_websocket_upgrades_work_on_https_containers(proxy):
+    make_https(proxy)
+    flow, _ = ask(
+        proxy,
+        HOST,
+        path="/ws",
+        Origin=f"http://{HOST}",
+        Upgrade="websocket",
+        Connection="Upgrade",
+    )
+    assert flow.request.scheme == "https"
+    assert flow.request.headers["Origin"] == f"https://{HOST}"
+    resp = answer(proxy, flow, 101, Upgrade="websocket", Connection="Upgrade")
+    assert resp.status_code == 101
+    assert resp.stream is None
+
+
 def test_the_addon_turns_off_upstream_certificate_checks_in_mitmproxy(proxy, monkeypatch):
     fake = ModuleType("mitmproxy")
     fake.ctx = SimpleNamespace(options=SimpleNamespace(ssl_insecure=False))

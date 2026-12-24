@@ -13,6 +13,7 @@ from contextlib import suppress
 from urllib.parse import urlsplit
 
 REPLAY_HEADER = "X-Unlatched-Replay"
+HTTPS_HEADER = "X-Unlatched-Https"
 OUR_PATH = "/__unlatched__/"
 REDIRECTS = (301, 302, 303, 307, 308)
 PROBE_TIMEOUT = 2.0
@@ -97,6 +98,17 @@ def _is_no_use(response) -> bool:
         return True
     location = response.headers.get("Location", "")
     return response.status_code in REDIRECTS and location.lower().startswith("https://")
+
+
+def _rewrite_scheme(value: str, old: str, new: str, hosts: set[str]) -> str:
+    """Change `old://host...` to `new://host...`, but only for hosts in `hosts`."""
+    if not value.lower().startswith(f"{old}://"):
+        return value
+    try:
+        netloc = urlsplit(value).netloc
+    except ValueError:
+        return value
+    return new + value[len(old) :] if netloc.lower() in hosts else value
 
 
 class Unlatched:
@@ -203,6 +215,17 @@ class Unlatched:
             request_headers=list(flow.request.headers.items(multi=True)),
             canary_sent=self.canary in flow.request.path or self.canary.encode() in body,
         )
+        if flow.metadata["https"]:
+            # The app thinks it is on https:// and may refuse forms from http://. Rewrite after
+            # recording so the recording keeps what the browser really sent.
+            host = flow.request.headers.get("Host", "").lower()
+            https_places = {h for h, c in self.places.items() if self.schemes.get(c) == "https"}
+            hosts = {h for h in (host, *https_places) if h}
+            for name in ("Origin", "Referer"):
+                if name in flow.request.headers:
+                    flow.request.headers[name] = _rewrite_scheme(
+                        flow.request.headers[name], "http", "https", hosts
+                    )
 
     def serve_our_file(self, flow):
         from mitmproxy import http  # only exists inside the proxy container
@@ -230,11 +253,21 @@ class Unlatched:
                 # Tell whoever is waiting to ask again; the next request will use HTTPS.
                 flow.metadata["retry_https"] = True
                 return
+        # Never let an app forge our marker header.
+        flow.response.headers.pop(HTTPS_HEADER, None)
+        if flow.metadata["https"] and "Location" in flow.response.headers:
+            host = flow.request.headers.get("Host", "").lower()
+            own_hosts = {h for h in (host, *self.places) if h}
+            flow.response.headers["Location"] = _rewrite_scheme(
+                flow.response.headers["Location"], "https", "http", own_hosts
+            )
         self.record(
             flow,
             status=flow.response.status_code,
             response_headers=list(flow.response.headers.items(multi=True)),
         )
+        if flow.metadata["https"] and flow.metadata["replay"]:
+            flow.response.headers[HTTPS_HEADER] = "1"
         if self.blocked_redirect(flow) or flow.response.status_code == 101:
             return
         # Without this, mitmproxy waits for the whole response and live updates never arrive.
