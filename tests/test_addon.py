@@ -1,9 +1,11 @@
 """The redirect rule. The rest of the addon is tested inside the real proxy in test_start.py."""
 
+import asyncio
 import json
+import sys
 import zlib
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -90,18 +92,41 @@ class Request(SimpleNamespace):
             self.headers["Host"] = value
 
 
-def ask(proxy, host, method="GET", **headers):
-    request = Request(host="web", port=80, method=method, path="/notes?a=1", timestamp_start=1.0)
+def ask(proxy, host, method="GET", path="/notes?a=1", **headers):
+    request = Request(
+        scheme="http", host="web", port=80, method=method, path=path, timestamp_start=1.0
+    )
     request.headers = Headers({"Host": host, **headers})
     request.get_content = lambda strict: b""
-    flow = SimpleNamespace(id=host, metadata={}, request=request)
+    flow = SimpleNamespace(id=host, metadata={}, request=request, response=None)
     proxy.requestheaders(flow)
     proxy.request(flow)
-    lines = Path(proxy.recording.name).read_text().splitlines()
-    return flow, [json.loads(line)["path"] for line in lines]
+    lines = [json.loads(line) for line in Path(proxy.recording.name).read_text().splitlines()]
+    return flow, [line["path"] for line in lines if "path" in line]
 
 
 class Headers(dict):
+    def _key(self, name):
+        return next((key for key in self if key.lower() == name.lower()), name)
+
+    def __contains__(self, name):
+        return super().__contains__(self._key(name))
+
+    def __getitem__(self, name):
+        return super().__getitem__(self._key(name))
+
+    def __setitem__(self, name, value):
+        existing = self._key(name)
+        if existing != name:
+            super().pop(existing, None)
+        super().__setitem__(name, value)
+
+    def get(self, name, default=None):
+        return super().get(self._key(name), default)
+
+    def pop(self, name, *args):
+        return super().pop(self._key(name), *args)
+
     def items(self, multi=False):
         return super().items()
 
@@ -127,9 +152,10 @@ def test_the_question_that_a_browser_asks_first_is_not_a_request_of_the_app(prox
     assert len(ask(proxy, "localhost:8000", "OPTIONS")[1]) == 1
 
 
-def test_the_proxy_only_connects_to_the_parts_of_the_app(proxy):
+@pytest.mark.parametrize("tls", [False, True])
+def test_the_proxy_only_connects_to_the_parts_of_the_app(proxy, tls):
     def problem(*address):
-        data = SimpleNamespace(server=SimpleNamespace(address=address, error=None))
+        data = SimpleNamespace(server=SimpleNamespace(address=address, tls=tls, error=None))
         proxy.server_connect(data)
         return data.server.error
 
@@ -137,6 +163,303 @@ def test_the_proxy_only_connects_to_the_parts_of_the_app(proxy):
     assert problem("api", 5000) is None
     assert problem("api", 22)
     assert problem("192.0.2.1", 80)
+    assert problem("192.0.2.1", 443)
+
+
+# --- HTTPS containers -------------------------------------------------------
+
+
+def answer(proxy, flow, status=200, text="ok", **headers):
+    flow.response = SimpleNamespace(
+        status_code=status,
+        reason="OK",
+        headers=Headers(headers),
+        text=text,
+        raw_content=text.encode(),
+        stream=None,
+    )
+    asyncio.run(proxy.responseheaders(flow))
+    proxy.response(flow)
+    return flow.response
+
+
+def fail(proxy, flow):
+    asyncio.run(proxy.error(flow))
+
+
+def spy_tls(monkeypatch, proxy, result):
+    """Replace the TLS handshake with a stub and return the containers it was called for."""
+    probed = []
+
+    async def probe(container):
+        probed.append(container)
+        return result(container) if callable(result) else result
+
+    monkeypatch.setattr(proxy, "speaks_tls", probe)
+    return probed
+
+
+def test_a_plain_app_never_triggers_a_tls_handshake_even_after_a_later_400(proxy, monkeypatch):
+    probed = spy_tls(monkeypatch, proxy, True)
+    flow, _ = ask(proxy, HOST)
+    assert answer(proxy, flow, 200).status_code == 200
+    assert probed == []
+    # A later 400 from the app is normal and must not switch the container to HTTPS.
+    later, _ = ask(proxy, HOST)
+    assert later.request.scheme == "http"
+    assert answer(proxy, later, 400, "bad input").status_code == 400
+    assert probed == []
+    next_flow, _ = ask(proxy, HOST)
+    assert next_flow.request.scheme == "http"
+
+
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [
+        (400, {}),
+        (301, {"Location": f"https://{HOST}/"}),
+        (302, {"Location": f"HTTPS://{HOST}/login"}),
+        (308, {"Location": "https://localhost:3000/"}),
+    ],
+)
+def test_a_400_or_redirect_to_https_switches_an_https_container_after_502(
+    proxy, monkeypatch, status, headers
+):
+    probed = spy_tls(monkeypatch, proxy, True)
+    first, _ = ask(proxy, HOST)
+    response = answer(proxy, first, status, **headers)
+    assert probed == [("web", 80)]
+    assert response.status_code == 502
+    assert response.headers["Server"].startswith("mitmproxy")
+    # The next request goes over HTTPS by itself.
+    second, _ = ask(proxy, HOST)
+    assert second.request.scheme == "https"
+    assert answer(proxy, second, 200).status_code == 200
+    assert probed == [("web", 80)]
+
+
+def test_a_failed_handshake_after_a_real_answer_marks_the_container_plain(proxy, monkeypatch):
+    probed = spy_tls(monkeypatch, proxy, False)
+    first, _ = ask(proxy, HOST)
+    response = answer(proxy, first, 400, "bad request")
+    assert probed == [("web", 80)]
+    assert response.status_code == 400
+    # Already known to be plain, so a second 400 does not probe again.
+    second, _ = ask(proxy, HOST)
+    assert second.request.scheme == "http"
+    assert answer(proxy, second, 400).status_code == 400
+    assert probed == [("web", 80)]
+
+
+def test_no_answer_switches_an_https_container_when_the_handshake_works(proxy, monkeypatch):
+    probed = spy_tls(monkeypatch, proxy, True)
+    first, _ = ask(proxy, HOST)
+    fail(proxy, first)
+    assert probed == [("web", 80)]
+    second, _ = ask(proxy, HOST)
+    assert second.request.scheme == "https"
+
+
+def test_no_answer_and_failed_handshake_keeps_the_container_unknown(proxy, monkeypatch):
+    ready = [False]
+    probed = spy_tls(monkeypatch, proxy, lambda _: ready[0])
+    # The app may still be starting, so failing once must not lock it to plain HTTP.
+    first, _ = ask(proxy, HOST)
+    fail(proxy, first)
+    assert probed == [("web", 80)]
+    ready[0] = True
+    second, _ = ask(proxy, HOST)
+    assert second.request.scheme == "http"
+    fail(proxy, second)
+    assert probed == [("web", 80), ("web", 80)]
+    third, _ = ask(proxy, HOST)
+    assert third.request.scheme == "https"
+
+
+def test_our_own_canary_files_do_not_mark_the_app_as_plain(proxy, monkeypatch):
+    probed = spy_tls(monkeypatch, proxy, True)
+    request = Request(
+        scheme="http",
+        host="web",
+        port=80,
+        method="GET",
+        path="/__unlatched__/canary.txt",
+        timestamp_start=1.0,
+    )
+    request.headers = Headers({"Host": HOST})
+    ours = SimpleNamespace(id="ours", metadata={}, request=request, response=None)
+    proxy.requestheaders(ours)
+    # Simulate mitmproxy calling responseheaders for a response set in request().
+    answer(proxy, ours, 200, CANARY)
+    first, _ = ask(proxy, HOST)
+    assert answer(proxy, first, 400).status_code == 502
+    assert probed == [("web", 80)]
+
+
+def test_each_container_remembers_its_own_scheme(proxy, monkeypatch):
+    probed = spy_tls(monkeypatch, proxy, lambda c: c == ("api", 5000))
+    web, _ = ask(proxy, HOST)
+    assert answer(proxy, web, 200).status_code == 200
+    api, _ = ask(proxy, "localhost:8000")
+    assert answer(proxy, api, 400).status_code == 502
+    assert probed == [("api", 5000)]
+    assert ask(proxy, HOST)[0].request.scheme == "http"
+    assert ask(proxy, "localhost:8000")[0].request.scheme == "https"
+
+
+def test_the_tls_handshake_never_connects_outside_the_sandbox(proxy, monkeypatch):
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("connected outside the sandbox")
+
+    monkeypatch.setattr(asyncio, "open_connection", forbidden)
+    assert not asyncio.run(proxy.speaks_tls(("192.0.2.1", 443)))
+    assert not asyncio.run(proxy.speaks_tls(("api", 22)))
+
+
+def recorded_lines(proxy):
+    return [json.loads(line) for line in Path(proxy.recording.name).read_text().splitlines()]
+
+
+def make_https(proxy, host=HOST):
+    """Switch the container behind `host` to HTTPS."""
+    container = proxy.places.get(host.lower(), proxy.upstream)
+    proxy.schemes[container] = "https"
+
+
+def test_redirects_to_our_host_or_places_become_http_on_https_containers(proxy):
+    make_https(proxy)
+    flow, _ = ask(proxy, HOST)
+    response = answer(proxy, flow, 302, Location=f"https://{HOST}/login?next=/a%20b")
+    assert response.status_code == 302
+    assert response.headers["Location"] == f"http://{HOST}/login?next=/a%20b"
+    # Recorded after rewriting, so the recording shows http:// too.
+    resp_line = [line for line in recorded_lines(proxy) if "response_headers" in line][-1]
+    assert dict(resp_line["response_headers"])["Location"] == f"http://{HOST}/login?next=/a%20b"
+
+    # A redirect between two parts in `places` is rewritten and allowed for the automatic browser.
+    make_https(proxy, "localhost:8000")
+    api_flow, _ = ask(proxy, "localhost:8000")
+    api_resp = answer(proxy, api_flow, 302, Location="HTTPS://localhost:3000/login")
+    assert api_resp.status_code == 302
+    assert api_resp.headers["Location"] == "http://localhost:3000/login"
+
+
+def test_redirects_outside_stay_blocked_on_https_containers(proxy):
+    make_https(proxy)
+    for target in (
+        "https://live.example.com/login",
+        f"https://{HOST}@live.example.com/",
+        "https://127.0.0.1:8080/login",
+    ):
+        flow, _ = ask(proxy, HOST)
+        response = answer(proxy, flow, 302, Location=target)
+        assert response.status_code == 403
+        assert response.headers["X-Unlatched-Blocked"] == target
+    # On our own address (not in `places`), a redirect to a place is still blocked.
+    flow, _ = ask(proxy, HOST)
+    response = answer(proxy, flow, 302, Location="https://localhost:3000/login")
+    assert response.status_code == 403
+    assert response.headers["X-Unlatched-Blocked"] == "http://localhost:3000/login"
+
+
+def test_redirects_are_not_rewritten_on_plain_containers(proxy):
+    proxy.schemes[("web", 80)] = "http"
+    flow, _ = ask(proxy, HOST)
+    response = answer(proxy, flow, 302, Location=f"https://{HOST}/login")
+    assert response.status_code == 302
+    assert response.headers["Location"] == f"https://{HOST}/login"
+
+
+def test_origin_and_referer_become_https_for_the_app_but_stay_http_in_recording(proxy):
+    make_https(proxy)
+    flow, _ = ask(
+        proxy,
+        HOST,
+        method="POST",
+        Origin=f"http://{HOST}",
+        Referer=f"http://{HOST}/login?a=1",
+    )
+    assert flow.request.headers["Origin"] == f"https://{HOST}"
+    assert flow.request.headers["Referer"] == f"https://{HOST}/login?a=1"
+    # The recording keeps what the browser really sent.
+    req_headers = dict(recorded_lines(proxy)[-1]["request_headers"])
+    assert req_headers["Origin"] == f"http://{HOST}"
+    assert req_headers["Referer"] == f"http://{HOST}/login?a=1"
+
+
+def test_foreign_origin_and_referer_and_plain_containers_are_not_rewritten(proxy):
+    make_https(proxy)
+    flow, _ = ask(
+        proxy,
+        HOST,
+        Origin="http://other.example.com",
+        Referer=f"http://{HOST}@evil.example.com/page",
+    )
+    assert flow.request.headers["Origin"] == "http://other.example.com"
+    assert flow.request.headers["Referer"] == f"http://{HOST}@evil.example.com/page"
+
+    # Plain HTTP container leaves Origin and Referer untouched.
+    proxy.schemes[("web", 80)] = "http"
+    plain, _ = ask(proxy, HOST, Origin=f"http://{HOST}", Referer=f"http://{HOST}/form")
+    assert plain.request.headers["Origin"] == f"http://{HOST}"
+    assert plain.request.headers["Referer"] == f"http://{HOST}/form"
+
+
+def test_origin_from_another_part_only_becomes_https_if_that_part_is_https(proxy):
+    make_https(proxy, "localhost:8000")
+    proxy.schemes[("web", 80)] = "http"
+    flow, _ = ask(proxy, "localhost:8000", Origin="http://localhost:3000")
+    assert flow.request.headers["Origin"] == "http://localhost:3000"
+
+    proxy.schemes[("web", 80)] = "https"
+    flow2, _ = ask(proxy, "localhost:8000", Origin="http://localhost:3000")
+    assert flow2.request.headers["Origin"] == "https://localhost:3000"
+
+
+def test_https_header_is_only_sent_on_replays_and_stripped_from_app_answers(proxy):
+    make_https(proxy)
+    # Replay to HTTPS container gets X-Unlatched-Https: 1.
+    replay_flow, _ = ask(proxy, HOST, **{"X-Unlatched-Replay": "1"})
+    replay_resp = answer(proxy, replay_flow, 200)
+    assert replay_resp.headers["X-Unlatched-Https"] == "1"
+
+    # Browser request to HTTPS container does not get it, even if the app sends it itself.
+    browser_flow, _ = ask(proxy, HOST)
+    browser_resp = answer(proxy, browser_flow, 200, **{"X-Unlatched-Https": "1"})
+    assert "X-Unlatched-Https" not in browser_resp.headers
+    resp_line = [line for line in recorded_lines(proxy) if "response_headers" in line][-1]
+    assert "X-Unlatched-Https" not in dict(resp_line["response_headers"])
+
+    # Plain HTTP container never gets it, even on replay when the app tries to spoof it.
+    proxy.schemes[("web", 80)] = "http"
+    plain_replay, _ = ask(proxy, HOST, **{"X-Unlatched-Replay": "1"})
+    plain_resp = answer(proxy, plain_replay, 200, **{"x-unlatched-https": "1"})
+    assert "X-Unlatched-Https" not in plain_resp.headers
+
+
+def test_websocket_upgrades_work_on_https_containers(proxy):
+    make_https(proxy)
+    flow, _ = ask(
+        proxy,
+        HOST,
+        path="/ws",
+        Origin=f"http://{HOST}",
+        Upgrade="websocket",
+        Connection="Upgrade",
+    )
+    assert flow.request.scheme == "https"
+    assert flow.request.headers["Origin"] == f"https://{HOST}"
+    resp = answer(proxy, flow, 101, Upgrade="websocket", Connection="Upgrade")
+    assert resp.status_code == 101
+    assert resp.stream is None
+
+
+def test_the_addon_turns_off_upstream_certificate_checks_in_mitmproxy(proxy, monkeypatch):
+    fake = ModuleType("mitmproxy")
+    fake.ctx = SimpleNamespace(options=SimpleNamespace(ssl_insecure=False))
+    monkeypatch.setitem(sys.modules, "mitmproxy", fake)
+    proxy.running()
+    assert fake.ctx.options.ssl_insecure is True
 
 
 # --- Canary -----------------------------------------------------------------
