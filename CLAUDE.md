@@ -42,7 +42,7 @@ The automatic browser tries this, in this order:
 
 1. The login from `--user` and `--password`, and then nothing else. Without those: the logins from the compose file and `--env-file`, except for databases and mail, and a password that the app made up and printed in its log.
 2. A login that the app already filled in.
-3. Sign up. This can also be a setup of several pages, which asks to choose something first or starts the app again. Wait for that.
+3. Sign up. This can also be a setup of several pages, which asks to choose something first, starts the app again, or wants a code from a file (see Sandbox). Wait for a restart.
 4. A few well-known logins, such as `admin` / `admin`.
 
 - Some apps want a new password right after the first login, or also a new name. Choose them, and use only those from then on, because the old ones don't work anymore.
