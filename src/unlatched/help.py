@@ -79,7 +79,7 @@ class Private:
         self.words: dict[str, str] = {}
         whole: dict[str, str] = {}
         for name, value in values:
-            value = _one_line(value)
+            value = one_line(value)
             words = _words(value)
             if len(value) > 3 and value.lower() not in ORDINARY:
                 whole.setdefault(value.lower(), name)
@@ -96,7 +96,7 @@ class Private:
     def clean(self, text: str) -> str:
         """Return a text of the app on one line, without anything private."""
         cut_off = len(text) >= MAX_TEXT
-        text = _one_line(text[:MAX_TEXT])
+        text = one_line(text[:MAX_TEXT])
         if cut_off:
             # The end can be half a word, and then we would not recognise it.
             text = text.rpartition(" ")[0] + " ..."
@@ -135,7 +135,7 @@ class Private:
         return shown + ("?" + "&".join(names) if names else "")
 
     def _part(self, part: str) -> str:
-        return "<code>" if len(part) > 100 else self._replace(_one_line(part))
+        return "<code>" if len(part) > 100 else self._replace(one_line(part))
 
     def _replace(self, text: str, addresses: bool = False) -> str:
         # Some letters are the same for `re.I`, but not for `lower()`.
@@ -164,7 +164,7 @@ class Private:
         return f"<{self.words[found]}>" if found else word
 
 
-def _one_line(text: str) -> str:
+def one_line(text: str) -> str:
     """Leave out control characters, and the ones that nobody can see."""
     text = " ".join(text.split())
     return "".join(c for c in text if not unicodedata.category(c).startswith("C"))

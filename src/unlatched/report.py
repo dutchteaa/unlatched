@@ -7,7 +7,7 @@ import shlex
 import tempfile
 import textwrap
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +18,7 @@ from unlatched.browser import REFUSED
 from unlatched.classify import Result, Verdict
 from unlatched.compare import FORMAT, Check, Comparison, Page
 from unlatched.compose import Change
+from unlatched.help import one_line
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
     Believed,
@@ -29,7 +30,6 @@ from unlatched.replay import (
     WellKnownCheck,
     without_credentials,
 )
-from unlatched.sandbox import printable
 from unlatched.well_known import KINDS, Kind
 
 SHOWN = 10  # addresses per finding in the terminal
@@ -150,8 +150,8 @@ class Finding:
         if self.steps:
             return ""
         part, path = split_address(self.paths[0])
-        host = f" -H 'Host: {part or self.own}'" if part or self.own else ""
-        return f"curl {shlex.quote(self.url + path)}{host}{self.login}"
+        host = f"-H 'Host: {part or self.own}'" if part or self.own else ""
+        return " ".join(filter(None, ["curl", shlex.quote(self.url + path), host, self.login]))
 
 
 @dataclass
@@ -243,7 +243,7 @@ def build_report(
         if logout.token_expires:
             reason += f", {_expiry(logout.token_expires)}"
         secret = "login-token" if logout.credential == "Authorization" else "session-cookie"
-        login = f" -H '{logout.credential}: <your-{secret}>'"
+        login = f"-H '{logout.credential}: <your-{secret}>'"
         old_session = (*OLD_SESSION, reason, logout.still_open, Check.LOGOUT, url, login)
         findings.append(Finding(Verdict.CONFIRMED, *old_session))
     findings += _as_a_stranger(stranger, url, own, https)
@@ -296,23 +296,32 @@ def build_report(
         closed=_closed(logout, stranger, others, login_headers),
         images=images,
     )
-    return _without_code(report, setup_code) if setup_code else report
+    return _change_texts(report, lambda text: _without_code(text, setup_code))
 
 
-def _without_code(value, code: str):
-    """Take the setup code out of every text in the report, because an app can use it anywhere.
+def _change_texts(value, change: Callable[[str], str]):
+    """Change every text in the report, also in the parts that someone adds later."""
+    if type(value) is str:
+        return change(value)
+    if isinstance(value, list | set):
+        return type(value)(_change_texts(part, change) for part in value)
+    if isinstance(value, dict):
+        pairs = {_change_texts(k, change): _change_texts(v, change) for k, v in value.items()}
+        return type(value)(pairs)
+    if is_dataclass(value):
+        parts = {f.name: _change_texts(getattr(value, f.name), change) for f in fields(value)}
+        return replace(value, **parts)
+    return value
+
+
+def _without_code(text: str, code: str) -> str:
+    """Take out the setup code, because an app can use it anywhere.
 
     It is often a part of an address, and not only a parameter.
     """
-    if type(value) is str:
-        for written in (code, quote(code), quote(code, safe="")):
-            value = value.replace(written, "<setup-code>")
-    elif isinstance(value, list):
-        value = [_without_code(part, code) for part in value]
-    elif is_dataclass(value):
-        parts = {f.name: _without_code(getattr(value, f.name), code) for f in fields(value)}
-        value = replace(value, **parts)
-    return value
+    for written in filter(None, (code, quote(code), quote(code, safe=""))):
+        text = text.replace(written, "<setup-code>")
+    return text
 
 
 def _pages(check: Check, results: list[Result], closed: Iterable[str] = ()) -> list[Page]:
@@ -375,7 +384,7 @@ def _as_a_stranger(
 def _by_header(check: Check, believed: Believed, url: str, text: tuple[str, str]) -> Finding:
     lines = [f"{name}: {value}" for name, value in believed.headers]
     reason = f"private pages with our test text open with {', '.join(lines)}"
-    extra = "".join(f" -H {shlex.quote(line)}" for line in lines)
+    extra = " ".join(f"-H {shlex.quote(line)}" for line in lines)
     return Finding(Verdict.CONFIRMED, *text, reason, believed.paths, check, url, extra)
 
 
@@ -395,7 +404,7 @@ def _login_by_header(check: LoginHeaderCheck) -> str:
 
 def _other_login(credential: str) -> str:
     secret = "login-token" if credential == "Authorization" else "session-cookie"
-    return f" -H '{credential}: <{secret}-of-another-account>'"
+    return f"-H '{credential}: <{secret}-of-another-account>'"
 
 
 def _other_accounts(others: OtherAccountCheck) -> str:
@@ -623,8 +632,11 @@ KEEP = "You can only try these while the sandbox runs. Use --keep to leave it on
 
 # --- Formats ----------------------------------------------------------------
 
+# Each one starts with `one_line`: with a new line in it, a text of the app could look like ours.
+
 
 def to_text(report: Report) -> str:
+    report = _change_texts(report, one_line)
     comparison = report.comparison
     lines = [f"Result: {_conclusion(report)}"]
     if comparison:
@@ -677,10 +689,12 @@ def _wrap(text: str, indent: str = "") -> str:
 
 
 def to_markdown(report: Report) -> str:
+    report = _change_texts(report, one_line)
     lines = [f"# unlatched report: {_code(report.app)}", "", f"{report.created}", ""]
     lines += [f"**{_conclusion(report)}**", ""]
     if report.comparison:
-        lines += [f"{_comparison(report.comparison)}. {_app_version(report.comparison)}.", ""]
+        lines += [_plain(f"{_comparison(report.comparison)}. {_app_version(report.comparison)}.")]
+        lines += [""]
         for title, findings in [
             ("New", [_one_line(finding) for finding in report.comparison.new]),
             *_short_lists(report.comparison),
@@ -695,22 +709,31 @@ def to_markdown(report: Report) -> str:
             lines += ["", "```bash", finding.curl, "```", ""]
         else:
             lines += ["", f"Try it: {_code(finding.steps)}", ""]
-    lines += ["## Details", "", *(f"- {line}" for line in _details(report)), ""]
-    lines += [f"## {CONTACTED}", "", *(f"- {line}" for line in _contacted(report)), ""]
+    lines += ["## Details", "", *(f"- {_plain(line)}" for line in _details(report)), ""]
+    lines += [f"## {CONTACTED}", "", *(f"- {_plain(line)}" for line in _contacted(report)), ""]
     lines += [CONTACTED_WHY, ""]
     if report.findings:
         lines += [KEEP, ""]
     if report.confirmed:
         lines += [PRIVATELY, ""]
-    return printable("\n".join(lines))
+    return "\n".join(lines)
 
 
 def _code(text: str) -> str:
-    # Addresses come from the app. Two backticks keep one inside from ending the code.
-    return f"`` {text} ``" if "`" in text else f"`{text}`"
+    # Addresses come from the app. A longer row than any inside keeps the text from ending the code.
+    if "`" not in text:
+        return f"`{text}`"
+    row = "`" * (max(map(len, re.findall("`+", text))) + 1)
+    return f"{row} {text} {row}"
+
+
+def _plain(text: str) -> str:
+    """Keep links, pictures and HTML in a text of the app from working."""
+    return re.sub(r"([\\`\[\]<])", r"\\\1", text)
 
 
 def to_json(report: Report) -> str:
+    report = _change_texts(report, one_line)
     return json.dumps(
         {
             "format": FORMAT,
