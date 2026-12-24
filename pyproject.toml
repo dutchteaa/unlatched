@@ -1,6 +1,6 @@
 [project]
 name = "unlatched"
-version = "0.2.1"
+version = "0.2.2"
 description = "Find out what your self-hosted apps leave open, before someone else does."
 # PyPI can't show the README: it has links to files and a diagram.
 readme = "docs/pypi.md"
