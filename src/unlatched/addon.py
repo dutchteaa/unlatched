@@ -15,8 +15,8 @@ from collections.abc import Iterable
 from contextlib import suppress
 from urllib.parse import urlsplit
 
-REPLAY_HEADER = "X-Unlatched-Replay"  # on our own requests, with a secret as its value
-ANSWER_HEADER = "X-Unlatched-Answer"  # on the answers to those, with the same secret
+REPLAY_HEADER = "X-Unlatched-Replay"  # on our own requests, with a value made from the secret
+ANSWER_HEADER = "X-Unlatched-Answer"  # on the answers to those, with the secret itself
 HTTPS_HEADER = "X-Unlatched-Https"
 BLOCKED_HEADER = "X-Unlatched-Blocked"
 OUR_PATH = "/__unlatched__/"
@@ -35,6 +35,15 @@ could be your real app.</p>
 <p>The app probably has this address in one of its settings. Stop this run, start again, and
 replace that address when unlatched asks for it.</p>
 """
+
+
+def request_value(secret: str) -> str:
+    """Return what we send with our own requests, in place of the secret.
+
+    If our proxy stops, another program can get its port and our next request. From this, it can't
+    work out the secret that we expect back.
+    """
+    return hashlib.sha256(b"ask" + secret.encode()).hexdigest()
 
 
 def browser_value(secret: str) -> str:
@@ -236,7 +245,7 @@ class Unlatched:
     async def requestheaders(self, flow):
         # Remember replays, but don't let the app see that this is one.
         sent = flow.request.headers.pop(REPLAY_HEADER, "")
-        replay = sent == self.secret
+        replay = sent == request_value(self.secret)
         host = flow.request.headers.get("Host", "")
         refused = ""
         if not OUR_HOST.fullmatch(host):

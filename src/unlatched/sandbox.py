@@ -23,7 +23,7 @@ from pathlib import Path
 
 import httpx
 
-from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER
+from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER, request_value
 from unlatched.compose import (
     COPIES_NAME,
     DNS_SERVICE,
@@ -118,12 +118,35 @@ def has_image(image: str) -> bool:
     return _run(["docker", "image", "inspect", image]).returncode == 0
 
 
+HOSTS = Path("/etc/hosts")  # the names that this computer knows without asking anyone
+
+
 def _comes_from_an_address(image: str) -> bool:
     """Tell if Docker would download this image from an address, and not from a website."""
     server, slash, _ = image.partition("/")
-    if not slash or not re.search(r"[.:]|^localhost$", server, re.IGNORECASE):
+    if not slash or not re.search(r"[.:A-Z]|^localhost$", server):
         return False  # then it is from Docker Hub, and the first part is only a name
-    return server.startswith("[") or is_an_address(server.partition(":")[0])
+    name = server.partition(":")[0]
+    return server.startswith("[") or is_an_address(name) or _leads_to_this_computer(name)
+
+
+def _leads_to_this_computer(name: str) -> bool:
+    """Tell if this name means the computer itself, such as `ip6-localhost`.
+
+    We don't ask a DNS server. Any other name is in the list of changes, so the user saw it.
+    """
+    try:
+        lines = HOSTS.read_text(errors="replace").lower().splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        address, *names = line.partition("#")[0].split() or [""]
+        if name.lower() in names:
+            with contextlib.suppress(ValueError):  # not a real address
+                found = ipaddress.ip_address(address)
+                if found.is_loopback or found.is_unspecified:
+                    return True
+    return False
 
 
 def pull_images(images: list[str]) -> None:
@@ -317,7 +340,7 @@ def create_run_dir(run_id: str) -> Path:
 def secret(run_id: str) -> str:
     """Return the secret of this run. Only we and our proxy know it, and never the app.
 
-    It proves to the proxy that a request is ours, and to us that an answer comes from the proxy.
+    It proves to us that an answer comes from the proxy, so we never send it with a request.
     """
     return (run_dir(run_id) / "secret").read_text()
 
@@ -534,7 +557,7 @@ def wait_until_ready(
     deadline = time.monotonic() + timeout
     ours = secret(run_id)
     # The first header keeps our own requests out of the recording.
-    headers = {REPLAY_HEADER: ours, **({"Host": host} if host else {})}
+    headers = {REPLAY_HEADER: request_value(ours), **({"Host": host} if host else {})}
     while time.monotonic() < deadline:
         with contextlib.suppress(httpx.TransportError):
             # trust_env=False: never send this through a proxy from the user's settings. And read
@@ -555,6 +578,11 @@ def wait_until_ready(
                 raise SandboxError(f"Service `{name}` stopped, so the app can't be used.")
         time.sleep(0.5)
     raise SandboxError(f"The app did not answer within {timeout:.0f} seconds.")
+
+
+def proxy_runs(run_id: str) -> bool:
+    """Tell if our own proxy still runs. If not, another program can have its port now."""
+    return _states(run_id, PROXY_SERVICE) == ["running"]
 
 
 def _states(run_id: str, service: str) -> list[str]:

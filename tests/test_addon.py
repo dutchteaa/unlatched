@@ -11,7 +11,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from unlatched import addon
-from unlatched.addon import Scanner, Unlatched, browser_value, canary_png, leads_away
+from unlatched.addon import Scanner, Unlatched, browser_value, canary_png, leads_away, request_value
 from unlatched.record import RecordingError, load_recording
 
 HOST = "127.0.0.1:4000"
@@ -495,14 +495,17 @@ def page_after(flow, *chunks):
     return b"".join(flow.response.stream(chunk) for chunk in (*chunks, b"")).decode()
 
 
-REAL, BROWSER = {"X-Unlatched-Replay": SECRET}, {"X-Unlatched-Replay": browser_value(SECRET)}
+REAL = {"X-Unlatched-Replay": request_value(SECRET)}
+BROWSER = {"X-Unlatched-Replay": browser_value(SECRET)}
 
 
 def test_only_our_own_requests_are_left_out_of_the_recording(proxy):
     assert ask(proxy, HOST, **REAL)[1] == []
     assert ask(proxy, HOST, **BROWSER)[1] == []
     # An app can send these from a script on its page, and then we would never test that address.
-    for number, value in enumerate(["1", "", SECRET[:-1], SECRET.upper(), f"{SECRET}, 1"], 1):
+    real = request_value(SECRET)
+    wrong = ["1", "", real[:-1], real.upper(), f"{real}, 1", SECRET]
+    for number, value in enumerate(wrong, 1):
         flow, recorded = ask(proxy, HOST, **{"X-Unlatched-Replay": value})
         assert len(recorded) == number
         assert "X-Unlatched-Replay" not in flow.request.headers
@@ -515,6 +518,12 @@ def test_every_answer_to_a_replay_proves_that_it_comes_through_our_proxy(proxy):
         # The app can't make one up.
         response = answer(proxy, flow, status, **{"X-Unlatched-Answer": "made up"})
         assert response.headers["X-Unlatched-Answer"] == SECRET
+
+
+def test_nothing_that_we_send_is_what_we_expect_back():
+    # If our proxy stops, another program can get its port and our next request. It may not learn
+    # from that what to answer.
+    assert len({SECRET, request_value(SECRET), browser_value(SECRET)}) == 3
 
 
 def test_nobody_else_ever_sees_the_secret(proxy):
@@ -830,7 +839,7 @@ def test_origin_from_another_part_only_becomes_https_if_that_part_is_https(proxy
 def test_https_header_is_only_sent_on_replays_and_stripped_from_app_answers(proxy):
     make_https(proxy)
     # Replay to HTTPS container gets X-Unlatched-Https: 1.
-    replay_flow, _ = ask(proxy, HOST, **{"X-Unlatched-Replay": SECRET})
+    replay_flow, _ = ask(proxy, HOST, **REAL)
     replay_resp = answer(proxy, replay_flow, 200)
     assert replay_resp.headers["X-Unlatched-Https"] == "1"
 
@@ -843,7 +852,7 @@ def test_https_header_is_only_sent_on_replays_and_stripped_from_app_answers(prox
 
     # Plain HTTP container never gets it, even on replay when the app tries to spoof it.
     proxy.schemes[("web", 80)] = "http"
-    plain_replay, _ = ask(proxy, HOST, **{"X-Unlatched-Replay": SECRET})
+    plain_replay, _ = ask(proxy, HOST, **REAL)
     plain_resp = answer(proxy, plain_replay, 200, **{"x-unlatched-https": "1"})
     assert "X-Unlatched-Https" not in plain_resp.headers
 

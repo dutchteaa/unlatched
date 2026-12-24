@@ -17,7 +17,7 @@ from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit
 
 import httpx
 
-from unlatched.addon import ANSWER_HEADER, HTTPS_HEADER, REPLAY_HEADER
+from unlatched.addon import ANSWER_HEADER, HTTPS_HEADER, REPLAY_HEADER, request_value
 from unlatched.classify import (
     REDIRECTS,
     Answer,
@@ -30,7 +30,7 @@ from unlatched.classify import (
 )
 from unlatched.compose import local_address, local_host
 from unlatched.login_headers import Headers, from_this_computer, usable, who_is_asking
-from unlatched.record import BEFORE_LOGIN, Exchange, Phase, split_address
+from unlatched.record import BEFORE_LOGIN, Exchange, Phase, RecordingError, split_address
 from unlatched.sandbox import SandboxError
 from unlatched.well_known import ADDRESSES, Kind, what_it_shows
 
@@ -74,17 +74,22 @@ Recorded = dict[Phase, list[Exchange]]
 
 
 TIME_IS_UP = "the time for this test was up"
+PROXY_STOPPED = "the proxy of the sandbox stopped (a very large upload can cause that)"
+PACKED_TWICE = "some private pages are packed twice, so we can't look for our text in them"
 
 
 class TimeLimit:
-    """How long one run may test an app. The time that we wait for the user doesn't count.
+    """How long one run may test an app, and why it is not complete if something went wrong.
 
     An app can keep us busy with pages that are endless, slow or refused, also without meaning to.
+    The time that we wait for the user doesn't count.
     """
 
     def __init__(self, seconds: float = 60 * 60):
         self.end = time.monotonic() + seconds
-        self.cut_short = False  # True: something was not tested because of this
+        self.not_complete: list[str] = []  # why a part was not tested, in our own words
+        self.stopped = ""  # the one of those that ended the test
+        self.error: Exception | None = None  # after this, we send nothing anymore
 
     @property
     def left(self) -> float:
@@ -94,13 +99,34 @@ class TimeLimit:
         """Go through these until the time is up. The rest is then not tested."""
         for thing in things:
             if not self.left:
-                self.cut_short = True
+                self.stop(TIME_IS_UP)
                 return
             yield thing
 
+    def missed(self, reason: str) -> None:
+        if reason not in self.not_complete:
+            self.not_complete.append(reason)
+
+    def stop(self, reason: str) -> None:
+        self.missed(reason)
+        self.stopped = self.stopped or reason
+
+    @contextmanager
+    def keep_results(self):
+        """End the test if something breaks here, but keep what we found until then."""
+        try:
+            yield
+        except RecordingError as error:
+            self.stop("the app sent or got too many requests to keep them all")
+            self.error = error
+        except SandboxError as error:
+            if not self.stopped:  # `Replayer` already gave the reason
+                self.stop("Docker gave an error")
+            self.error = error
+
     def why(self, reason: str) -> str:
-        """Return why a check tested nothing. If the time was up, that is the real reason."""
-        return TIME_IS_UP if self.cut_short else reason
+        """Return why a check tested nothing. If the test had to stop, that is the real reason."""
+        return self.stopped or reason
 
     @contextmanager
     def paused(self):
@@ -118,8 +144,8 @@ class _NoAnswer(Exception):
 class Replayer:
     """Sends one GET request at a time to the sandbox.
 
-    `secret` is only known to us and our proxy. If the proxy stops, another program can get its
-    port, and that one would get our requests and give us its pages.
+    `secret` is only known to us and our proxy, and has to be in every answer. If the proxy stops,
+    another program can get its port, and that one would get our requests and give us its pages.
     """
 
     def __init__(
@@ -132,6 +158,7 @@ class Replayer:
         max_size: int = 5 * 1024 * 1024,
         pause: float = 5,
         limit: TimeLimit | None = None,
+        proxy_runs: Callable[[], bool] = lambda: True,
     ):
         # Hard rule 1: only test what we started. The sandbox always listens on this address.
         if urlsplit(url).hostname != "127.0.0.1":
@@ -139,6 +166,7 @@ class Replayer:
         self.url = httpx.URL(url)
         self.secret = secret
         self.limit = limit or TimeLimit()
+        self.proxy_runs = proxy_runs
         self.timeout = timeout
         self.live_timeout = live_timeout
         self.live: set[str] = set()  # pages that never end, such as live updates
@@ -148,6 +176,8 @@ class Replayer:
 
     def get(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
         """Return the answer, or None if there was none."""
+        if self.limit.error:
+            raise self.limit.error
         answer = self._ask(path, headers)
         if answer and answer.status == 429:
             wait = re.fullmatch("[0-9]{1,6}", answer.header("Retry-After"))
@@ -172,6 +202,7 @@ class Replayer:
             headers = [("Host", host), *(h for h in headers if h[0].lower() != "host")]
         # httpx tidies up addresses, such as `/a/../b`. This sends it exactly as the browser did.
         exact = {"target": _raw(target)}
+        ours = REPLAY_HEADER, request_value(self.secret)
         body = b""
         page = path.partition("?")[0]
         timeout = self.live_timeout if page in self.live else self.timeout
@@ -181,7 +212,7 @@ class Replayer:
             with self.client.stream(
                 "GET",
                 self.url,
-                headers=[(_raw(n), _raw(v)) for n, v in [*headers, (REPLAY_HEADER, self.secret)]],
+                headers=[(_raw(n), _raw(v)) for n, v in [*headers, ours]],
                 extensions=exact,
                 timeout=timeout,
             ) as response:
@@ -197,11 +228,10 @@ class Replayer:
                     if len(body) > self.max_size or time.monotonic() > deadline:
                         break
         except (httpx.ConnectError, httpx.ConnectTimeout):
-            raise SandboxError(
-                "The proxy of the sandbox stopped, so the test can't go on."
-            ) from None
+            raise self._stop(PROXY_STOPPED) from None
         except (httpx.TransportError, httpx.DecodingError):
             if response is None:
+                self.check_proxy()
                 return None
         finally:
             # httpx remembers cookies, which would turn the next request into a logged-in one.
@@ -217,10 +247,18 @@ class Replayer:
         # The proxy makes this error itself, and then it can't add our header.
         made_by_proxy = response.headers.get("server", "").startswith("mitmproxy")
         if response.status_code == 502 and made_by_proxy:
+            self.check_proxy()
             raise _NoAnswer
-        raise SandboxError(
-            "Another program answered in place of the sandbox, so we stopped and don't use it."
-        )
+        raise self._stop("another program answered in place of the sandbox")
+
+    def check_proxy(self) -> None:
+        """Stop if our proxy is gone. Another program can have its port, and copy its errors."""
+        if not self.proxy_runs():
+            raise self._stop(PROXY_STOPPED)
+
+    def _stop(self, reason: str) -> SandboxError:
+        self.limit.stop(reason)
+        return SandboxError(f"{reason[0].upper()}{reason[1:]}, so the test can't go on.")
 
 
 # An app can send any byte. The proxy writes down addresses and headers in the same way.
@@ -338,7 +376,13 @@ def private_passwords(logins: Iterable[tuple[str, str]]) -> set[str]:
     A simple one, such as `admin` or `demo`, is a normal word. An address can have that for another
     reason, and hiding it everywhere would give it away.
     """
-    return {p for _, p in logins if len(p) >= (12 if p.isalpha() else 6)}
+    # An app can print anything as a password in its log, also an address of its own.
+    addresses = ("/", "http")
+    return {
+        p
+        for _, p in logins
+        if len(p) >= (12 if p.isalpha() else 6) and not p.lower().startswith(addresses)
+    }
 
 
 def without_login(exchange: Exchange, before: list[Exchange]) -> list[tuple[str, str]]:
@@ -476,55 +520,58 @@ def check_logged_out(
     """
     before = before_login(recorded)
     public = {e.path for e in before if e.method == "GET" and (e.status or 500) < 300}
-    pages = _KnownPages(replayer, before)
     report = LoggedOutCheck()
 
-    for phase, exchanges in recorded.items():
-        if phase.account is None:
-            continue
-        session = Session(exchanges)
-        private = []
-        for exchange in replayer.limit.each(_unique_pages(exchanges, report.skipped)):
-            control = replayer.get(exchange.path, session.headers(exchange))
-            if control:
-                session.learn(control.headers)
-            known_secrets = session.secrets | {*passwords, setup_code} - {""}
-            path = without_credentials(exchange.path, secrets=known_secrets)
-            headers = without_login(exchange, before)
-            anonymous = known = None
-            echoes = []
-            if control and control.status < 400:
-                anonymous = replayer.get(path, headers)
-                known = pages.like(path, headers)
-                if anonymous and contains(anonymous, canary) and canary in unquote(path):
-                    echoes = _echoes(replayer, path, headers, canary)
-            result = classify(
-                control,
-                anonymous,
-                canary=canary,
-                started=started,
-                public_before=exchange.path in public,
-                known_pages=known or [],
-                echoes=echoes,
-            )
-            report.results.append(Result(path, result.verdict, result.reason, phase.account))
-            if result.verdict == Verdict.PROTECTED and control.ok:
-                has_canary = contains(control, canary)
-                report.protected.append(
-                    Protected(path, phase.account, exchange, session, headers, has_canary)
-                )
-                if len(private) < 10:
-                    private.append((path, exchange, control, anonymous))
-        # Ask for these once more. The logout check needs to know which parts always change, and
-        # if they don't work anymore, the session ended while we were testing.
-        for path, exchange, control, anonymous in replayer.limit.each(private):
-            again = replayer.get(exchange.path, session.headers(exchange))
-            if again is None or again.status != control.status:
-                report.session_ended = True
+    with replayer.limit.keep_results():
+        pages = _KnownPages(replayer, before)
+        for phase, exchanges in recorded.items():
+            if phase.account is None:
                 continue
-            session.learn(again.headers)
-            if not same_page(anonymous, [control, again]):
-                report.private.append(Private(path, exchange, session, [control, again]))
+            session = Session(exchanges)
+            private = []
+            for exchange in replayer.limit.each(_unique_pages(exchanges, report.skipped)):
+                control = replayer.get(exchange.path, session.headers(exchange))
+                if control:
+                    session.learn(control.headers)
+                known_secrets = session.secrets | {*passwords, setup_code} - {""}
+                path = without_credentials(exchange.path, secrets=known_secrets)
+                headers = without_login(exchange, before)
+                anonymous = known = None
+                echoes = []
+                if control and control.status < 400:
+                    anonymous = replayer.get(path, headers)
+                    known = pages.like(path, headers)
+                    if anonymous and contains(anonymous, canary) and canary in unquote(path):
+                        echoes = _echoes(replayer, path, headers, canary)
+                result = classify(
+                    control,
+                    anonymous,
+                    canary=canary,
+                    started=started,
+                    public_before=exchange.path in public,
+                    known_pages=known or [],
+                    echoes=echoes,
+                )
+                report.results.append(Result(path, result.verdict, result.reason, phase.account))
+                if result.verdict == Verdict.PROTECTED and control.ok:
+                    if control.packed_twice:
+                        replayer.limit.missed(PACKED_TWICE)
+                    has_canary = contains(control, canary)
+                    report.protected.append(
+                        Protected(path, phase.account, exchange, session, headers, has_canary)
+                    )
+                    if len(private) < 10:
+                        private.append((path, exchange, control, anonymous))
+            # Ask for these once more. The logout check needs to know which parts always change, and
+            # if they don't work anymore, the session ended while we were testing.
+            for path, exchange, control, anonymous in replayer.limit.each(private):
+                again = replayer.get(exchange.path, session.headers(exchange))
+                if again is None or again.status != control.status:
+                    report.session_ended = True
+                    continue
+                session.learn(again.headers)
+                if not same_page(anonymous, [control, again]):
+                    report.private.append(Private(path, exchange, session, [control, again]))
     return report
 
 
@@ -534,18 +581,19 @@ def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
     The logout check compares with these. With old samples, a page such as "2 members" would look
     like a session that ended.
     """
-    for page in replayer.limit.each(first.private):
-        samples = []
-        for _ in range(2):
-            headers = page.session.headers(page.exchange)
-            sample = replayer.get(page.exchange.path, headers)
-            if sample is None or sample.status != page.samples[0].status:
-                first.session_ended = True
-                break
-            page.session.learn(sample.headers)
-            samples.append(sample)
-        else:
-            page.samples[:] = samples
+    with replayer.limit.keep_results():
+        for page in replayer.limit.each(first.private):
+            samples = []
+            for _ in range(2):
+                headers = page.session.headers(page.exchange)
+                sample = replayer.get(page.exchange.path, headers)
+                if sample is None or sample.status != page.samples[0].status:
+                    first.session_ended = True
+                    break
+                page.session.learn(sample.headers)
+                samples.append(sample)
+            else:
+                page.samples[:] = samples
 
 
 def before_login(recorded: Recorded) -> list[Exchange]:
@@ -637,35 +685,36 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
     """Request the folders above every recorded file, without a login."""
     before = before_login(recorded)
     check = ListingCheck()
-    for phase, exchanges in recorded.items():
-        if phase.account is None:
-            continue
-        files = [
-            e
-            for e in exchanges
-            if e.method == "GET" and "." in e.path.partition("?")[0].rpartition("/")[2]
-        ]
-        # The app may have given our file another name. It is still ours if it has the canary.
-        names = [canary]
-        for file in files:
-            if file.canary_received:
-                names.append(unquote(file.path.partition("?")[0].rpartition("/")[2]))
-        folders = {folder: file for file in files for folder in _folders_above(file.path)}
-        in_order = sorted(folders.items(), key=lambda item: item[0])
-        for folder, file in replayer.limit.each(in_order):
-            answer = replayer.get(folder, without_login(file, before))
-            if answer is None:
+    with replayer.limit.keep_results():
+        for phase, exchanges in recorded.items():
+            if phase.account is None:
                 continue
-            if not is_listing(answer):
-                check.closed.append(folder)
-                continue
-            ours = next((name for name in names if contains(answer, name)), None)
-            verdict = Verdict.CONFIRMED if ours else Verdict.REVIEW
-            # Without spaces and new lines, a name can't look like a sentence or command of ours.
-            reason = "shows a list of files"
-            if ours:
-                reason = f"the list of files contains {quote(ours)}"
-            check.results.append(Result(folder, verdict, reason, phase.account))
+            files = [
+                e
+                for e in exchanges
+                if e.method == "GET" and "." in e.path.partition("?")[0].rpartition("/")[2]
+            ]
+            # The app may have given our file another name. It is still ours if it has the canary.
+            names = [canary]
+            for file in files:
+                if file.canary_received:
+                    names.append(unquote(file.path.partition("?")[0].rpartition("/")[2]))
+            folders = {folder: file for file in files for folder in _folders_above(file.path)}
+            in_order = sorted(folders.items(), key=lambda item: item[0])
+            for folder, file in replayer.limit.each(in_order):
+                answer = replayer.get(folder, without_login(file, before))
+                if answer is None or answer.status == 429:
+                    continue
+                if not is_listing(answer):
+                    check.closed.append(folder)
+                    continue
+                ours = next((name for name in names if contains(answer, name)), None)
+                verdict = Verdict.CONFIRMED if ours else Verdict.REVIEW
+                # Without spaces and new lines, a name can't look like a sentence of ours.
+                reason = "shows a list of files"
+                if ours:
+                    reason = f"the list of files contains {quote(ours)}"
+                check.results.append(Result(folder, verdict, reason, phase.account))
     return check
 
 
@@ -682,6 +731,7 @@ def _folders_above(path: str) -> list[str]:
 @dataclass
 class LogoutCheck:
     tested: int = 0
+    unanswered: int = 0  # private pages that we know nothing about
     still_open: list[str] = field(default_factory=list)
     not_tested: str | None = None  # why
     token_expires: float | None = None
@@ -697,24 +747,26 @@ def check_after_logout(
         return LogoutCheck(not_tested=why)
     logout = next((e for e in after if _is_logout_request(e)), None)
     if logout is None:
-        return LogoutCheck(not_tested="no logout request was recorded")
+        return LogoutCheck(not_tested=replayer.limit.why("no logout request was recorded"))
 
     check = LogoutCheck()
-    for page in replayer.limit.each(first.private):
-        # The app may have replaced the cookies right up to the logout itself.
-        for exchange in after[: after.index(logout) + 1]:
-            for name, value in exchange.request_headers:
-                if name.lower() == "cookie":
-                    page.session.cookies.update(_cookies(value))
-        answer = replayer.get(page.exchange.path, page.session.headers(page.exchange))
-        if answer is None or answer.status == 429:
-            continue
-        check.tested += 1
-        if same_page(answer, page.samples):
-            check.still_open.append(page.path)
-            check.token_expires = token_expiry(page.session)
-            if page.session.authorization:
-                check.credential = "Authorization"
+    with replayer.limit.keep_results():
+        for page in replayer.limit.each(first.private):
+            # The app may have replaced the cookies right up to the logout itself.
+            for exchange in after[: after.index(logout) + 1]:
+                for name, value in exchange.request_headers:
+                    if name.lower() == "cookie":
+                        page.session.cookies.update(_cookies(value))
+            answer = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+            if answer is None or answer.status == 429:
+                continue
+            check.tested += 1
+            if same_page(answer, page.samples):
+                check.still_open.append(page.path)
+                check.token_expires = token_expiry(page.session)
+                if page.session.authorization:
+                    check.credential = "Authorization"
+    check.unanswered = len(first.private) - check.tested
     if not check.tested:
         check.not_tested = replayer.limit.why("the private pages did not answer")
     return check
@@ -761,6 +813,7 @@ def token_expiry(session: Session) -> float | None:
 class OtherAccountCheck:
     results: list[Result] = field(default_factory=list)  # only the pages that the other can open
     tested: int = 0  # private pages with our text in them
+    unanswered: int = 0  # the ones that we know nothing about
     closed: list[str] = field(default_factory=list)  # the ones that stayed private
     not_tested: str | None = None  # why
     credential: str = "Cookie"  # the header that keeps the other account logged in
@@ -774,35 +827,43 @@ def check_other_account(
     `second` is what the second account did by itself: sign up and look around. If it came across
     our text there, the app shows everyone what the others make, and that can be on purpose.
     """
-    session = Session(second)
-    if not _gets_in(replayer, first, second, session):
+    session, gets_in = Session(second), False
+    with replayer.limit.keep_results():
+        gets_in = _gets_in(replayer, first, second, session)
+    if not gets_in:
         why = replayer.limit.why("could not use the session of the second account")
         return OtherAccountCheck(not_tested=why)
 
     shared = any(e.canary_received for e in second)
     check = OtherAccountCheck()
-    for page in replayer.limit.each(first.protected):
-        control = replayer.get(page.exchange.path, page.session.headers(page.exchange))
-        # A page without our text can look the same for everyone, so it proves nothing.
-        if control is None or not control.ok:
-            continue
-        page.session.learn(control.headers)
-        if not contains(control, canary):
-            continue
-        headers = as_someone_else(page, second, session)
-        answer = replayer.get(page.path, headers)
-        if answer is None or answer.status == 429:
-            continue
-        session.learn(answer.headers)
-        check.tested += 1
-        if not _shows_canary(replayer, page.path, headers, answer, canary):
-            check.closed.append(page.path)
-            continue
-        if shared:
-            verdict, reason = Verdict.REVIEW, f"the second account also came across {canary} itself"
-        else:
-            verdict, reason = Verdict.CONFIRMED, f"the second account can read {canary}"
-        check.results.append(Result(page.path, verdict, reason, page.account))
+    with replayer.limit.keep_results():
+        for page in replayer.limit.each(first.protected):
+            control = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+            # A page without our text can look the same for everyone, so it proves nothing.
+            if control is None or not control.ok:
+                continue
+            page.session.learn(control.headers)
+            if not contains(control, canary):
+                continue
+            headers = as_someone_else(page, second, session)
+            answer = replayer.get(page.path, headers)
+            if answer is None or answer.status == 429:
+                continue
+            session.learn(answer.headers)
+            check.tested += 1
+            if not _shows_canary(replayer, page.path, headers, answer, canary):
+                check.closed.append(page.path)
+                continue
+            if shared:
+                verdict, reason = (
+                    Verdict.REVIEW,
+                    f"the second account also came across {canary} itself",
+                )
+            else:
+                verdict, reason = Verdict.CONFIRMED, f"the second account can read {canary}"
+            check.results.append(Result(page.path, verdict, reason, page.account))
+    known = {*check.closed, *(result.path for result in check.results)}
+    check.unanswered = len({p.path for p in first.protected if p.has_canary} - known)
     if not check.tested:
         check.not_tested = replayer.limit.why("no private page had our test text in it")
     if session.authorization:
@@ -880,31 +941,32 @@ def check_well_known(
     headers = without_login(before[0], []) if before else []
     check, pages = WellKnownCheck(works=works), None
     skipped = set()
-    for (container, host), address in replayer.limit.each(product(hosts.items(), ADDRESSES)):
-        if host in skipped or (container, address.path) in opened:
-            continue
-        path = (f"http://{host}" if host else "") + address.path
-        answer = replayer.get(path, headers)
-        no_use = answer is None or _is_no_use(answer.status, answer.headers)
-        if no_use and host not in works:
-            if address == ADDRESSES[0]:
-                # Waiting for the other addresses can take minutes, and would tell us nothing.
-                skipped.add(host)
-            continue
-        if answer is None or answer.status == 429:
-            continue
-        check.asked += 1
-        shows = what_it_shows(address, answer)
-        if shows:
-            # An app can show the same page on every address, also one with exactly this text.
-            pages = pages or _KnownPages(replayer, before)
-            if any(same_page(answer, samples) for samples in pages.like(path, headers)):
-                shows = None
-        if not shows:
-            check.closed.append(path)
-            continue
-        verdict = Verdict.CONFIRMED if address.kind == Kind.SOURCE else Verdict.REVIEW
-        check.results.append(Result(path, verdict, shows, account=None))
+    with replayer.limit.keep_results():
+        for (container, host), address in replayer.limit.each(product(hosts.items(), ADDRESSES)):
+            if host in skipped or (container, address.path) in opened:
+                continue
+            path = (f"http://{host}" if host else "") + address.path
+            answer = replayer.get(path, headers)
+            no_use = answer is None or _is_no_use(answer.status, answer.headers)
+            if no_use and host not in works:
+                if address == ADDRESSES[0]:
+                    # Waiting for the other addresses can take minutes, and would tell us nothing.
+                    skipped.add(host)
+                continue
+            if answer is None or answer.status == 429:
+                continue
+            check.asked += 1
+            shows = what_it_shows(address, answer)
+            if shows:
+                # An app can show the same page on every address, also one with exactly this text.
+                pages = pages or _KnownPages(replayer, before)
+                if any(same_page(answer, samples) for samples in pages.like(path, headers)):
+                    shows = None
+            if not shows:
+                check.closed.append(path)
+                continue
+            verdict = Verdict.CONFIRMED if address.kind == Kind.SOURCE else Verdict.REVIEW
+            check.results.append(Result(path, verdict, shows, account=None))
     return check
 
 
@@ -924,6 +986,7 @@ class LoginHeaderCheck:
     user: Believed | None = None  # headers that say who is asking
     place: Believed | None = None  # headers that say where the request comes from
     tried: int = 0  # private pages that answered every time
+    unanswered: int = 0  # the ones that we know nothing about
     only_admin: bool = False  # we don't know what our own account is called
     not_tested: str | None = None  # why
 
@@ -942,6 +1005,7 @@ def check_login_headers(
         return LoginHeaderCheck(not_tested=why)
     # A page that repeats its address proves nothing, so first the ones that can't do that.
     private.sort(key=lambda page: canary in unquote(page.path))
+    private = private[:5]
     names = usable(names)
     no_answer = set()
 
@@ -955,27 +1019,36 @@ def check_login_headers(
             return False
         return _shows_canary(replayer, page.path, headers, answer, canary)
 
-    # Something else can have opened a page since the first check. Then it says nothing here.
-    closed = [page for page in replayer.limit.each(private[:5]) if not opens(page, [])]
-    check = LoginHeaderCheck(only_admin=not names)
-    check.user = _believed(closed, who_is_asking(names), opens)
-    # Apart, because some apps refuse everything from a place that they don't trust.
-    check.place = _believed(closed, from_this_computer(), opens)
-    check.tried = sum(page.path not in no_answer for page in closed)
+    check, limit = LoginHeaderCheck(only_admin=not names), replayer.limit
+    with limit.keep_results():
+        # Something else can have opened a page since the first check. Then it says nothing here.
+        closed = [page for page in limit.each(private) if not opens(page, [])]
+        check.user = _believed(limit, closed, who_is_asking(names), opens)
+        # Apart, because some apps refuse everything from a place that they don't trust.
+        check.place = _believed(limit, closed, from_this_computer(), opens)
+        if not limit.error:
+            check.tried = sum(page.path not in no_answer for page in closed)
+    check.unanswered = len(private) - check.tried
     if not (check.tried or check.user or check.place):
         check.not_tested = replayer.limit.why("the private pages did not answer like before")
     return check
 
 
 def _believed(
-    pages: list[Protected], ways: list[Headers], opens: Callable[[Protected, Headers], bool]
+    limit: TimeLimit,
+    pages: list[Protected],
+    ways: list[Headers],
+    opens: Callable[[Protected, Headers], bool],
 ) -> Believed | None:
     """Find headers that open these pages. If one is enough, return only that one."""
     found, paths = None, []
-    for page in pages:
-        for headers in [found] if found else ways:
-            if opens(page, headers):
-                found = found or next(([h] for h in headers if opens(page, [h])), headers)
-                paths.append(page.path)
-                break
+    with limit.keep_results():
+        for page in pages:
+            for headers in [found] if found else ways:
+                if opens(page, headers):
+                    paths.append(page.path)
+                    if not found:
+                        found = headers
+                        found = next(([h] for h in headers if opens(page, [h])), headers)
+                    break
     return Believed(found, paths) if found else None

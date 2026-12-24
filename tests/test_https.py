@@ -10,6 +10,7 @@ from conftest import container, docker, eventually, start
 from test_start import another_container, python_in
 
 from unlatched import sandbox
+from unlatched.addon import request_value
 from unlatched.sandbox import SandboxError
 
 SEALED = Path(__file__).parent / "apps" / "sealed" / "docker-compose.yml"
@@ -25,7 +26,7 @@ def test_an_https_only_app_answers_through_the_proxy(run_id):
     assert "hello from sealed" in page.text
     assert "x-unlatched-https" not in page.headers
 
-    replay = httpx.get(url, headers={"X-Unlatched-Replay": sandbox.secret(run_id)})
+    replay = httpx.get(url, headers={"X-Unlatched-Replay": request_value(sandbox.secret(run_id))})
     assert replay.status_code == 200
     assert replay.headers.get("x-unlatched-https") == "1"
 

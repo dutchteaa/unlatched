@@ -13,6 +13,7 @@ import pytest
 from conftest import TINY, container, docker, eventually, start
 
 from unlatched import sandbox
+from unlatched.addon import request_value
 from unlatched.compose import LABEL, Change
 from unlatched.record import load_lookups
 from unlatched.sandbox import SandboxError
@@ -63,7 +64,7 @@ def test_containers_find_each_other_by_their_old_names(tiny):
 
 def test_the_app_sees_the_address_the_browser_uses(tiny):
     run_id, url = tiny
-    ours = {"X-Unlatched-Replay": sandbox.secret(run_id)}
+    ours = {"X-Unlatched-Replay": request_value(sandbox.secret(run_id))}
     headers = httpx.get(f"{url}/headers", headers=ours).json()
     assert headers["Host"] == url.removeprefix("http://")
     assert "x-unlatched-replay" not in {name.lower() for name in headers}
@@ -101,10 +102,10 @@ def test_a_redirect_inside_the_app_works(tiny):
 def test_a_replay_sees_the_original_redirect(tiny):
     # Replays don't follow redirects, and the checks need to know that the app sent one.
     run_id, url = tiny
-    ours = {"X-Unlatched-Replay": sandbox.secret(run_id)}
+    ours = {"X-Unlatched-Replay": request_value(sandbox.secret(run_id))}
     response = httpx.get(f"{url}/elsewhere", headers=ours)
     assert response.status_code == 302
-    assert response.headers["X-Unlatched-Answer"] == ours["X-Unlatched-Replay"]
+    assert response.headers["X-Unlatched-Answer"] == sandbox.secret(run_id)
 
 
 # --- The app can't get out --------------------------------------------------

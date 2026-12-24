@@ -18,6 +18,7 @@ import pytest
 from conftest import docker, docker_objects
 
 from unlatched import sandbox
+from unlatched.addon import request_value
 from unlatched.compose import LABEL, build_sandbox
 from unlatched.sandbox import SandboxError
 
@@ -37,14 +38,28 @@ def test_any_other_address_on_the_bridge_is_a_problem(address):
     assert sandbox.reachable_addresses([LINK_LOCAL, address]) == [address["local"]]
 
 
+@pytest.fixture
+def hosts(monkeypatch, tmp_path):
+    file = tmp_path / "hosts"
+    file.write_text(
+        "127.0.0.1 localhost\n127.0.1.1\tmy-pc.lan my-pc # comment\n\nodd line\n"
+        "::1 localhost ip6-localhost\n0.0.0.0 Blocked.example.com\n192.168.1.5 nas\n"
+    )
+    monkeypatch.setattr(sandbox, "HOSTS", file)
+
+
 @pytest.mark.parametrize(
     "image",
     [
         *("127.0.0.1:5000/a:1", "localhost/a", "localhost:5000/a", "192.168.1.1/admin/restart"),
-        *("127.1:80/a", "0x7f.1/a", "[::1]:5000/a", "LOCALHOST:1/a"),
+        *("127.1:80/a", "0x7f.1/a", "[::1]:5000/a", "LOCALHOST:1/a", "LOCALHOST/a"),
+        *("localhost.localdomain/a", "a.localhost.localdomain:5000/a"),
+        # Names from the file with names of this computer. Docker takes one with capitals for a
+        # server, also without a port.
+        *("ip6-localhost:5000/a", "IP6-LOCALHOST/a", "my-pc:5000/a", "blocked.example.com/a"),
     ],
 )
-def test_an_image_is_never_downloaded_from_an_address(monkeypatch, image):
+def test_an_image_is_never_downloaded_from_an_address(monkeypatch, hosts, image):
     # Docker would send requests there, and it can be a router or an app at home.
     commands = []
 
@@ -62,9 +77,14 @@ def test_an_image_is_never_downloaded_from_an_address(monkeypatch, image):
 
 
 @pytest.mark.parametrize(
-    "image", ["nginx", "nginx:1", "me/app:1", "ghcr.io/me/app", "nas.example.com:5000/app", "1/a"]
+    "image",
+    [
+        *("nginx", "nginx:1", "me/app:1", "ghcr.io/me/app", "nas.example.com:5000/app", "1/a"),
+        *("nas:5000/app", "comment:5000/app"),
+        "ip6-localhost/app",  # without a port, this is a name on Docker Hub
+    ],
 )
-def test_an_image_from_a_registry_with_a_name_is_downloaded(monkeypatch, image):
+def test_an_image_from_a_registry_with_a_name_is_downloaded(monkeypatch, hosts, image):
     commands = []
 
     def run(args, **options):
@@ -459,10 +479,13 @@ class Listener:
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                listener.seen.append(self.headers.get("X-Unlatched-Replay"))
+                sent = self.headers.get("X-Unlatched-Replay")
+                listener.seen.append(sent)
                 more = len(listener.answers) > 1
                 status, headers = listener.answers.pop(0) if more else listener.answers[0]
                 self.send_response_only(status)
+                if headers == "everything back":
+                    headers = {**self.headers, "X-Unlatched-Answer": sent}
                 for name, value in headers.items():
                     self.send_header(name, value)
                 self.end_headers()
@@ -498,16 +521,23 @@ def wait(monkeypatch):
 
 @pytest.mark.parametrize("status", [200, 302, 401, 404, 500])
 def test_the_app_is_ready_with_the_first_answer_through_our_proxy(wait, status):
-    assert wait(NOT_YET, (503, OURS), (status, OURS)) == ["s3cret"] * 3
+    assert wait(NOT_YET, (503, OURS), (status, OURS)) == [request_value("s3cret")] * 3
 
 
 @pytest.mark.parametrize(
-    "headers", [{}, {"X-Unlatched-Answer": "wrong"}, {"Server": "mitmproxy 12.3.2"}]
+    "headers",
+    [{}, {"X-Unlatched-Answer": "wrong"}, {"Server": "mitmproxy 12.3.2"}, "everything back"],
 )
 def test_another_program_on_our_port_is_never_the_app(wait, headers):
     # If our proxy stops, its port is free for everyone.
     with pytest.raises(SandboxError, match="another program"):
         wait(NOT_YET, (200, headers))
+
+
+def test_we_can_see_if_our_own_proxy_still_runs(monkeypatch):
+    for states, runs in (["running"], True), (["exited"], False), (["dead"], False), ([], False):
+        monkeypatch.setattr(sandbox, "_states", lambda run_id, name, now=states: now)
+        assert sandbox.proxy_runs("0123456789ab") == runs
 
 
 def test_a_proxy_that_never_gets_an_answer_is_not_ready(wait):

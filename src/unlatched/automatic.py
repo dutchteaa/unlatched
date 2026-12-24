@@ -24,7 +24,7 @@ import httpx
 from unlatched import sandbox
 from unlatched.addon import browser_value
 from unlatched.compose import APP_NETWORK, LABEL, PROXY_PORT, PROXY_SERVICE
-from unlatched.replay import TimeLimit
+from unlatched.replay import TIME_IS_UP, TimeLimit
 from unlatched.sandbox import SandboxError, run_dir
 
 SCRIPT = Path(__file__).with_name("browser.py")
@@ -235,6 +235,7 @@ class AutomaticBrowser:
     ):
         self.limit = limit or TimeLimit()
         self.name = f"unlatched-{run_id}-browser"
+        dns = sandbox.dns_address(run_id)
         self.config = {
             # This container has a localhost of its own, so there an app can have the address
             # that it needs. On this machine, the live app can be on that port.
@@ -243,6 +244,7 @@ class AutomaticBrowser:
             "container_ports": container_ports or {},  # to name the right one if it can't get in
             "proxy": proxy_address(run_id),
             "proxy_port": PROXY_PORT,
+            "network": str(dns.network),
             "canary": canary,
             "not_recorded": browser_value(sandbox.secret(run_id)),
             "password": f"Unlatched-{secrets.token_hex(6)}-7",
@@ -257,7 +259,7 @@ class AutomaticBrowser:
             # Only the app's network: pages in this browser can't reach the internet or the host.
             *("--network", f"unlatched-{run_id}_{APP_NETWORK}"),
             # Docker doesn't pass on questions from that network, but don't depend on that alone.
-            *("--dns", str(sandbox.dns_address(run_id).ip), "--dns-search", "."),
+            *("--dns", str(dns.ip), "--dns-search", "."),
             *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
             *("--memory", "2g", "--shm-size", "512m", "--pull", "never"),
             *("--pids-limit", "4096"),  # programs and threads together
@@ -279,6 +281,8 @@ class AutomaticBrowser:
         self.contacted: set[str] = set()  # other servers that the pages load something from
         self.asked: set[str] = set()  # the ones in `places` that the pages asked for
         self.not_loaded: set[str] = set()  # what the pages asked for with https:// on our address
+        self.not_reached: set[str] = set()  # what they asked straight from a container
+        self.broken = ""  # why this browser is gone
 
     def __enter__(self):
         with self.log.open("w") as log:
@@ -315,19 +319,25 @@ class AutomaticBrowser:
         self.close()
 
     def do(self, command: str, timeout: float = 300, **values) -> dict:
-        """Run one command. The answer always has `ok`, and `why` if it did not work."""
+        """Run one command. The answer always has `ok`, and `why` if it did not work.
+
+        It has `broken` if that is our own problem, and not something that the app doesn't have.
+        """
         if command == "start over":
             self.steps.clear()
         answer = self._send({"do": command, **values}, timeout)
         self.contacted.update(answer.pop("contacted", []))
         self.asked.update(answer.pop("asked", []))
         self.not_loaded.update(answer.pop("not_loaded", []))
+        self.not_reached.update(answer.pop("not_reached", []))
         # The app wanted a new password for this account, so it now has ours.
         self.user = answer.pop("changed", self.user)
         self.names = answer.pop("names", self.names)
         return answer
 
     def _send(self, message: dict, timeout: float) -> dict:
+        if self.broken:
+            return {"ok": False, "why": self.broken, "broken": True}
         try:
             self.process.stdin.write(json.dumps(message) + "\n")
             self.process.stdin.flush()
@@ -335,17 +345,20 @@ class AutomaticBrowser:
         except queue.Empty:
             # A late answer would look like the one to the next command. And this browser would
             # still use the app, while we think that it is someone else.
-            self.limit.cut_short |= not self.limit.left
+            if not self.limit.left:
+                self.limit.stop(TIME_IS_UP)
             self.remove()
-            why = "the automatic browser stopped, because it took too long"
-            return {"ok": False, "why": self.limit.why(why)}
+            return self._gone("the automatic browser stopped, because it took too long")
         except (OSError, ValueError):  # it is gone, or we stopped it ourselves
             line = ""
         if not line:
             details = self.log.read_text()[-500:].strip()
-            why = f"the automatic browser stopped. {details}".strip()
-            return {"ok": False, "why": self.limit.why(why)}
+            return self._gone(f"the automatic browser stopped. {details}".strip())
         return json.loads(line)
+
+    def _gone(self, why: str) -> dict:
+        self.broken = self.limit.why(why)
+        return {"ok": False, "why": self.broken, "broken": True}
 
     def _read(self) -> None:
         for line in self.process.stdout:

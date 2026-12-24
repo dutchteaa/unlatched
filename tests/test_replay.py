@@ -3,6 +3,7 @@
 import base64
 import gzip
 import re
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,10 +12,11 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER
+from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER, request_value
 from unlatched.classify import Answer, Verdict
 from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, Phase
 from unlatched.replay import (
+    PROXY_STOPPED,
     Replayer,
     Session,
     check_after_logout,
@@ -71,7 +73,7 @@ class App:
                 status, headers, body = page if isinstance(page, tuple) else (200, {}, page)
                 self.send_response_only(status)
                 # Our proxy does this, but not if it had to make the answer itself.
-                ours = self.headers.get(REPLAY_HEADER) == SECRET
+                ours = self.headers.get(REPLAY_HEADER) == request_value(SECRET)
                 if ours and not headers.get("Server", "").startswith("mitmproxy"):
                     self.send_header(ANSWER_HEADER, app.secret)
                 for name, value in headers.items():
@@ -137,7 +139,7 @@ def test_an_app_that_loads_everything_from_its_own_address(web):
     web.pages["/login"] = '<script src="http://localhost:3000/app.js"></script>'
     assert own(web) == "localhost:3000"
     # Without the replay header, these requests would end up in the recording.
-    assert all(headers["x-unlatched-replay"] == SECRET for _, headers in web.seen)
+    assert all(headers["x-unlatched-replay"] == request_value(SECRET) for _, headers in web.seen)
 
 
 def test_an_app_that_only_has_its_address_in_the_settings(web):
@@ -414,7 +416,7 @@ def test_cookies_from_one_answer_are_not_sent_with_the_next(web):
     replayer.get("/b", [])
     [headers] = web.headers_for("/b")
     assert "cookie" not in headers
-    assert headers["x-unlatched-replay"] == SECRET
+    assert headers["x-unlatched-replay"] == request_value(SECRET)
 
 
 def test_a_big_answer_is_cut_off(web):
@@ -731,6 +733,12 @@ def test_a_password_that_we_know_is_not_sent_without_a_login(web, written):
     assert verdicts(report) == {"/feed?page=2": Verdict.PROTECTED}
 
 
+def test_an_address_in_the_log_is_not_treated_as_a_password():
+    # Hiding it would take the address out of the finding about it.
+    logged = ["/api/notes/12", "http://127.0.0.1:4000/x", "HTTPS://a.example"]
+    assert private_passwords([("", text) for text in logged]) == set()
+
+
 def test_simple_words_are_not_treated_as_private_passwords():
     words = ["admin", "demo", "test", "changeme", "password", "1234", ""]
     real = ["hunter22", "Walrus-9", "correcthorsebattery"]
@@ -765,7 +773,7 @@ def test_an_answer_that_is_packed_once_is_read_as_usual(web):
 def test_our_proxy_knows_our_requests_by_the_secret(web):
     web.pages["/"] = "hello"
     answer = Replayer(web.url, SECRET).get("/", [])
-    assert web.headers_for("/")[0][REPLAY_HEADER.lower()] == SECRET
+    assert web.headers_for("/")[0][REPLAY_HEADER.lower()] == request_value(SECRET)
     assert not answer.header(ANSWER_HEADER)
 
 
@@ -781,6 +789,16 @@ def test_an_answer_from_another_program_stops_the_run(web, answer, secret):
     assert len(web.headers_for("/")) == 1
 
 
+def test_a_program_that_sends_back_what_it_gets_is_not_our_proxy(web):
+    def back(request):
+        sent = {**request.headers, ANSWER_HEADER: request.headers[REPLAY_HEADER]}
+        return 200, {"Server": "x", **sent}, CANARY
+
+    web.pages["/"], web.secret = back, ""
+    with pytest.raises(SandboxError, match="Another program"):
+        Replayer(web.url, SECRET, pause=0).get("/", [COOKIE])
+
+
 def test_a_proxy_that_is_gone_stops_the_run(web):
     web.server.shutdown()
     web.server.server_close()
@@ -793,6 +811,22 @@ def test_an_error_of_the_proxy_itself_is_never_a_result(web):
     web.pages["/"] = 502, {"Server": "mitmproxy 1.0"}, CANARY
     assert Replayer(web.url, SECRET, pause=0).get("/", []) is None
     assert len(web.headers_for("/")) == 3
+
+
+@pytest.mark.parametrize("copies_the_error", [True, False])
+def test_no_answer_only_counts_if_our_own_proxy_still_runs(web, copies_the_error):
+    def hangs_up(request):
+        request.close_connection = True
+        request.connection.shutdown(socket.SHUT_RDWR)
+        return 200, {}, ""
+
+    web.pages["/"] = (502, {"Server": "mitmproxy 1.0"}, "") if copies_the_error else hangs_up
+    replayer = Replayer(web.url, SECRET, pause=0, proxy_runs=lambda: False)
+    with pytest.raises(SandboxError, match="proxy of the sandbox stopped"):
+        replayer.get("/", [COOKIE])
+    assert len(web.headers_for("/")) == 1  # another program has the port, so don't go on
+    assert replayer.limit.not_complete == [PROXY_STOPPED]
+    assert Replayer(web.url, SECRET, pause=0, proxy_runs=lambda: True).get("/", []) is None
 
 
 def test_an_app_can_have_the_same_error_as_the_proxy(web):

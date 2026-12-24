@@ -42,6 +42,11 @@ class Answer:
         return "\n".join([self.header("Location"), self.header("Content-Disposition"), body])
 
     @property
+    def packed_twice(self) -> bool:
+        """Then `body` is not unpacked, so we can't read it."""
+        return "," in self.header("Content-Encoding")
+
+    @property
     def ok(self) -> bool:
         return 200 <= self.status < 300
 
@@ -170,11 +175,12 @@ def came_with_the_app(answer: Answer, started: float) -> bool:
 
 def is_listing(answer: Answer) -> bool:
     """Recognise the page a web server makes when a folder has no page of its own."""
-    # Both are at the top. Without these limits, an app can keep us busy for hours.
-    text = answer.text[:100_000]
     title = r"<(title|h1)>\s*(index of|directory listing|listing directory|directory:)\s"
-    parent = r"<a [^<>]*href=\"?(\.\./?\"|[^<>]{0,500}>\s*parent directory)"
-    return answer.ok and any(re.search(p, text, re.IGNORECASE) for p in (title, parent))
+    # Two patterns, because one for both is slow if a tag has many times `href=` in it.
+    parent = r"<a [^<>]*href=\"?\.\./?\""
+    by_name = r"<a (?=[^<>]*href=)[^<>]*>\s*parent directory"
+    patterns = (title, parent, by_name)
+    return answer.ok and any(re.search(p, answer.text, re.IGNORECASE) for p in patterns)
 
 
 # --- Results ----------------------------------------------------------------
