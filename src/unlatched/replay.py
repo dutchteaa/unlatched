@@ -16,7 +16,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
-from unlatched.addon import REPLAY_HEADER
+from unlatched.addon import HTTPS_HEADER, REPLAY_HEADER
 from unlatched.classify import (
     REDIRECTS,
     Answer,
@@ -170,17 +170,18 @@ def find_own_address(
     only shared between ports of the same host. `asked` holds the hosts that the pages asked for.
     """
     ours = replayer.url.netloc.decode()
-    status, page = _start_page(replayer, ours)
-    page += "".join(f"\nhttp://{host}" for host in asked)
-    own = local_address(page, ports) or local_address(settings, ports)
+    status, page, https = _start_page(replayer, ours)
+    page += "".join(f"\nhttp://{host} https://{host}" for host in asked)
+    own = local_address(page, ports, https) or local_address(settings, ports, https)
     if not own and ports and ours not in settings:
-        other = local_address(page, [*others]) or local_address(settings, [*others])
-        own = local_host(other.partition(":")[0], ports[0]) if other else None
+        # We don't know which of these speak HTTPS, so both kinds of addresses count.
+        other = local_address(page, [*others], True) or local_address(settings, [*others], True)
+        own = local_host(other.partition(":")[0], ports[0], https) if other else None
     if not own:
         return None
     # Ask again as if we already use it. If the app still uses ours, we gave it that one in place
     # of its real address, and the one on localhost is for something else.
-    own_status, own_page = _start_page(replayer, own)
+    own_status, own_page, _ = _start_page(replayer, own)
     if ours in own_page or own_status >= 400 > status:
         return None
     return own
@@ -189,26 +190,32 @@ def find_own_address(
 def find_way_out(replayer: Replayer, settings: str, ports: list[int]) -> str | None:
     """Return an address on localhost that this app can send its visitors to, if any.
 
-    In someone's own browser that is not the sandbox, but maybe their real app.
+    In someone's own browser that is not the sandbox, but maybe their real app. That one can have
+    HTTPS in front of it, also if the app itself doesn't speak it.
     """
     page = _start_page(replayer, replayer.url.netloc.decode())[1]
-    return local_address(page, ports) or local_address(settings, ports)
+    return local_address(page, ports, True) or local_address(settings, ports, True)
 
 
-def _start_page(replayer: Replayer, host: str) -> tuple[int, str]:
-    """Return the status and the text that a visitor gets who opens the app as `host`."""
+def _start_page(replayer: Replayer, host: str) -> tuple[int, str, bool]:
+    """Return the status and the text that a visitor gets who opens the app as `host`.
+
+    Also tell if the app itself speaks HTTPS.
+    """
     path, status, text = "/", 599, ""  # an app that doesn't answer refuses this address too
+    https = False
     for _ in range(5):
         answer = replayer.get(path, [("Host", host), ("Accept", "text/html")])
         if answer is None:
             break
         status, text = answer.status, text + answer.text
+        https = bool(answer.header(HTTPS_HEADER))
         # Only follow a redirect inside the app. Another address can be the user's live app.
         target = urlsplit(urljoin(f"http://{host}{path}", answer.header("Location")))
         if status not in REDIRECTS or target.netloc != host:
             break
         path = (target.path or "/") + (f"?{target.query}" if target.query else "")
-    return status, text
+    return status, text, https
 
 
 # --- Which requests, and with what ------------------------------------------

@@ -27,9 +27,11 @@ PROXY_IMAGE = (
     "mitmproxy/mitmproxy@sha256:1287b9c8624fb66542863408db36775f990404ad3963df85557ad430057e7687"
 )
 MAX_FILE_SIZE = 1024 * 1024
-# Mail, SSH, DNS, HTTPS (we talk plain HTTP to the app), message queues and databases.
-NOT_A_WEBSITE = {21, 22, 25, 53, 143, 443, 465, 587, 993, 1433, 1883, 2222, 3306, 5432, 5672}
-NOT_A_WEBSITE |= {6379, 8443, 8883, 9092, 11211, 27017}
+# Mail, SSH, DNS, message queues and databases.
+NOT_A_WEBSITE = {21, 22, 25, 53, 143, 465, 587, 993, 1433, 1883, 2222, 3306, 5432, 5672, 6379}
+NOT_A_WEBSITE |= {8883, 9092, 11211, 27017}
+# Next to another web port of the same container, these almost always have the same pages.
+HTTPS_PORTS = {443, 8443}
 
 # `internal` alone still lets the app reach services on the host through the bridge address.
 ISOLATED_NETWORK = {
@@ -390,7 +392,7 @@ def _suggest(key: str, value: str, own_names: set[str], public: str, own_ports: 
     def replace_url(match: re.Match) -> str:
         scheme, netloc = match["scheme"], match["netloc"]
         host = netloc.rpartition("@")[2].partition(":")[0]
-        if is_local(host) and not local_address(f"{scheme}://{netloc}", own_ports):
+        if is_local(host) and not local_address(f"{scheme}://{netloc}", own_ports, https=True):
             return match[0]
         if scheme.lower() in ("http", "https"):
             return f"http://{public}"
@@ -410,8 +412,8 @@ def _suggest(key: str, value: str, own_names: set[str], public: str, own_ports: 
 # --- The app's own address on localhost --------------------------------------
 
 _LOCAL = re.compile(
-    # With http, or with only `//`. Not https, because we talk plain HTTP to the app.
-    r"(?:\b(?:http|ws):|(?<![\w:\\]))"
+    # With a scheme, or with only `//`.
+    r"(?:\b(?:http|ws)(?P<secure>s)?:|(?<![\w:\\]))"
     # In JSON, a slash can have a backslash in front of it.
     r"(?:\\?/){2}(?P<host>localhost|127\.0\.0\.1)(?::(?P<port>\d+))?(?![\w:-]|\.\w)",
     re.IGNORECASE,
@@ -432,10 +434,15 @@ def other_ports(project: dict, entry: tuple[str, int]) -> dict[int, tuple[str, i
     Some apps have their pages on one port, and an API that those pages use on another one.
     """
     mine = {port for port, container in _published(project) if container == entry}
+    websites = [c for _, c in _published(project) if c[1] not in NOT_A_WEBSITE]
+    has_http = {name for name, port in websites if port not in HTTPS_PORTS}
     return {
         port: container
         for port, container in reversed(_published(project))  # the first one wins
-        if port not in mine and container != entry and container[1] not in NOT_A_WEBSITE
+        if port not in mine
+        and container != entry
+        and container in websites
+        and not (container[1] in HTTPS_PORTS and container[0] in has_http)
     }
 
 
@@ -456,29 +463,35 @@ def _published(project: dict) -> list[tuple[int, tuple[str, int]]]:
 def local_places(project: dict, entry: tuple[str, int]) -> dict[str, tuple[str, int]]:
     """Map each address on localhost, such as `localhost:3000`, to the container behind it."""
     ports = {**dict.fromkeys(own_ports(project, entry), entry), **other_ports(project, entry)}
-    return {
-        local_host(name, port): container
-        for port, container in ports.items()
-        for name in ("localhost", "127.0.0.1")
-    }
+    names = ("localhost", "127.0.0.1")
+    places = {local_host(name, port): c for port, c in ports.items() for name in names}
+    # Port 80 and an https address on port 443 look the same: `localhost`. Port 80 goes first,
+    # unless we open the HTTPS one. Then port 80 is often only there to send people to it.
+    if 443 in ports:
+        for name in names:
+            if name not in places or (ports[443] == entry and entry[1] in HTTPS_PORTS):
+                places[name] = ports[443]
+    return places
 
 
-def local_host(name: str, port: int) -> str:
-    """Write an address the way browsers do, which leave out port 80."""
-    return name if port == 80 else f"{name}:{port}"
+def local_host(name: str, port: int, https: bool = False) -> str:
+    """Write an address the way browsers do, which leave out port 80, or 443 with https."""
+    return name if port == (443 if https else 80) else f"{name}:{port}"
 
 
-def local_address(text: str, ports: list[int]) -> str | None:
+def local_address(text: str, ports: list[int], https: bool = False) -> str | None:
     """Find the address that the app uses for itself, such as `localhost:3000`.
 
     `ports` lists the ports that lead to the app, the best one first. Other ports don't count,
-    because those lead to another part of the app.
+    because those lead to another part of the app. An address with `https://` only counts with
+    `https`, because an app that speaks plain HTTP doesn't answer there.
     """
-    found = [
-        (ports.index(port), local_host(match["host"].lower(), port))
-        for match in _LOCAL.finditer(text)
-        if (port := int(match["port"] or 80)) in ports
-    ]
+    found = []
+    for match in _LOCAL.finditer(text):
+        secure = bool(match["secure"])
+        port = int(match["port"] or (443 if secure else 80))
+        if port in ports and (https or not secure):
+            found.append((ports.index(port), local_host(match["host"].lower(), port, secure)))
     return min(found, key=lambda item: item[0])[1] if found else None
 
 
@@ -503,7 +516,8 @@ def entry_candidates(
     candidates = list(dict.fromkeys(candidates))
     # Leave out what a browser can't open, but only if something else is left.
     pages = [c for c in candidates if c[1] not in NOT_A_WEBSITE]
-    return pages or candidates
+    # HTTPS is often a second way to the same pages, and that is not worth a question.
+    return [c for c in pages if c[1] not in HTTPS_PORTS] or pages or candidates
 
 
 def untested_ports(project: dict, *tested: tuple[str, int]) -> list[str]:
