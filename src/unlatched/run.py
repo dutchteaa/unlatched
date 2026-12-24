@@ -596,7 +596,8 @@ class _Test:
 
 NOT_TESTED = "not tested: "
 CONTAINER = (
-    "the pages load something from the address of a container, and no browser can reach that"
+    "the pages load something from the address of a container, and a browser normally can't "
+    "reach that"
 )
 
 

@@ -783,7 +783,8 @@ class Visitor:
             if not self.https:
                 why += ". If the app has another port for HTTPS, choose that one with --port"
         if self.not_reached:
-            why += f". It needs {min(self.not_reached)}, and no browser can reach a container"
+            place = min(self.not_reached)
+            why += f". It needs {place}, and a browser normally can't reach a container"
         return {"ok": False, "why": why}
 
     def find_a_way_in(self) -> dict:

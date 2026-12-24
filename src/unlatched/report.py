@@ -590,8 +590,8 @@ def _details(report: Report) -> list[str]:
     if report.not_reached:
         lines.append(
             f"Careful: the pages also load {_first(report.not_reached)}. That is the address of a "
-            "container, so your own browser can't reach it either. Look in the settings of the app "
-            "if it should use another address. We did not test what is there"
+            "container, and your own browser normally can't reach that either. Look in the "
+            "settings of the app if it should use another address. We did not test what is there"
         )
     if report.not_complete:
         lines.append(
