@@ -28,7 +28,8 @@ The user answers one question and gets a report. By default, a browser in the sa
 5. Run the logged-out check while the session is still valid. Then sign up a second time, let that account look around, and run the check for other accounts. It needs both sessions, so it also comes before the logout.
 6. **After logout:** log out. Run the logout check.
 7. **As a stranger:** come back without the account, and try to log in with a few well-known logins.
-8. Print the report, save it, and remove everything.
+8. **Login by header:** ask for a few private pages without a login, with headers such as `Remote-User` and `X-Forwarded-For`.
+9. Print the report, save it, and remove everything.
 
 If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. Step 7 and the second account are then "not tested". In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies. Over SSH, show the `ssh -L` command that brings the address to their own computer, instead of listening on another address (rule 5).
 
@@ -82,17 +83,19 @@ src/unlatched/
   replay.py     send requests with, without and with old credentials
   classify.py   decide what a response means (pure functions)
   well_known.py the fixed list of addresses for check 6 (pure functions)
+  login_headers.py the fixed list of headers for check 7 (pure functions)
   compare.py    read an earlier report and compare with it (pure functions)
   report.py     terminal, Markdown and JSON output
 tests/
   apps/leaky/      small app with one bug per check
-  apps/tight/      the same app done right
+  apps/tight/      the same app done right. In trusting.yml, it believes a login header
   apps/awkward/    no bugs, but hard for a browser to use
   apps/setup/      no bugs, needs a setup first and then starts again. In secret.yml,
                    that setup asks for a secret from a file
   apps/lobby/      no bugs, wants a new password first and hides if you are logged in
   apps/homebound/  only works on its own address on localhost
   apps/apart/      a page, an API on another port, and two ports that the pages don't use
+  apps/homemade/   a tiny app built from a Dockerfile, with no `image:` line
   apps/tiny/       for the tests of the sandbox and the recorder
   data/            an earlier report on `leaky`, for the tests of `--compare`
 docs/plans/        ideas that were worked out first, and what became different
@@ -147,7 +150,7 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 | Bind mount of an env file (`.env`, `.env.*`, `*.env`, or anything listed in `env_file`) | Never copied, because it holds real secrets (rule 3). New empty volume, with a warning |
 | Any other bind mount | New empty volume, with a warning |
 | `docker.sock`, `privileged`, `cap_add`, `devices`, host network, PID or IPC | Dropped and listed in the report, because the user should know the app asks for them |
-| `build` without `image` | Stop with a clear message. We need a published image |
+| `build` without `image` | Never build (that runs app code with internet access). Look up `<project>-<service>` locally in `parse_compose()`, and pass its `sha256:...` id to Docker so it can never pull a stranger's image with that name from Docker Hub. List the name, date and `.env` warning; if missing, stop with `docker compose -f ... -p ... build`. The report shows `<project>-<service>` as the name and the id as the digest |
 | Any other key | Dropped and listed |
 
 **Addresses of the real app.** `environment` can contain the user's own address, such as `APP_URL=https://cloud.example.com`, and the app may then redirect the browser to the live app. Show these values before starting and ask for a replacement. The addon also blocks redirects to any other host and says so.
@@ -266,6 +269,17 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - The list is fixed and users can't add to it. An address gets in if it belongs to a tool or framework that many apps use, never because one app has it (rule 8).
 - Show it on its own line, and don't add it to the number of requests we tested. These are easy, and would make a run look more complete than it was.
 
+### 7. Login by header
+
+Some apps trust a reverse proxy in front of them to do the login, and believe a header such as `Remote-User` or `X-Forwarded-For`. At the very end of the run, ask up to 5 private pages from check 1 that had the canary (preferring pages where the canary isn't in the address), without a login or session headers:
+
+- First ask each page with no extra headers; skip it if the canary already comes back.
+- Send the 8 user/email headers (`Remote-User`, `X-Remote-User`, `X-Forwarded-User`, `X-Forwarded-Preferred-Username`, `X-Forwarded-Email`, `X-Auth-Request-User`, `X-Auth-Request-Email`, `X-WebAuth-User`) together for each name and email of the test account and for `admin` (no email headers for `admin`). With `--manual`, we don't know the account name, so only `admin` is tried.
+- Separately, send `X-Forwarded-For` and `X-Real-IP` set to `127.0.0.1`, because some apps refuse requests with untrusted place headers.
+- Only the canary (not just repeating the address) counts, and then it is **confirmed**. No review. If a group works on the first page, narrow it down to a single header if one is enough, and reuse that header on the rest.
+- Two separate findings and `--compare` checks: "Anyone can say that they are you" and "Anyone can pretend to be on this computer". With `--manual`, the name check says `not accepted for admin, the only name that we tried` and never marks an earlier finding "gone".
+- The list in `login_headers.py` is fixed and users can't add to it (rule 8). Pages that don't answer or return 429 don't count as tried. The account name is in the finding and its `curl` command (also from `--user`), because the command needs it.
+
 ## Report
 
 - Confirmed findings first, then review. Each has a plain title, why it matters in one or two sentences, and a `curl` command to reproduce it. One command can't fill in a form, so the findings of check 4 say what to do in a private window instead.
@@ -289,7 +303,7 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - A finding is only **gone** if we asked for that address again and it was closed. Otherwise it is **not tested this time**. Never say that a problem is solved because the browser didn't come across the page.
 - A review that is confirmed now is new. The other way around is the same, because we already knew that the address is open.
 - Say which images changed since the earlier run. Compare their digest, because the name stays the same after an update.
-- If the earlier run didn't test the address of a new finding, say so: then it may not come from the update.
+- If the earlier run didn't test the address or the whole check of a new finding, say so: then it may not come from the update.
 - Raise `format` in the JSON when older reports can't be read the same way anymore. Refuse other formats with a clear message and exit code `2`, before anything starts.
 
 ## Testing
