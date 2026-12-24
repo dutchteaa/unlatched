@@ -20,12 +20,23 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          # The newest one that this action has a checksum for.
+          version: "0.13.12"
+          require-checksums: true
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest -m "not docker"
-      - run: uv build
+      - name: Build the package with the tools in uv.lock
+        run: |
+          # Not in this folder, because then the list would be in the package.
+          uv export --locked --only-group build --no-emit-project --output-file "$RUNNER_TEMP/tools.txt"
+          uv build --build-constraints "$RUNNER_TEMP/tools.txt" --require-hashes
+      - name: Build it again, and check that the files are the same
+        run: |
+          uv build --build-constraints "$RUNNER_TEMP/tools.txt" --require-hashes --out-dir "$RUNNER_TEMP/again"
+          diff -r dist "$RUNNER_TEMP/again"
 
   docker:
     runs-on: ubuntu-latest
@@ -43,6 +54,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # The newest one that this action has a checksum for.
+          version: "0.13.12"
+          require-checksums: true
       - run: uv sync --locked
       - run: docker version
       - name: Download the automatic browser

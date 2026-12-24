@@ -33,6 +33,8 @@ unlatched = "unlatched.cli:app"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]
+# What builds the package. With this, uv.lock has a hash of all of them, and the workflows use those.
+build = ["hatchling"]
 
 [build-system]
 requires = ["hatchling"]
