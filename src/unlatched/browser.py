@@ -45,6 +45,9 @@ GO_AWAY = re.compile(
     r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close|dismiss)\b", re.I
 )
 NOT_SEND = re.compile(r"cancel|back|show|hide|forgot|help|language|theme", re.I)
+# A field for the code that some apps want in their setup, but not for a postal code.
+CODE = re.compile(r"secret|token|code", re.I)
+OTHER_CODE = re.compile(r"post|zip|country|\barea|phone|currency|language|promo|coupon", re.I)
 
 LOGIN_PATHS = ("/login", "/signin", "/auth/login", "/user/login", "/admin", "/account/login")
 SIGNUP_PATHS = ("/signup", "/register", "/setup", "/install", "/auth/register", "/auth/signup")
@@ -158,6 +161,7 @@ class Visitor:
         self.user = "unlatched"
         self.email = "unlatched@example.com"
         self.full_name = "unlatched test"
+        self.setup_code = ""  # what the app saved in a file, for whoever does its setup
         self.taken = set()  # names that someone before us used
         self.sign_up_page = self.login_page = None  # where we found them
         self.given_logins = config["given_logins"]  # from --user, or from the compose file
@@ -335,6 +339,17 @@ class Visitor:
             url.removeprefix(self.base) or "/" if (url + "/").startswith(self.base + "/") else url
         )
 
+    def asks_for_code(self) -> bool:
+        return any(info["visible"] and self.is_for_code(info) for info, _ in self.fields())
+
+    def asks_for_our_code(self) -> bool:
+        return bool(self.setup_code) and self.asks_for_code()
+
+    def is_for_code(self, info: dict) -> bool:
+        kinds = ("text", "password", "textarea", "tel", "number")
+        name = info["name"]
+        return info["kind"] in kinds and bool(CODE.search(name) and not OTHER_CODE.search(name))
+
     def time_left(self) -> bool:
         return time.monotonic() < self.deadline
 
@@ -379,6 +394,8 @@ class Visitor:
                     or (user and kind in ("text", "email", "password"))
                 ):
                     value = self.value_for(kind, name, text, user, password)
+                    if self.setup_code and not user and self.is_for_code(info):
+                        value = self.setup_code
                     if value is not None:
                         field.fill(value, timeout=1000)
                         filled += 1
@@ -458,8 +475,10 @@ class Visitor:
         self.open("/")
         return {"ok": True}
 
-    def start_over(self, address: str | None) -> dict:
+    def start_over(self, address: str | None, setup_code: str) -> dict:
         """Become a new visitor, and open the app on this address from now on, if there is one.
+
+        With a setup code, this is the visitor who may do the setup.
 
         A browser keeps files, and then only asks if they are still the same. After the first look
         it would not really load them anymore, and then they don't count as public.
@@ -468,6 +487,7 @@ class Visitor:
         if address:
             self.config["address"] = address
             self.base = f"http://{address}"
+        self.setup_code = setup_code
         self.context = self.new_context()
         self.page = self.context.new_page()
         self.waiting.clear()
@@ -531,6 +551,8 @@ class Visitor:
         if not answer["ok"] and self.missing:
             needs = ", ".join(sorted(self.missing))
             answer["why"] += f". Its pages also need {needs}, which is not in the compose file"
+        # The app itself can also have forms that ask for a code, and those would save this one.
+        self.setup_code = ""
         return answer
 
     def find_a_way_in(self) -> dict:
@@ -549,6 +571,12 @@ class Visitor:
                 return {"ok": True, "how": f"logged in with the well-known login {user}/{password}"}
         if self.logged_in():
             return {"ok": True, "how": "got in"}
+        if self.asks_for_code() and not self.find(LOG_IN):
+            why = "found no login page, but a field for a secret or code that we don't have"
+            return {
+                "ok": False,
+                "why": f"{why}. If its setup needs one, its log may say where it is",
+            }
         if not self.passwords() and not self.find(LOG_IN):
             return {"ok": False, "why": "found no login or sign-up page"}
         return {"ok": False, "why": "could not create an account or log in"}
@@ -642,6 +670,8 @@ class Visitor:
             self.send(root, sign_up=True)
 
     def in_setup(self) -> bool:
+        if self.asks_for_our_code():
+            return True
         return bool(SETUP.search(f"{self.page.title()} {urlsplit(self.page.url).path}"))
 
     def finish_setup(self):
@@ -669,7 +699,7 @@ class Visitor:
         return any(self.open(path) and self.is_sign_up() for path in SIGNUP_PATHS)
 
     def is_sign_up(self) -> bool:
-        if self.passwords() > 1:
+        if self.passwords() > 1 or self.asks_for_our_code():
             return True
         # The first page of a setup often only asks for a language, or to choose something first.
         if self.in_setup():

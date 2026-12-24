@@ -241,6 +241,16 @@ def test_credentials_are_removed_from_the_address(path, clean):
     assert without_credentials(path, secrets={"s1secret"}) == clean
 
 
+def test_the_setup_code_counts_as_a_credential(web):
+    # A stranger doesn't know it, so an address that only works with the code is not a leak.
+    web.pages["/a?by=c0de-1234&b=1"] = "mine"
+    report = check(web, [get("/a?by=c0de-1234&b=1", COOKIE)], setup_code="c0de-1234")
+    assert list(verdicts(report)) == ["/a?b=1"]
+    with_code = web.headers_for("/a?by=c0de-1234&b=1")
+    assert with_code
+    assert all("cookie" in headers for headers in with_code)
+
+
 def test_the_login_of_music_apps_is_removed_from_the_address():
     # Many music apps share an API that has the login in every address.
     path = "/rest/picture?u=me&t=0123456789abcdef&s=a1b2c3&id=7&f=json"

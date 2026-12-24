@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx
 
+from unlatched import sandbox
 from unlatched.compose import APP_NETWORK, LABEL, PROXY_PORT, PROXY_SERVICE
 from unlatched.sandbox import SandboxError, run_dir
 
@@ -132,6 +133,47 @@ def logins_from_logs(logs: str) -> list[tuple[str, str]]:
         if secret:
             logins.append((user, secret[1]))
     return logins[-4:]
+
+
+@dataclass(frozen=True)
+class SetupCode:
+    """A code that the app wants to see in its setup, to know that you can look inside it."""
+
+    code: str = ""  # empty: we know of none
+    container: str = ""
+    path: str = ""
+
+
+def find_setup_code(run_id: str) -> SetupCode:
+    """Look for a file with a code for the setup. The log of the app has to name it."""
+    for container, _ in sandbox.app_containers(run_id):
+        for path in code_files_from_logs(sandbox.container_log(container, lines=2000)):
+            code = sandbox.read_secret(run_id, container, path)
+            # Anything else than one word is another kind of file.
+            if code and re.fullmatch(r"[!-~]{6,200}", code):
+                return SetupCode(code, container, path)
+    return SetupCode()
+
+
+def code_files_from_logs(logs: str) -> list[str]:
+    """Return the files that can hold a code for the setup, according to this log.
+
+    Apps have other secrets in files too, such as the key for their sessions. So the text also has
+    to be about a setup or a first start. A path that doesn't exist does no harm.
+    """
+    setup = (
+        r"set[ _-]?up|install|\bfirst\b|\binitial\b|bootstrap|activat|claim|unlock|one[ _-]?time"
+    )
+    # What is left of a color, such as `[0m`, can stand right before the path.
+    lines = re.sub(r"\[[\d;]*m", "", logs).splitlines()
+    # Often it is one line, but the path can also be on the next one.
+    pairs = [f"{line} {after}" for line, after in zip(lines, lines[1:], strict=False)]
+    paths = []
+    for text in lines + pairs:
+        if re.search(r"secret|token|code", text, re.I) and re.search(setup, text, re.I):
+            # Not a part of a link, or of a path that doesn't start at the top.
+            paths += re.findall(r"(?<![\w./~])(?:/[\w.@+-]+)+", text, re.ASCII)
+    return list(dict.fromkeys(path.rstrip(".") for path in paths))[:10]
 
 
 @dataclass(frozen=True)

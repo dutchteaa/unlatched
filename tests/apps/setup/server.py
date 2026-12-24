@@ -3,19 +3,30 @@
 The setup asks to choose a database, and its button only works after that. Then the app is gone for
 a moment, because it starts again. After that, one form has both a button to log in and a button to
 sign up.
+
+With SECRET_FILE, it first asks for a secret that it saved in that file. This proves that you can look
+inside the container, so a stranger can't do the setup before you.
 """
 
+import os
 import re
 import secrets
 import threading
 import time
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs
 
 USERS, SESSIONS, LISTS = {}, {}, []
 database = None
+secret_file = Path(os.environ["SECRET_FILE"]) if "SECRET_FILE" in os.environ else None
+secret = secrets.token_urlsafe(24) if secret_file else ""
+locked = bool(secret)
 
+LOCKED = """<h1>Welcome</h1><p>Look in the log to see where the secret is.</p>
+<form method="post" action="/unlock">
+<input type="password" name="secret" placeholder="Secret"><button>Continue</button></form>"""
 SETUP = """<h1>Welcome</h1><p>Where should this app keep its data?</p>
 <form method="post" action="/setup/database">
 <input type="radio" id="small" value="file"><label for="small">One file</label>
@@ -42,7 +53,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         number = re.fullmatch(r"/lists/(\d+)", self.path)
-        if self.path == "/setup/database" and not database:
+        if locked:
+            self.answer(LOCKED)
+        elif self.path == "/setup/database" and not database:
             self.answer(SETUP)
         elif not database:
             self.go("/setup/database")
@@ -50,19 +63,31 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(WELCOME)
         elif self.path == "/":
             links = [f'<p><a href="/lists/{n}">{escape(t)}</a></p>' for n, t in enumerate(LISTS)]
+            if secret:
+                links.append(f'<p><a href="/ready/{secret}">Your app is ready</a></p>')
             self.answer(HOME.format(lists="".join(links)))
         elif not self.user():
             self.go("/")
         elif number and int(number[1]) < len(LISTS):
             self.answer(f"<h1>{escape(LISTS[int(number[1])])}</h1>")
+        elif secret and self.path == f"/ready/{secret}":
+            self.answer("<h1>What to do next</h1>")
         else:
             self.answer("Not found", 404)
 
     def do_POST(self):
-        global database
+        global database, locked
         form = parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
         email, password = (form.get(name, [""])[0] for name in ("email", "password"))
         cookie = None
+        if locked:
+            if form.get("secret") != [secret]:
+                self.answer(LOCKED, 403)
+                return
+            locked = False
+            secret_file.unlink()  # it only works once
+            self.go("/")
+            return
         if self.path == "/setup/database" and not database:
             database = "file"
             self.answer("Making the database. This can take a moment.")
@@ -96,6 +121,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+
+if locked:
+    secret_file.write_text(f"{secret}\n")
+    print(f"To complete the setup, use the secret stored in {secret_file}.")
 
 ThreadingHTTPServer.allow_reuse_address = True
 while True:

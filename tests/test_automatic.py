@@ -23,7 +23,10 @@ from conftest import CANARY, FakePerson, address, docker, docker_objects, eventu
 from unlatched import automatic, browser, sandbox
 from unlatched.automatic import (
     AutomaticBrowser,
+    SetupCode,
+    code_files_from_logs,
     download_packages,
+    find_setup_code,
     logins_from_compose,
     logins_from_logs,
 )
@@ -31,6 +34,7 @@ from unlatched.classify import Verdict
 from unlatched.compare import compare, load_report
 from unlatched.compose import LABEL
 from unlatched.record import Contacted
+from unlatched.report import to_json, to_markdown, to_text
 from unlatched.run import ByBrowser, CannotEnter, Options, Parts, run_app
 from unlatched.sandbox import SandboxError
 
@@ -195,7 +199,8 @@ class LateBrowser:
 @pytest.mark.parametrize("works", [True, False])
 def test_a_login_that_needs_another_part_is_tried_once_more(monkeypatch, works):
     parts = object.__new__(Parts)
-    parts.own, parts.wait_for = None, lambda asked: sorted(asked)
+    parts.own, parts.wait_for, parts.run_id = None, lambda asked: sorted(asked), "r"
+    monkeypatch.setattr("unlatched.run.find_setup_code", lambda run_id: SetupCode())
 
     def find_own(asked):
         first = parts.own is None
@@ -226,9 +231,126 @@ def test_signing_up_is_tried_again_after_a_setup_page():
     visitor.use_filled_in_login = lambda: False
     visitor.sign_up = lambda: steps.append("sign up") or results.pop(0)
     visitor.wait_for_restart = lambda: steps.append("wait")
+    visitor.setup_code = "c0de-1234"
     assert visitor.enter() == {"ok": True, "how": "created an account"}
+    # From now on, a form that asks for a code is a part of the app itself.
+    assert visitor.setup_code == ""
     # Right after its settings, the app can be gone for a moment.
     assert steps == ["sign up", "wait", "sign up"]
+
+
+# --- A code for the setup ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        "Complete setup with the secret stored in /data/setup-code.",
+        "Setup token written to '/data/setup-code'",
+        '{"msg":"one-time code saved","file":"/data/setup-code"}',
+        "level=info msg=bootstrapping path=/data/setup-code",
+        # The rest of a color, after `printable` took out the control character.
+        "[32mINFO[0m setup token saved [2mpath=[0m/data/setup-code",
+        "Use the code in this file to finish the installation:\n    /data/setup-code\n",
+        # Other apps' secrets are not for the setup.
+        "Session secret saved in /data/session\nready\nFirst start, token is in /data/setup-code",
+    ],
+)
+def test_the_file_with_a_setup_code_is_found_in_the_log(log):
+    assert code_files_from_logs(f"starting\n\n{log}\n\nlistening on :80") == ["/data/setup-code"]
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        "Session secret saved in /data/session-secret",
+        "Reading the setup from /etc/app.conf",
+        "Open http://localhost:8000/setup?token=abc to start",
+        "The setup token is in data/token, ./data/token or ~/data/token",
+        "The setup stopped with code 0",
+        "",
+    ],
+)
+def test_other_files_in_the_log_are_not_a_setup_code(log):
+    assert code_files_from_logs(log) == []
+
+
+def test_a_long_log_does_not_lead_to_endless_reading():
+    logs = "\n".join(f"setup token: /data/{number}" for number in range(100))
+    assert len(code_files_from_logs(logs)) == 10
+
+
+def test_only_a_file_with_one_word_is_a_setup_code(monkeypatch):
+    files = {"/a": None, "/b": "two words", "/c": "one\ntwo", "/d": "short", "/e": "c0de-1234"}
+    monkeypatch.setattr(
+        sandbox, "app_containers", lambda run_id: [("db-1", "db"), ("web-1", "web")]
+    )
+    logs = {"db-1": "ready", "web-1": f"setup codes: {' '.join(files)}"}
+    monkeypatch.setattr(sandbox, "container_log", lambda container, lines: logs[container])
+    monkeypatch.setattr(sandbox, "read_secret", lambda run_id, container, path: files[path])
+    assert find_setup_code("r") == SetupCode("c0de-1234", "web-1", "/e")
+    files["/e"] = None
+    assert find_setup_code("r") == SetupCode()
+
+
+def field(name, kind="text", **values):
+    info = {"name": name, "kind": kind, "visible": True, "search": False, "empty": True}
+    return {**info, "value": "", **values}
+
+
+@pytest.mark.parametrize(
+    ("info", "expected"),
+    [
+        (field("setup_token"), True),
+        (field("Secret", "password"), True),
+        (field("One-time code", "number"), True),
+        (field("password", "password"), False),
+        (field("postal code"), False),
+        (field("country-code", "tel"), False),
+        (field("token", "checkbox"), False),
+    ],
+)
+def test_fields_that_ask_for_a_setup_code(info, expected):
+    assert object.__new__(browser.Visitor).is_for_code(info) == expected
+
+
+@pytest.mark.parametrize("code", ["c0de-1234", ""])
+def test_the_setup_code_only_goes_in_the_field_that_asks_for_it(code):
+    filled = {}
+    visitor = object.__new__(browser.Visitor)
+    visitor.setup_code, visitor.password, visitor.user, visitor.taken = code, "p", "me", set()
+
+    def control(name):
+        return SimpleNamespace(fill=lambda value, timeout: filled.update({name: value}))
+
+    infos = field("user"), field("secret", "password"), field("password", "password")
+    visitor.fields = lambda root: [(info, control(info["name"])) for info in infos]
+    visitor.fill(None, "text")
+    assert filled == {"user": "me", "secret": code or "p", "password": "p"}
+
+
+def test_a_setup_code_that_we_do_not_have_is_explained():
+    visitor = object.__new__(browser.Visitor)
+    visitor.given_logins, visitor.common_logins, visitor.only_given = [], [], False
+    visitor.use_filled_in_login = visitor.create_account = visitor.logged_in = lambda: False
+    visitor.find, visitor.missing = lambda pattern: None, set()
+    visitor.fields = lambda root=None: [(field("Setup secret", "password"), None)]
+    answer = visitor.enter()
+    assert not answer["ok"]
+    assert "a secret or code that we don't have" in answer["why"]
+    assert "its log may say where it is" in answer["why"]
+
+
+def test_the_setup_code_is_remembered_but_not_shown(monkeypatch):
+    # Some apps remove the file after their setup, but the code can still be in their addresses.
+    found = [SetupCode("c0de-1234", "web-1", "/data/code"), SetupCode()]
+    monkeypatch.setattr("unlatched.run.find_setup_code", lambda run_id: found.pop(0))
+    visitor = ByBrowser(FakePerson(), None, None, SimpleNamespace(run_id="r"))
+    visitor.look_for_setup_code()
+    visitor.look_for_setup_code()
+    assert visitor.setup_code.code == "c0de-1234"
+    assert "/data/code" in visitor.person.screen
+    assert "c0de-1234" not in visitor.person.screen
 
 
 # --- Someone without an account ---------------------------------------------
@@ -337,8 +459,9 @@ def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
     config = {"address": "a", "canary": "c", "password": "ours", "only_given": False}
     config["places"] = []
     first = browser.Visitor(None, {**config, "given_logins": [], "common_logins": []})
-    first.names = ["owner"]
+    first.names, first.setup_code = ["owner"], "c0de-1234"
     guest = first.someone_else()
+    assert guest.setup_code == ""
     assert guest.password != first.password
     assert not {guest.user, guest.email, guest.full_name} & guest.taken
     assert guest.taken == {first.user, first.email, first.full_name, "owner"}
@@ -547,6 +670,29 @@ def test_an_app_that_needs_a_setup_first_is_tested_completely():
     assert report.canary_seen
     assert "the old session stopped working" in report.logout
     assert report.findings == []
+
+
+@pytest.mark.docker
+def test_a_setup_that_asks_for_a_code_from_a_file_is_tested_completely(monkeypatch):
+    found = []
+
+    def find(run_id):
+        found.append(find_setup_code(run_id))
+        return found[-1]
+
+    monkeypatch.setattr("unlatched.run.find_setup_code", find)
+    person = FakePerson(interactive=False)
+    report = run_app(APPS / "setup" / "secret.yml", person)
+    assert "created an account" in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert report.findings == []
+    # This app has the code in one of its addresses, but it may never be in a report.
+    assert ("/ready/<setup-code>", "protected") in {(p.path, p.result) for p in report.pages}
+    code = found[0].code
+    assert len(code) > 20
+    for text in (person.screen, to_text(report), to_markdown(report), to_json(report)):
+        assert code not in text
 
 
 @pytest.mark.docker

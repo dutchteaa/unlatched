@@ -74,7 +74,8 @@ tests/
   apps/leaky/      small app with one bug per check
   apps/tight/      the same app done right
   apps/awkward/    no bugs, but hard for a browser to use
-  apps/setup/      no bugs, needs a setup first and then starts again
+  apps/setup/      no bugs, needs a setup first and then starts again. In secret.yml,
+                   that setup asks for a secret from a file
   apps/homebound/  only works on its own address on localhost
   apps/apart/      a page, and an API on another port
   apps/tiny/       for the tests of the sandbox and the recorder
@@ -139,6 +140,14 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - In someone's own browser this can't work. With `--manual`, suggest the address of the sandbox instead. If the app still uses its own one, warn and ask before the first step.
 - If the pages need a port that isn't in the compose file, say so in the error.
 
+**A code for the setup.** Some apps ask for a secret, token or code before anyone can do their setup. They save it in a file in their own container, and only their log says where. After the first look at the start page, `automatic.py` searches the logs for such a file, and gives the code to the automatic browser. With `--manual`, show the command that reads it.
+
+- Only a container of the app in this run, and only a file that the log of that same container names. The line, or the one before it, has to be about a setup or a first start: apps have other secrets in files too.
+- Read it with `docker cp`. That runs nothing in the container and never leads outside it, and it says what the file is before it sends it. Only a regular file of up to 1 KB with one word in it counts, so no folders and no links.
+- Never use a text that is also in one of the copied files, because those are the user's own (rule 3). Compare the text and not the path: a link in the container can lead to the same file.
+- The browser only fills it in while it is getting in, and only in a field that asks for a secret, token or code. The stranger and the second account never get it.
+- It is a credential. The logged-out check removes it from addresses, and the report shows `<setup-code>` everywhere. Remember it, because the app can remove the file after its setup.
+
 **Other parts of the app.** Some apps have their pages on one port and an API on another one, and the pages ask for `http://localhost:8000`. All of that goes through the one port of our proxy too: the addon looks at the `Host` header, and sends the request to the container that the compose file has on that port.
 
 - Only ports from the compose file count, and only containers from this run. Never publish a second port on the user's machine.
@@ -198,7 +207,7 @@ The automatic browser does this with new cookies. It signs up before the logout,
 - **Sign-up:** making the first account is how many apps are set up. Only if a second visitor can make one too, it is a finding. Always **review**, because many apps are meant to work that way.
 - **Well-known logins**, such as `admin` / `admin`: **confirmed** if one still works after the setup.
 
-The stranger never uses our own name or password. With those it could end up in our account and look like someone new. If a login works, also try a made-up one: an app that accepts every login has open sign-up, not a well-known login.
+The stranger never uses our own name, password or setup code. With those it could end up in our account and look like someone new. If a login works, also try a made-up one: an app that accepts every login has open sign-up, not a well-known login.
 
 ### 5. Another account
 
