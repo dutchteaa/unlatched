@@ -656,13 +656,17 @@ class Visitor:
         for _, field in for_old[:1]:
             with suppress(Exception):
                 field.fill(old)
+        known = len(self.names)
         self.fill_and_send(root)  # this fills in our own password in the fields that are left
+        # Some apps want a new name too, and that one comes first here.
+        users = list(dict.fromkeys([*self.names[known:], user]))
+        logins = [(name, self.password) for name in users]
         if not self.asks_new_password():
             # The old one doesn't work anymore, and we need this one if we have to start over.
-            self.changed = user
-            self.given_logins = [(user, self.password), *self.given_logins]
+            self.changed = " or ".join(users)
+            self.given_logins = [*logins, *self.given_logins]
         # Some apps want you to log in again after this.
-        return self.got_in() or self.log_in(user, self.password)
+        return self.got_in() or any(self.log_in(*login) for login in logins)
 
     def go_to_login(self) -> bool:
         self.open("/")

@@ -299,6 +299,16 @@ def test_logging_in_again_after_a_new_password():
     assert visitor.typed[2] == {"user": "admin", "password": "ours"}
 
 
+def test_logging_in_again_after_a_new_name_and_password():
+    login = ("user", "password")
+    visitor = FakePages(form(*login), form("user", "new", "confirm"), form(*login))
+    assert visitor.log_in("admin", "first")
+    # The app wanted another name too, so the old one is gone.
+    assert visitor.typed[2] == {"user": "test", "password": "ours"}
+    assert visitor.given_logins == [("test", "ours"), ("admin", "ours")]
+    assert visitor.changed == "test or admin"
+
+
 def test_a_refused_login_next_to_a_sign_up_form_is_not_about_a_new_password():
     page = ("user", "password", "sign up password", "confirm password")
     visitor = FakePages(form(*page), form(*page))
