@@ -9,7 +9,7 @@
 - Saves `unlatched-help.md` when the automatic browser can't get into an app, with the steps it took and without passwords, settings or addresses, so you can share it when asking for help.
 - Refuses a compose file that gives a service, `container_name` or alias the name of one of unlatched's own containers, such as `unlatched-proxy`. Before, a part of the test could go wrong without a warning.
 - The report and the help file are only readable by you, also if there was an older one that others could open.
-- Shows the image of each service before it asks to continue. An image that comes from an address or this computer, such as `localhost:5000/app`, is not downloaded anymore. If you trust it, download it yourself first.
+- Shows the image of each service before it asks to continue. An image that comes from an address or this computer, such as `localhost:5000/app` or `ip6-localhost:5000/app`, is not downloaded anymore. If you trust it, download it yourself first.
 - The sandbox only answers on `127.0.0.1` and `localhost`. Another name for this computer doesn't work anymore. The `ssh -L` command still does.
 - Notices it if another program answers in place of the sandbox, and then stops. The app also can't keep requests out of the test anymore.
 - Every container has limits for memory, programs and logs, so a mistake in an app doesn't stop your whole computer. The limits are wide, so normal apps don't notice them.
@@ -20,6 +20,8 @@
 - Text of an app or a compose file can't look like a line of unlatched itself anymore, in the report or in a question.
 - Shows and saves the report, also if something goes wrong while removing the sandbox. `Ctrl+\` cleans up too.
 - Gives exit code `2` if nobody reads the output anymore, such as with `| head`.
+- Keeps what it already found if something breaks during the test, such as the automatic browser or the sandbox itself. The report says why it is not complete (exit code `2`, unless something was found).
+- Names it if the pages of an app load something from the address of a container. A browser normally can't reach that, so the automatic browser can't either anymore, and that part is not tested.
 
 ## 0.2.4 - 2026-12-24
 
