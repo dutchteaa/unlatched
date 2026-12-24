@@ -455,7 +455,7 @@ class LateBrowser:
         if command == "enter":
             self.asked.add("localhost:8000")
         return {"ok": ok, "why": "no login", "how": "", "setup": False} | dict.fromkeys(
-            ("pages", "made", "uploads", "failed_uploads"), 1
+            ("pages", "made", "uploads", "failed_uploads", "pages_left"), 1
         )
 
 
@@ -642,7 +642,13 @@ def test_uploads_that_fail_are_counted(monkeypatch, works):
     ("uploads", "failed", "expected"), [(0, 0, False), (0, 2, True), (1, 2, False), (3, 0, False)]
 )
 def test_only_an_app_where_every_upload_failed_gets_a_warning(uploads, failed, expected):
-    counts = {"uploads": uploads, "failed_uploads": failed, "pages": 1, "made": 1}
+    counts = {
+        "uploads": uploads,
+        "failed_uploads": failed,
+        "pages_left": False,
+        "pages": 1,
+        "made": 1,
+    }
     answers = {"ok": True, "how": "", "setup": False, **counts}
     inside = SimpleNamespace(do=lambda *_, **__: answers, asked=set())
     parts = SimpleNamespace(own=None, wait_for=lambda _: [], https=lambda: [], run_id="r")

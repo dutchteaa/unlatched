@@ -817,6 +817,14 @@ def test_a_run_that_was_cut_short_is_not_a_clean_result(write):
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_pages_that_we_had_no_time_for_are_mentioned_but_are_no_failure(write):
+    built = report([FINE], pages_left=True)
+    assert "stopped clicking around" in " ".join(write(built).split())
+    assert "clicking around" not in write(report([FINE]))
+    assert not built.incomplete
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_uploads_that_all_failed_are_mentioned(write):
     assert "every upload failed" in write(report([FINE], uploads_failed=True))
     assert "upload failed" not in write(report([FINE]))

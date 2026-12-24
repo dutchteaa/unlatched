@@ -175,6 +175,7 @@ class Report:
     well_known_only_ports: list[str] = field(default_factory=list)  # they only got check 6
     crashed: list[str] = field(default_factory=list)  # parts that stopped with an error
     not_complete: list[str] = field(default_factory=list)  # why a part was not tested
+    pages_left: bool = False  # the browser had no time to open every page
     uploads_failed: bool = False  # the app has a field for files, but no file got in
     https: bool = False  # the part that we opened speaks HTTPS itself
     not_loaded: list[str] = field(default_factory=list)  # https addresses the browser can't open
@@ -228,6 +229,7 @@ def build_report(
     images: list[dict[str, str]],
     crashed: list[str],
     not_complete: Iterable[str] = (),
+    pages_left: bool = False,
     uploads_failed: bool = False,
     https: Iterable[str] = (),
     not_loaded: Iterable[str] = (),
@@ -294,6 +296,7 @@ def build_report(
         well_known_only_ports=well_known_only_ports,
         crashed=crashed,
         not_complete=[*not_complete],
+        pages_left=pages_left,
         uploads_failed=uploads_failed,
         https=url.removeprefix("http://") in https,
         not_loaded=[*not_loaded],
@@ -550,6 +553,11 @@ def _details(report: Report) -> list[str]:
             f"Careful: the test is not complete: {', and '.join(report.not_complete)}. A part of "
             "the app was not tested"
         )
+    if report.pages_left:
+        lines.append(
+            "Careful: the automatic browser stopped clicking around, because the time for that "
+            "was up. It did not open every page. With --manual, you can open more pages yourself"
+        )
     if report.uploads_failed:
         lines.append(
             "Careful: the app has a field for files, but every upload failed. So we don't know who "
@@ -800,6 +808,7 @@ def to_json(report: Report) -> str:
             "well_known_only_ports": report.well_known_only_ports,
             "crashed": report.crashed,
             "not_complete": report.not_complete,
+            "pages_left": report.pages_left,
             "uploads_failed": report.uploads_failed,
             "https": report.https,
             "not_loaded": report.not_loaded,

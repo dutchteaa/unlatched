@@ -20,6 +20,7 @@ from unlatched.automatic import (
     code_files_from_logs,
     logins_from_logs,
 )
+from unlatched.browser import Visitor
 from unlatched.classify import Answer, is_listing, same_page
 from unlatched.compare import Check
 from unlatched.compose import local_address
@@ -498,6 +499,15 @@ def test_a_private_page_that_is_packed_twice_is_not_a_clean_result(
     recorded = {BEFORE: [get("/")], ALICE: [get("/me", COOKIE)]}
     check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
     assert len(replayer.limit.not_complete) == reasons
+
+
+@pytest.mark.parametrize(("seconds", "left"), [(60, False), (0, True)])
+def test_the_browser_says_if_it_had_no_time_for_every_page(seconds, left):
+    visitor = object.__new__(Visitor)
+    visitor.canary, visitor.deadline = CANARY, time.monotonic() + seconds
+    visitor.is_file, visitor.open, visitor.links = (lambda _: False), (lambda _: True), list
+    visitor.visit_pages(["/a", "/b"], create=False, limit=5)
+    assert visitor.pages_left == left
 
 
 def test_a_listing_can_come_after_a_lot_of_other_text():

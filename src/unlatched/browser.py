@@ -228,6 +228,7 @@ class Visitor:
     # The port inside the container for each published port, but not for the one that we open.
     container_ports: dict[str, int] = {}
     sent = ()  # the addresses that got the last form, and their status
+    pages_left = False  # True: there was no time to open every page
     noting = False  # tell each step, for the file that people can share when we can't get in
     https_port = None  # the one of those where the pages send us with https://
     https = ()  # the addresses of the app, such as `localhost:8443`, where it speaks HTTPS itself
@@ -991,6 +992,7 @@ class Visitor:
         # Once more, because the lists now show what we made.
         self.visit_pages([self.start, *seen], create=False, limit=60)
         counts = {"uploads": self.uploads, "failed_uploads": self.failed_uploads}
+        counts["pages_left"] = self.pages_left
         return {"ok": True, "pages": len(seen), "made": self.made, **counts}
 
     def clear_the_way(self):
@@ -1020,6 +1022,8 @@ class Visitor:
             if create:
                 self.create_things(address)
             queue += [link for link in self.links() if link not in seen]
+        if not self.time_left() and any(link not in seen for link in queue):
+            self.pages_left = True
         return seen
 
     def links(self) -> list[str]:
