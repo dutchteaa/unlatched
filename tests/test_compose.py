@@ -607,8 +607,16 @@ def test_https_next_to_http_in_one_container_is_not_another_part(https):
 def test_a_container_that_only_has_https_is_another_part():
     project = project_with(web=published((3000, 3000)), admin=published((9443, 8443)))
     assert other_ports(project, ("web", 3000)) == {9443: ("admin", 8443)}
-    # But never a new question about which one to open.
-    assert entry_candidates(project) == [("web", 3000)]
+    # Either of them can be the app, so only the user can tell.
+    assert entry_candidates(project) == [("web", 3000), ("admin", 8443)]
+
+
+def test_an_app_on_https_is_not_passed_over_for_the_page_of_another_service():
+    # Without the question, the report would be about the page of the database.
+    project = project_with(web=published((443, 443)), dbadmin=published((8080, 8080)))
+    assert entry_candidates(project) == [("web", 443), ("dbadmin", 8080)]
+    assert entry_candidates(project, service="web") == [("web", 443)]
+    assert entry_candidates(project_with(web=published((443, 443)))) == [("web", 443)]
 
 
 def test_an_https_address_without_a_port_leads_to_port_443():

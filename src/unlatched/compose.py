@@ -30,7 +30,7 @@ MAX_FILE_SIZE = 1024 * 1024
 # Mail, SSH, DNS, message queues and databases.
 NOT_A_WEBSITE = {21, 22, 25, 53, 143, 465, 587, 993, 1433, 1883, 2222, 3306, 5432, 5672, 6379}
 NOT_A_WEBSITE |= {8883, 9092, 11211, 27017}
-# Next to another web port of the same container, these almost always have the same pages.
+# Next to another web port of the same service, these almost always have the same pages.
 HTTPS_PORTS = {443, 8443}
 
 # `internal` alone still lets the app reach services on the host through the bridge address.
@@ -434,16 +434,19 @@ def other_ports(project: dict, entry: tuple[str, int]) -> dict[int, tuple[str, i
     Some apps have their pages on one port, and an API that those pages use on another one.
     """
     mine = {port for port, container in _published(project) if container == entry}
-    websites = [c for _, c in _published(project) if c[1] not in NOT_A_WEBSITE]
-    has_http = {name for name, port in websites if port not in HTTPS_PORTS}
+    websites = _websites([container for _, container in _published(project)])
     return {
         port: container
         for port, container in reversed(_published(project))  # the first one wins
-        if port not in mine
-        and container != entry
-        and container in websites
-        and not (container[1] in HTTPS_PORTS and container[0] in has_http)
+        if port not in mine and container != entry and container in websites
     }
+
+
+def _websites(containers: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """Leave out what a browser can't open, and HTTPS next to another web port of one service."""
+    pages = [c for c in containers if c[1] not in NOT_A_WEBSITE]
+    has_http = {name for name, port in pages if port not in HTTPS_PORTS}
+    return [c for c in pages if not (c[1] in HTTPS_PORTS and c[0] in has_http)]
 
 
 def published_ports(project: dict) -> set[int]:
@@ -515,9 +518,7 @@ def entry_candidates(
         candidates = [c for c in candidates if c[1] == port] or [(n, port) for n in services]
     candidates = list(dict.fromkeys(candidates))
     # Leave out what a browser can't open, but only if something else is left.
-    pages = [c for c in candidates if c[1] not in NOT_A_WEBSITE]
-    # HTTPS is often a second way to the same pages, and that is not worth a question.
-    return [c for c in pages if c[1] not in HTTPS_PORTS] or pages or candidates
+    return _websites(candidates) or candidates
 
 
 def untested_ports(project: dict, *tested: tuple[str, int]) -> list[str]:
