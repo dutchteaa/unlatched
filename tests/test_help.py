@@ -151,7 +151,7 @@ def test_an_image_is_only_named_if_it_comes_from_a_public_registry(image, shown)
 FACTS = Facts(
     versions="unlatched 1, Docker 2, Compose 3, x86_64",
     images=[("postgres:16", "sha256:abc")],
-    changed=["ports", "volumes", "x-zebra"],
+    changed=["image", "ports", "volumes", "x-zebra"],
 )
 
 

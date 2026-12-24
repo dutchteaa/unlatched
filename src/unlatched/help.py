@@ -201,8 +201,8 @@ def without_details(reason: str) -> str:
 
 def help_text(facts: Facts, reason: str, steps: list[dict], private: Private) -> str:
     reason = URL.sub(lambda url: private.address(url[0]), without_details(reason))
-    # People can make up keys that start with `x-`.
-    changed = [key for key in facts.changed if not key.startswith("x-")]
+    # People can make up keys that start with `x-`. And the images have their own list.
+    changed = [key for key in facts.changed if not key.startswith("x-") and key != "image"]
     lines = [
         facts.versions,
         "",
