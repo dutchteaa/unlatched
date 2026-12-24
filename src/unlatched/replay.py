@@ -716,10 +716,11 @@ class WellKnownCheck:
 
 
 def _is_no_use(status: int | None, headers: list[tuple[str, str]]) -> bool:
-    """Tell if there was no answer, or one of a port that probably only speaks HTTPS.
+    """Tell if there was no answer, or one that says nothing about the address we asked for.
 
-    We only speak plain HTTP. Such a port refuses everything we ask, but over HTTPS all of it can
-    be open. So this is not the same as closed.
+    Our proxy speaks HTTPS to a port that needs it. But HTTPS can also be on another port, or the
+    port wants another name or a certificate from us. Then it refuses everything we ask, and all of
+    it can still be open for others. So this is not the same as closed.
     """
     to_https = any(
         name.lower() == "location" and value.lower().startswith("https://")

@@ -191,11 +191,58 @@ HTTPS_ONLY = [
 
 
 @pytest.mark.parametrize("answer", HTTPS_ONLY)
-def test_a_port_that_only_speaks_https_is_not_called_closed(web, answer):
-    # Over HTTPS, all of them can be open.
+def test_a_port_that_only_sends_us_to_https_is_not_called_closed(web, answer):
+    # The proxy could not switch, for example because HTTPS is on another port.
     web.default = only_on("localhost:9090", answer)
     result = run(web, others=MONITOR)
     assert hosts_asked(web).count("localhost:9090") == 1
+    assert not any("9090" in path for path in result.closed)
+    assert result.asked == len(ADDRESSES)
+
+
+class SwitchesToHttps:
+    """Like our proxy with a port that only speaks HTTPS: one 502, and HTTPS from then on."""
+
+    def __init__(self, pages):
+        self.pages, self.switched = pages, False
+
+    def __call__(self, request):
+        if request.headers["Host"] != "localhost:9090":
+            return 404, {}, ""
+        if not self.switched:
+            self.switched = True
+            return 502, {"Server": "mitmproxy"}, "switching to HTTPS"
+        status, headers, body = self.pages.get(request.path, (404, {}, ""))
+        return status, {**headers, "X-Unlatched-Https": "1"}, body
+
+
+def test_a_port_that_only_speaks_https_is_asked_everything(web):
+    # The first address is the one that gets the 502, so that one must not be lost.
+    git, metrics = "/.git/config", "/metrics"
+    web.default = SwitchesToHttps({path: (200, {}, EXAMPLES[path]) for path in (git, metrics)})
+    result = run(web, others=MONITOR)
+    assert found(result) == {
+        f"http://localhost:9090{git}": Verdict.CONFIRMED,
+        f"http://localhost:9090{metrics}": Verdict.REVIEW,
+    }
+    assert result.asked == 2 * len(ADDRESSES)
+
+
+def test_a_port_that_only_speaks_https_and_shows_nothing_is_closed(web):
+    web.default = SwitchesToHttps({})
+    result = run(web, others=MONITOR)
+    assert result.results == []
+    assert "http://localhost:9090/.git/config" in result.closed
+    assert result.asked == 2 * len(ADDRESSES)
+
+
+@pytest.mark.parametrize(
+    "answer", [(400, {}, "Bad host"), (301, {"Location": "https://app.example.com/"}, "")]
+)
+def test_a_port_that_refuses_us_over_https_too_is_not_called_closed(web, answer):
+    # It can want another name or a certificate from us, and then all of them can still be open.
+    web.default = SwitchesToHttps({address.path: answer for address in ADDRESSES})
+    result = run(web, others=MONITOR)
     assert not any("9090" in path for path in result.closed)
     assert result.asked == len(ADDRESSES)
 
