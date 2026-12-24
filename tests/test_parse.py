@@ -216,7 +216,10 @@ READS = [
     {"jobs": {"web": {"extends": {"file": "PATH", "service": "live"}}}, "services": {"web": WEB}},
     {"services": {"web": {**WEB, "label_file": "PATH"}}},
     {"services": {"web": {**WEB, "label_file": ["PATH"]}}},
-    {"jobs": {"job": {**WEB, "label_file": "PATH"}}, "services": {"web": WEB}},
+    {
+        "jobs": {"job": {**WEB, "label_file": "PATH", "triggers": {"manual": True}}},
+        "services": {"web": WEB},
+    },
     {"services": {"web": {**WEB, "pre_start": [{**WEB, "label_file": "PATH"}]}}},
     {"services": {"web": {**WEB, "env_file": "PATH"}}},
     {"services": {"web": {**WEB, "env_file": [{"path": "PATH", "required": False}]}}},

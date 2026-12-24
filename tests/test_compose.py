@@ -228,6 +228,23 @@ def test_only_a_plain_name_can_be_extended(folder, file):
         assert str(error.value).isprintable()
 
 
+def test_an_address_that_only_appears_after_compose_shortens_it_is_refused(folder):
+    # From a folder deeper, `../github.com/a/b` is `github.com/a/b`, and Compose downloads that.
+    decoy = folder / "github.com" / "a" / "b"
+    decoy.parent.mkdir(parents=True)
+    decoy.write_text("services: {b: {image: x}}")
+    for depth, name in (("sub", "../"), ("sub/deep", "../../"), ("sub", "./../")):
+        (folder / depth).mkdir(parents=True, exist_ok=True)
+        extending(folder, f"{name}github.com/a/b", f"{depth}/base.yml")
+        with pytest.raises(ComposeError, match="github.com"):
+            check_files(extending(folder, f"{depth}/base.yml"))
+
+
+def test_a_folder_with_a_dot_gets_a_hint(folder):
+    with pytest.raises(ComposeError, match=r"dot in its name.*`\./`"):
+        check_files(extending(folder, "conf.d/base.yml"))
+
+
 def test_a_variable_in_the_name_of_a_file_is_explained(folder):
     with pytest.raises(ComposeError, match="variable"):
         check_files(extending(folder, "${FOLDER:-.}/base.yml"))
@@ -368,7 +385,7 @@ def test_an_empty_entrypoint_is_kept(build):
 
 def test_empty_keys_are_not_listed(build):
     sandbox = build({"command": None, "entrypoint": None, "privileged": False, "labels": {}})
-    assert sandbox.changes == []
+    assert [c for c in sandbox.changes if c.key != "image"] == []
     assert "command" not in web(sandbox)
 
 
@@ -595,10 +612,19 @@ def test_a_pipe_is_not_copied(build, folder):
     assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "pipe")]}))
 
 
-@pytest.mark.parametrize("name", [".env", ".env.local", "prod.env"])
+ENV_FILES = [".env", ".env.local", "prod.env", ".envrc", ".env-prod", ".env_live", "env", ".ENV"]
+
+
+@pytest.mark.parametrize("name", ENV_FILES)
 def test_env_files_are_never_copied(build, folder, name):
     (folder / name).write_text("SECRET=1")
     assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / name)]}))
+
+
+@pytest.mark.parametrize("name", ["env.js", "environment.yml", "envoy.yaml", "myenv"])
+def test_a_file_that_only_looks_like_an_env_file_is_copied(build, folder, name):
+    (folder / name).write_text("x")
+    assert len(build({"volumes": [bind(folder / name)]}).copies) == 1
 
 
 def test_an_env_file_behind_a_harmless_name_is_never_copied(build, folder):
@@ -1094,6 +1120,64 @@ OUR_NAMES = [
     *("unlatched-proxy", "unlatched-dns", "Unlatched-Proxy"),
     "unlatched-0a1b2c3d4e5f-browser",  # the run in it is a new one every time
 ]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"security_opt": ["seccomp:unconfined"]},
+        {"security_opt": ["apparmor=unconfined"]},
+        {"security_opt": ["label:disable"]},
+        {"security_opt": ["systempaths=unconfined"]},
+        {"userns_mode": "host"},
+        {"uts": "host"},
+        {"cgroup": "host"},
+        {"device_cgroup_rules": ["c 1:3 mr"]},
+        {"use_api_socket": True},
+    ],
+)
+def test_every_setting_with_power_over_this_machine_is_named(build, setting):
+    [key] = setting
+    sandbox = build(setting)
+    assert change(sandbox, key).host_power
+    assert key not in web(sandbox)
+
+
+def test_a_setting_that_takes_power_away_is_not_called_power(build):
+    sandbox = build({"security_opt": ["no-new-privileges:true"], "cgroup": "private"})
+    assert not any(c.host_power for c in sandbox.changes)
+
+
+def test_the_image_of_every_service_is_shown(build):
+    # An image is downloaded from wherever its name says, so the user has to see it first.
+    sandbox = build({"image": "registry.example.com/web:1"}, others={"db": {"image": "db:16"}})
+    images = {c.service: c.what for c in sandbox.changes if c.key == "image"}
+    assert "registry.example.com/web:1" in images["web"]
+    assert "db:16" in images["db"]
+    assert not any(c.warning or c.host_power for c in sandbox.changes if c.key == "image")
+
+
+STRANGE_TEXT = "/data\n\nNothing else is different.\x1b[2J\u2028more\x85end\rx"
+
+
+def test_a_text_from_the_file_can_not_add_lines_to_the_list(folder, build):
+    sandbox = build(
+        {
+            "image": f"x{STRANGE_TEXT}",
+            "container_name": "a",
+            "volumes": [bind(STRANGE_TEXT, STRANGE_TEXT), {"type": "volume", "target": "/x\ny"}],
+            "env_file": [{"path": f"/a{STRANGE_TEXT}"}],
+            "x\ny": {"a": 1},
+        }
+    )
+    for each in sandbox.changes:
+        for text in (each.service, each.key, each.what):
+            assert text.isprintable(), text
+    project = {"services": {"web": {"environment": {"APP_URL": "https://a.example.com\nx"}}}}
+    [address] = find_real_addresses(project, "127.0.0.1:4000")
+    assert address.value.isprintable()
+    # What we put in its place still has to work.
+    assert address.suggestion == "http://127.0.0.1:4000\nx"
 
 
 @pytest.mark.parametrize("name", OUR_NAMES)

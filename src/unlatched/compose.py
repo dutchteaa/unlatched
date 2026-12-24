@@ -10,7 +10,7 @@ import os
 import re
 import socket
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from ipaddress import IPv4Interface
 from pathlib import Path
 
@@ -64,8 +64,8 @@ COPIED_KEYS = (
 )
 # These get their own handling below, so they are not reported as "any other key".
 HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file")
-HOST_POWER_KEYS = ("privileged", "cap_add", "devices")
-HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc")
+HOST_POWER_KEYS = ("privileged", "cap_add", "devices", "device_cgroup_rules", "use_api_socket")
+HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
 
 
 class ComposeError(Exception):
@@ -93,7 +93,7 @@ class FileCopy:
 class RealAddress:
     service: str
     key: str
-    value: str
+    value: str  # only to show it
     suggestion: str
 
 
@@ -142,7 +142,8 @@ def _extended_file(name: str, extended_by: Path, folder: Path) -> Path:
     if not PLAIN_FILE.fullmatch(name):
         raise ComposeError(
             f"This file uses `extends` with {name!r}. That is not the plain name of a file in the "
-            f"folder of the compose file, such as `./base.yml` or `./web/base.yml`. {advice}"
+            "folder of the compose file, such as `./base.yml` or `./web/base.yml`. If a folder has "
+            f"a dot in its name, put `./` in front. {advice}"
         )
     # With a link in the path, `..` can lead to two places. Then we can't tell which one it is.
     file = Path(os.path.normpath(extended_by.parent / name))
@@ -153,6 +154,12 @@ def _extended_file(name: str, extended_by: Path, folder: Path) -> Path:
         raise ComposeError(
             f"This file uses `extends` with `{name}`, which is outside the folder of the compose "
             f"file and can have the settings of a real app. {advice}"
+        )
+    # Compose makes the name shorter first, and what is left can be an address again.
+    if os.path.relpath(file, folder).lower().startswith("github.com" + os.sep):
+        raise ComposeError(
+            f"This file uses `extends` with `{name}`, and Compose takes `github.com` for a "
+            f"website. {advice}"
         )
     if _is_env_file(file.name) or _is_env_file(real.name):
         raise ComposeError(f"`extends` can't use `{name}`, because it can hold real secrets.")
@@ -314,7 +321,25 @@ def build_sandbox(
         service["labels"] = labels
         sandbox.compose["services"][name] = service
         sandbox.changes += _dropped_keys(name, original, built_images.get(name))
+    # These texts come from the file, so they can hold anything. Each one stays on its own line.
+    sandbox.changes = [
+        replace(c, service=one_line(c.service), key=one_line(c.key), what=one_line(c.what))
+        for c in sandbox.changes
+    ]
     return sandbox
+
+
+def one_line(text: str) -> str:
+    """Return this text without new lines or anything else that nobody can see."""
+    return "".join(c if c.isprintable() else " " for c in " ".join(text.split()))
+
+
+def _gives_power(key: str, value) -> bool:
+    """Tell if this setting would let the app do something to this machine."""
+    if key == "security_opt":
+        # This key can also take power away, such as with `no-new-privileges`.
+        return any("unconfined" in option or "disable" in option for option in value)
+    return key in HOST_POWER_KEYS or (key in HOST_NAMESPACE_KEYS and value == "host")
 
 
 def _is_an_address(name: str) -> bool:
@@ -349,6 +374,9 @@ def _aliases(service: dict) -> list[str]:
 
 def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> list[Change]:
     changes = []
+    if built is None:
+        what = f"{service['image']}, downloaded if it is not on this computer yet"
+        changes.append(Change(name, "image", what))
     if service.get("ports"):
         changes.append(Change(name, "ports", "not published, you open the sandbox address instead"))
     if service.get("env_file"):
@@ -374,8 +402,7 @@ def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> 
             continue
         if key == "build" and built is not None:
             continue
-        host_power = key in HOST_POWER_KEYS or (key in HOST_NAMESPACE_KEYS and value == "host")
-        changes.append(Change(name, key, "removed", host_power=host_power))
+        changes.append(Change(name, key, "removed", host_power=_gives_power(key, value)))
     return changes
 
 
@@ -464,7 +491,8 @@ def _is_docker_socket(source: str, target: str) -> bool:
 
 
 def _is_env_file(name: str) -> bool:
-    return name == ".env" or name.startswith(".env.") or name.endswith(".env")
+    name = name.lower()
+    return name == "env" or name.startswith(".env") or name.endswith(".env")
 
 
 def _escape(text: str) -> str:
@@ -509,7 +537,7 @@ def find_real_addresses(
             value = _unescape(str(value))
             suggestion = _suggest(key, value, own_names, public, own_ports or [])
             if suggestion != value:
-                found.append(RealAddress(name, key, value, suggestion))
+                found.append(RealAddress(name, key, one_line(value), suggestion))
     return found
 
 
