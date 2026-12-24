@@ -181,6 +181,21 @@ def test_every_check_can_say_that_a_problem_is_gone(saved):
     assert len(gone) == 7
 
 
+def test_a_port_that_the_earlier_run_never_asked_is_not_blamed_on_an_update(saved):
+    metrics = "http://localhost:9090/metrics"
+    now = report([FINE], well_known=well_known((metrics, REVIEW, "numbers")))
+    # The same address on the part that we open was tested, but that is another server.
+    old = saved(report([FINE], well_known=well_known(closed=["/metrics"])))
+    comparison = compare(old, now.findings, now.pages, now.closed, now.images)
+    assert comparison.unknown == {metrics}
+    asked = saved(report([FINE], well_known=well_known(closed=[metrics])))
+    comparison = compare(asked, now.findings, now.pages, now.closed, now.images)
+    assert [f.paths for f in comparison.new] == [[metrics]]
+    assert comparison.unknown == set()
+    # A port that doesn't answer this time says nothing about what we found there before.
+    assert difference(saved(now), report([FINE])) == ([], [], [], [metrics])
+
+
 def test_a_check_that_did_not_run_says_nothing_about_an_old_problem(saved):
     nothing = report(
         [FINE],

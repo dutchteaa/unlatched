@@ -155,6 +155,7 @@ class Report:
     canary_seen: bool
     contacted: Contacted
     untested_ports: list[str] = field(default_factory=list)
+    well_known_only_ports: list[str] = field(default_factory=list)  # they only got check 6
     crashed: list[str] = field(default_factory=list)  # parts that stopped with an error
     host_power: list[str] = field(default_factory=list)
     pages: list[Page] = field(default_factory=list)  # every address we tested
@@ -196,6 +197,7 @@ def build_report(
     well_known: WellKnownCheck,
     contacted: Contacted,
     untested_ports: list[str],
+    well_known_only_ports: list[str],
     images: list[dict[str, str]],
     crashed: list[str],
     own: str = "",
@@ -252,6 +254,7 @@ def build_report(
         canary_seen=canary_seen,
         contacted=contacted,
         untested_ports=untested_ports,
+        well_known_only_ports=well_known_only_ports,
         crashed=crashed,
         host_power=[f"{c.service}: {c.key}" for c in changes if c.host_power],
         pages=[
@@ -426,6 +429,12 @@ def _details(report: Report) -> list[str]:
         lines.append(
             f"Careful: {', '.join(report.crashed)} stopped with an error, so pages that need it "
             "may not be tested"
+        )
+    if report.well_known_only_ports:
+        lines.append(
+            f"Careful: the compose file also opens {', '.join(report.well_known_only_ports)}, and "
+            "we only asked that for the well-known addresses. Use --service and --port to test "
+            "another web page"
         )
     if report.untested_ports:
         lines.append(
@@ -640,6 +649,7 @@ def to_json(report: Report) -> str:
             "images": report.images,
             "pages": [asdict(page) for page in report.pages],
             "untested_ports": report.untested_ports,
+            "well_known_only_ports": report.well_known_only_ports,
             "crashed": report.crashed,
             "host_power": report.host_power,
             "findings": [

@@ -40,6 +40,7 @@ def report(results=(), listings=None, logout=None, **options):
             "opened_by": "the automatic browser",
             "canary_seen": True,
             "untested_ports": [],
+            "well_known_only_ports": [],
             "stranger": StrangerCheck(tried=4, no_sign_up="found no sign-up page"),
             "others": OtherAccountCheck(not_tested="found no sign-up page"),
             "well_known": WellKnownCheck(asked=13),
@@ -483,6 +484,26 @@ def test_ports_that_were_not_tested_are_shown(write):
     assert not built.found
     assert "also opens" not in write(report([FINE]))
     assert json.loads(to_json(built))["untested_ports"] == ["admin on port 8081", "db on port 5432"]
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_ports_that_only_got_a_quick_look_are_not_called_tested(write):
+    built = report([FINE], well_known_only_ports=["monitor on port 9090"])
+    assert (
+        "Careful: the compose file also opens monitor on port 9090, and we only asked that for the "
+        "well-known addresses. Use --service and --port to test another web page"
+    ) in " ".join(write(built).split())
+    assert "did not test that" not in " ".join(write(built).split())
+    assert built.tested == 1
+    assert not built.found
+    data = json.loads(to_json(built))
+    assert data["well_known_only_ports"] == ["monitor on port 9090"]
+    assert data["untested_ports"] == []
+    # A port that never answered keeps its own line.
+    both = report([FINE], well_known_only_ports=["a on port 1"], untested_ports=["b on port 2"])
+    text = " ".join(write(both).split())
+    assert "also opens a on port 1, and we only asked" in text
+    assert "also opens b on port 2, and we did not test that" in text
 
 
 def test_a_canary_that_was_never_saved_is_mentioned():

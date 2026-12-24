@@ -52,6 +52,7 @@ from unlatched.replay import (
     LogoutCheck,
     OtherAccountCheck,
     Replayer,
+    WellKnownCheck,
     check_after_logout,
     check_listings,
     check_logged_out,
@@ -228,9 +229,22 @@ class Parts:
         self.ready.update(new)
         return new
 
-    def untested(self, results: list[Result]) -> list[str]:
-        """List the ports in the compose file that none of these results are about."""
-        hosts = {split_address(r.path)[0] for r in results if r.verdict != Verdict.SKIPPED}
+    def not_used(
+        self, results: list[Result], well_known: WellKnownCheck
+    ) -> tuple[list[str], list[str]]:
+        """List the ports in the compose file that none of these results are about.
+
+        First the ones that answered when we asked for the well-known addresses, and then the ones
+        that were not tested at all.
+        """
+        pages = [r.path for r in results if r.verdict != Verdict.SKIPPED]
+        looked = [*(r.path for r in well_known.results), *well_known.closed]
+        not_used = self._untested(pages)
+        untested = self._untested(pages + looked)
+        return [port for port in not_used if port not in untested], untested
+
+    def _untested(self, paths: list[str]) -> list[str]:
+        hosts = {split_address(path)[0] for path in paths}
         tested = [self.places[host] for host in hosts if host in self.places]
         return untested_ports(self.project, self.entry, *tested)
 
@@ -307,6 +321,7 @@ class _Test:
             crashed = self.explain_crashes()
 
         used = [e for phase, group in recorded.items() if phase.account for e in group]
+        only_looked_at, untested = self.parts.not_used(logged_out.results, well_known)
         report = build_report(
             app=compose_file.name,
             url=f"http://127.0.0.1:{self.port}",
@@ -324,7 +339,8 @@ class _Test:
                 {"service": name, "image": image, "digest": sandbox.image_digest(image)}
                 for name, image in self.images.items()
             ],
-            untested_ports=self.parts.untested(logged_out.results),
+            untested_ports=untested,
+            well_known_only_ports=only_looked_at,
             crashed=crashed,
             own=visitor.own or "",
             setup_code=code,

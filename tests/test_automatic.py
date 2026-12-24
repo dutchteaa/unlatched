@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from conftest import CANARY, FakePerson, address, docker, docker_objects, eventually, start
+from test_replay import App
 
 from unlatched import automatic, browser, sandbox
 from unlatched.automatic import (
@@ -31,10 +32,11 @@ from unlatched.automatic import (
     logins_from_compose,
     logins_from_logs,
 )
-from unlatched.classify import Verdict
+from unlatched.classify import Result, Verdict
 from unlatched.compare import compare, load_report
 from unlatched.compose import LABEL
 from unlatched.record import Contacted
+from unlatched.replay import Replayer, check_well_known
 from unlatched.report import to_json, to_markdown, to_text
 from unlatched.run import ByBrowser, CannotEnter, Options, Parts, run_app
 from unlatched.sandbox import SandboxError
@@ -178,6 +180,47 @@ def test_waiting_for_the_parts_that_the_pages_ask_for(monkeypatch):
     hosts = {"localhost:3000", "localhost:8000", "127.0.0.1:4000"}
     assert parts.wait_for(hosts) == asked == ["localhost:8000"]
     assert parts.wait_for(hosts) == []
+
+
+@pytest.fixture
+def web():
+    app = App()
+    yield app
+    app.server.shutdown()
+    app.server.server_close()
+
+
+def test_a_quick_look_at_the_other_ports_is_not_a_test_of_them(web):
+    def service(*ports):
+        published = [{"published": str(p), "target": p, "protocol": "tcp"} for p in ports]
+        return {"image": "a", "ports": published}
+
+    services = {
+        "web": service(3000),
+        "api": service(8000),
+        "monitor": service(9090),
+        "gone": service(9200),
+        "db": service(5432),
+    }
+    port = web.server.server_port
+    parts = Parts("r", port, {"services": services}, ("web", 3000), "")
+    web.seen.clear()
+    gone = 502, {"Server": "mitmproxy 1.0"}, ""
+    web.default = lambda r: gone if r.headers["Host"] == "localhost:9200" else (404, {}, "")
+
+    check = check_well_known(Replayer(parts.url, pause=0), {}, parts.others)
+    asked = {headers["host"] for _, headers in web.seen}
+    # Never a database, because that is not a website.
+    expected = {f"127.0.0.1:{port}", "localhost:8000", "localhost:9090", "localhost:9200"}
+    assert asked == expected
+    pages = [
+        Result("http://127.0.0.1:8000/notes", Verdict.PROTECTED, "", "account 1"),
+        Result("http://localhost:9090/x", Verdict.SKIPPED, "", "account 1"),
+    ]
+    # First the ones that only got a quick look, and then the ones that nobody tested.
+    looked, untested = parts.not_used(pages, check)
+    assert looked == ["monitor on port 9090"]
+    assert untested == ["gone on port 9200", "db on port 5432"]
 
 
 class LateBrowser:
@@ -932,14 +975,25 @@ def test_an_app_with_an_api_on_another_port_is_tested_completely(state_dir):
         api = "http://localhost:8000"
         results = {(p.path, p.result) for p in report.pages}
         assert {(f"{api}/me", "protected"), (f"{api}/recipes/0", "protected")} <= results
+        # The pages don't use these two, so they only get a quick look.
+        assert report.well_known_only_ports == ["monitor on port 9090", "quiet on port 9100"]
         assert report.untested_ports == []
-        [finding] = report.findings
+        # Four containers with 13 addresses each, so nothing is asked twice.
+        assert report.well_known_addresses == "1 of the 52 are open"
+        assert ("http://localhost:9100/metrics", "protected") in results
+        [finding, numbers] = report.findings
         assert finding.verdict == Verdict.CONFIRMED
         assert all(path.startswith(f"{api}/print/") for path in finding.paths)
-        answer = subprocess.run(
-            shlex.split(finding.curl), capture_output=True, text=True, timeout=30, check=True
-        )
-        assert re.search(r"<h1>unlatched-[0-9a-f]{8}</h1>", answer.stdout)
+        assert numbers.verdict == Verdict.REVIEW
+        assert numbers.paths == ["http://localhost:9090/metrics"]
+        shown = [
+            subprocess.run(
+                shlex.split(each.curl), capture_output=True, text=True, timeout=30, check=True
+            ).stdout
+            for each in report.findings
+        ]
+        assert re.search(r"<h1>unlatched-[0-9a-f]{8}</h1>", shown[0])
+        assert re.search(r"^# (HELP|TYPE) \w", shown[1], re.MULTILINE)
         # On this machine, port 8000 can be the live app. We only open one port, and not that one.
         [folder] = state_dir.iterdir()
         ports = docker("ps", "--filter", f"label={LABEL}={folder.name}", "--format", "{{.Ports}}")
