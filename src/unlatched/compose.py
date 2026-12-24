@@ -6,6 +6,7 @@ writes every `$` as `$$`. We leave that as it is, because our own file is read b
 """
 
 import json
+import os
 import re
 import socket
 from collections.abc import Iterator
@@ -111,12 +112,72 @@ class Sandbox:
     copies: list[FileCopy] = field(default_factory=list)
 
 
-def check_raw(text: str) -> None:
-    """Refuse `include:` before Compose sees the file.
+def check_files(path: Path) -> None:
+    """Check a compose file and every file that it extends, before Compose reads them.
 
-    An included file loads the `.env` from its own folder, even when we tell Compose not to use
-    one. We look at the YAML nodes instead of loading the values, because Compose has its own tags
-    such as `!reset` that a normal YAML loader rejects.
+    Compose can also get them from a server, or from the folder of a live app with its settings. So
+    only files in the folder of the compose file are allowed.
+    """
+    todo, seen = [path], set()
+    while todo:
+        file = todo.pop()
+        if file in seen:
+            continue
+        seen.add(file)
+        if len(seen) > 100:  # a link to its own folder gives new names without an end
+            raise ComposeError("This compose file extends too many other files.")
+        todo += [_extended_file(name, file, path.parent) for name in check_raw(file.read_text())]
+
+
+def _extended_file(name: str, extended_by: Path, folder: Path) -> Path:
+    """Find this file the way Compose does, or explain why it can't be used."""
+    advice = "Copy what you need from it into your compose file."
+    if "$" in name:
+        raise ComposeError(
+            f"This file uses `extends` with {name!r}. That has a variable in it, so we can't tell "
+            "which file it is. Write the name itself."
+        )
+    # Compose has its own ideas about `~`, and about what is an address: also `github.com/a/b`,
+    # even if there is a file with that name. So only a name that can mean one thing is allowed.
+    if not PLAIN_FILE.fullmatch(name):
+        raise ComposeError(
+            f"This file uses `extends` with {name!r}. That is not the plain name of a file in the "
+            f"folder of the compose file, such as `./base.yml` or `./web/base.yml`. {advice}"
+        )
+    # With a link in the path, `..` can lead to two places. Then we can't tell which one it is.
+    file = Path(os.path.normpath(extended_by.parent / name))
+    real = file.resolve()
+    if real != (extended_by.parent / name).resolve():
+        raise ComposeError(f"This file uses `extends` with `{name}`, through a link. {advice}")
+    if not real.is_relative_to(folder.resolve()):
+        raise ComposeError(
+            f"This file uses `extends` with `{name}`, which is outside the folder of the compose "
+            f"file and can have the settings of a real app. {advice}"
+        )
+    if _is_env_file(file.name) or _is_env_file(real.name):
+        raise ComposeError(f"`extends` can't use `{name}`, because it can hold real secrets.")
+    if not real.is_file():
+        raise ComposeError(f"This file uses `extends` with `{name}`, but there is no such file.")
+    return file
+
+
+# First `./` or `../`, and then normal names. A folder with a dot in it can be the name of a server,
+# unless there is a `./` in front of it.
+PLAIN_FILE = re.compile(r"((\.\.?/)+(\.?\w[\w.-]*/)*|(\.?[\w-]+/)*)\.?\w[\w.-]*", re.ASCII)
+# Compose decodes a key with another tag, such as `!!binary`, and then it can be a key that we
+# didn't see. The other ones here can never become a word.
+PLAIN = {f"tag:yaml.org,2002:{kind}" for kind in ("str", "int", "float", "bool", "null")}
+PLAIN |= {f"tag:yaml.org,2002:{kind}" for kind in ("merge", "timestamp", "value")}
+
+
+def check_raw(text: str) -> list[str]:
+    """Refuse what we can't check, before Compose sees the file. Return the files it extends.
+
+    That is `include:`, because an included file loads the `.env` from its own folder, even when we
+    tell Compose not to use one. And `label_file:`, because Compose reads that file at once.
+
+    We look at the YAML nodes instead of loading the values, because Compose has its own tags such
+    as `!reset` that a normal YAML loader rejects.
     """
     try:
         documents = [d for d in yaml.compose_all(text, Loader=yaml.SafeLoader) if d]
@@ -124,24 +185,65 @@ def check_raw(text: str) -> None:
         raise ComposeError(f"This is not a valid YAML file:\n{error}") from error
     if not documents or not all(isinstance(d, yaml.MappingNode) for d in documents):
         raise ComposeError("This does not look like a compose file.")
-    if any("include" in _keys(document) for document in documents):
+    mappings = [mapping for document in documents for mapping in _mappings(document)]
+    for key in [key for mapping in mappings for key, _ in mapping.value]:
+        _refuse_unusual(key)
+    if any(key == "include" for document in documents for key, _ in _pairs(document)):
         raise ComposeError(
             "This file uses `include:`, which can load your real settings from other folders. "
             "Put the services you want to test in one file and try again."
         )
+    if any(key.value == "label_file" for mapping in mappings for key, _ in mapping.value):
+        raise ComposeError(
+            "This file uses `label_file:`. Compose would read that file, and it can be a real one "
+            "of yours. Remove that line and try again: the test doesn't need it."
+        )
+    extends = [value for m in mappings for key, value in _pairs(m) if key == "extends"]
+    files = [value for node in extends for key, value in _pairs(node) if key == "file"]
+    for file in files:
+        _refuse_unusual(file)
+    return [file.value for file in files]
 
 
-def _keys(node: yaml.Node) -> Iterator[str]:
-    """Yield the keys of a mapping, including the ones merged in with `<<`."""
-    if isinstance(node, yaml.SequenceNode):
-        for item in node.value:
-            yield from _keys(item)
-    elif isinstance(node, yaml.MappingNode):
-        for key, value in node.value:
-            if key.value == "<<":
-                yield from _keys(value)
-            else:
-                yield key.value
+def _refuse_unusual(node: yaml.Node) -> None:
+    if not isinstance(node, yaml.ScalarNode) or node.tag not in PLAIN:
+        raise ComposeError(
+            f"Line {node.start_mark.line + 1} of this file is written in an unusual way, so we "
+            "can't tell how Docker reads it. Write it as normal text."
+        )
+
+
+def _mappings(document: yaml.Node) -> Iterator[yaml.MappingNode]:
+    """Yield every mapping in a file once. With `&` and `*`, one can be in many places."""
+    todo, seen = [document], set()
+    while todo:
+        node = todo.pop()
+        if id(node) in seen or isinstance(node, yaml.ScalarNode):
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            yield node
+            todo += [part for pair in node.value for part in pair]
+        else:
+            todo += node.value
+
+
+def _pairs(node: yaml.Node) -> Iterator[tuple[str, yaml.Node]]:
+    """Yield the keys and values of a mapping, including the ones merged in with `<<`."""
+    todo, seen = [node], set()
+    while todo:
+        node = todo.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            todo += node.value
+        elif isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                if key.value == "<<":
+                    todo.append(value)
+                else:
+                    yield key.value, value
 
 
 def env_file_paths(project: dict) -> dict[str, list[str]]:

@@ -8,7 +8,19 @@
 - Tests apps and other web ports that only speak HTTPS, including ones with a self-signed certificate. The sandbox handles HTTPS, so you open the app and run the `curl` commands with `http://`. If pages try to load scripts or requests from a full `https://` address of the app, the report warns that the test is not complete (exit code `2`, unless something was found).
 - Saves `unlatched-help.md` when the automatic browser can't get into an app, with the steps it took and without passwords, settings or addresses, so you can share it when asking for help.
 - Refuses a compose file that gives a service, `container_name` or alias the name of one of unlatched's own containers, such as `unlatched-proxy`. Before, a part of the test could go wrong without a warning.
-- The report and the help file are only readable by you, also if there was an older one that others could open. If there is a link with that name, unlatched replaces it, and no longer writes to the file behind it.
+- The report and the help file are only readable by you, also if there was an older one that others could open.
+
+## 0.2.4 - 2026-12-24
+
+**Please update.** Earlier versions had mistakes that someone could use by giving you a compose file, an image or a project folder. Some of them worked before unlatched asked you anything.
+
+- Reading a compose file doesn't contact any server anymore. With `extends`, a compose file could make unlatched send requests to any address, also in your own network. unlatched now refuses `extends` with an address, and with a file outside the folder of the compose file, because that can have the settings of a real app. Only plain names are allowed, such as `./base.yml`.
+- Refuses `label_file:`. Docker reads that file before unlatched can leave it out, and it could be any file of yours, such as the `.env` of a real app. You can remove that line for the test.
+- Refuses `include:` in every way that it can be written. In an unusual form it got through, and could then load the real `.env` of another app into the sandbox.
+- `unlatched clean` only removes what unlatched made itself. An image can have the same label as our containers. Then `clean` offered to remove a real app with that label, with its data. Now it leaves those alone and names them.
+- Saving a report never changes another file. If the folder had a link with the name of the report, unlatched wrote the report over the file behind that link.
+- Always removes the sandbox, also if your terminal closes or the SSH connection is lost during a test. Before, the app could keep running.
+- Works with an app whose start page never ends, such as a live stream. Before, unlatched kept reading it until the memory was full.
 
 ## 0.2.3 - 2026-12-24
 

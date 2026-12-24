@@ -34,7 +34,7 @@ echo 'net.ipv4.conf.default.rp_filter = 2' | sudo tee /etc/sysctl.d/60-unlatched
 
 ## What is removed afterwards
 
-Everything unlatched made: containers, volumes, networks and recordings. This also happens after Ctrl+C. Things that unlatched didn't make are never removed.
+Everything unlatched made: containers, volumes, networks and recordings. This also happens after Ctrl+C. Things that unlatched didn't make are never removed. If `unlatched clean` finds something with its label that it can't be sure about, it only tells you the name.
 
 If your computer switched off halfway, run `unlatched clean`.
 
@@ -59,3 +59,7 @@ Some apps can't work with these limits. unlatched then shows the last messages o
 **A service is named after an address**, such as `192.168.1.10` or `localhost`. unlatched refuses this, because that name can lead to a real app. Give the service another name.
 
 **The compose file uses `include`.** unlatched refuses this, because the included file can load a real `.env` file. Put everything in one file.
+
+**The compose file uses `extends` with a file from somewhere else.** Only files in the folder of the compose file are allowed, with a plain name such as `./base.yml`. An address would make your computer contact a server, and a file in another folder can have the settings of a real app. Copy what you need into your compose file.
+
+**The compose file uses `label_file`.** Docker reads that file at once, and it can be any file of yours. Remove the line, because the test doesn't need it.

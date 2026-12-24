@@ -1,5 +1,6 @@
 """The report must be clear, honest about what was skipped, and free of credentials."""
 
+import contextlib
 import json
 import shlex
 import time
@@ -642,16 +643,34 @@ def test_a_link_with_the_name_of_the_report_is_not_followed(tmp_path):
     assert not any(path.is_symlink() for path in paths)
 
 
-def test_a_report_that_can_not_be_written_leaves_the_old_one(tmp_path, monkeypatch):
-    path = tmp_path / "unlatched-help.md"
+def test_a_second_name_of_another_file_does_not_change_that_file(tmp_path):
+    mine, folder = tmp_path / "mine.txt", tmp_path / "app"
+    mine.write_text("mine")
+    folder.mkdir()
+    for name in ("unlatched-report.md", "unlatched-report.json"):
+        (folder / name).hardlink_to(mine)
+    save_report(report([LEAK]), folder)
+    assert mine.read_text() == "mine"
+
+
+def test_a_link_that_appears_while_saving_is_not_followed(tmp_path, monkeypatch):
+    # A live app that can write in this folder could be just in time.
+    mine, folder = tmp_path / "mine.txt", tmp_path / "folder"
+    mine.write_text("mine")
+    folder.mkdir()
+    (folder / "report.md").symlink_to(mine)
+    swapped = contextlib.nullcontext(str(folder))
+    monkeypatch.setattr("tempfile.TemporaryDirectory", lambda **options: swapped)
+    with pytest.raises(FileExistsError):
+        save_private(tmp_path / "report.md", "new")
+    assert mine.read_text() == "mine"
+
+
+def test_a_report_that_can_not_be_written_leaves_the_old_one(tmp_path):
+    path = tmp_path / "unlatched-report.md"
     path.write_text("old")
-
-    def full(self, text):
-        raise OSError("no space left on device")
-
-    monkeypatch.setattr(type(path), "write_text", full)
-    with pytest.raises(OSError, match="no space"):
-        save_private(path, "new")
+    with pytest.raises(UnicodeEncodeError):  # halfway, like a full disk
+        save_private(path, "new" * 10000 + "\ud800")
     assert path.read_text() == "old"
     assert list(tmp_path.iterdir()) == [path]
 

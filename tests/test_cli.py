@@ -162,6 +162,21 @@ def test_people_can_see_their_version():
     assert result.output == f"unlatched {version('unlatched')}\n"
 
 
+def test_clean_says_what_it_does_not_remove(monkeypatch, state_dir):
+    removed = []
+    monkeypatch.setattr(sandbox, "leftover_runs", lambda: ["0123456789ab"])
+    monkeypatch.setattr(sandbox, "not_ours", lambda: ["live", "live-data"])
+    monkeypatch.setattr(cli, "clean_up", removed.append)
+    result = CliRunner().invoke(app, ["clean"], input="y\n")
+    assert result.exit_code == 0
+    assert removed == ["0123456789ab"]
+    assert "live, live-data" in result.output
+    assert "not removed" in result.output
+    # Not if you ask for one run.
+    result = CliRunner().invoke(app, ["clean", "0123456789ab"], input="n\n")
+    assert "live" not in result.output
+
+
 def test_options_work_before_the_file_name():
     result = CliRunner().invoke(app, ["--keep", "gone.yml"])
     assert "gone.yml" in result.output

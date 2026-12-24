@@ -241,6 +241,7 @@ def another_container(run_id, network, *args):
     """Start a container that is not a part of the app. The cleanup of the run removes it too."""
     return docker(
         *("run", "--detach", "--label", f"{LABEL}={run_id}"),
+        *("--name", f"unlatched-{run_id}-other"),  # the cleanup looks at the name too
         *("--network", f"unlatched-{run_id}_{network}", *args),
     )
 

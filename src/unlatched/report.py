@@ -1,6 +1,7 @@
 """Turn the results into a report for the terminal, Markdown and JSON."""
 
 import json
+import os
 import re
 import shlex
 import tempfile
@@ -773,6 +774,7 @@ def save_private(path: Path, text: str) -> Path:
     """
     with tempfile.TemporaryDirectory(dir=path.parent) as folder:
         new = Path(folder) / path.name
-        new.touch(mode=0o600)
-        new.write_text(text)
+        # "x" never opens something that is there already, so not a link either.
+        with open(new, "x", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
+            file.write(text)
         return new.replace(path)
