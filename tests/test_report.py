@@ -86,6 +86,31 @@ def test_confirmed_findings_come_first():
     assert "/me" not in text
 
 
+def test_outside_findings_come_before_account_and_session_findings():
+    built = report(
+        [LEAK, FINE],
+        listings=ListingCheck([result("/files/", Verdict.CONFIRMED, "contains unlatched-1.txt")]),
+        logout=LogoutCheck(tested=1, still_open=["/notes"]),
+        stranger=StrangerCheck(login="admin / admin", login_page="/login", tried=1),
+        others=others(NOTE),
+        well_known=well_known(("/.git/config", Verdict.CONFIRMED, "it is a git folder")),
+        login_headers=LoginHeaderCheck(user=REMOTE_USER, tried=1),
+    )
+    checks = [finding.check for finding in built.findings]
+    outside = {
+        Check.LOGGED_OUT,
+        Check.WELL_KNOWN,
+        Check.LOGIN,
+        Check.LOGIN_HEADER,
+        Check.LISTING,
+    }
+    inside = {Check.OTHER_ACCOUNT, Check.LOGOUT}
+    assert max(checks.index(c) for c in outside) < min(checks.index(c) for c in inside)
+    text = " ".join(to_text(built).split())
+    assert "7 confirmed findings and 0 to review" in text
+    assert "3 requests we tested" in text
+
+
 def test_pages_with_the_same_problem_are_one_finding():
     many = [
         result(f"/p{i}", Verdict.REVIEW, "gives the same answer as with your login")
@@ -146,8 +171,10 @@ def test_keep_does_not_tell_the_user_to_pass_keep(write):
     text = write(report([LEAK], kept=True))
     assert "while the sandbox runs." in text
     assert "--keep" not in text
-    # Without --keep, the report still mentions it.
-    assert "Use --keep to leave it on." in write(report([LEAK]))
+    # Without --keep, the report mentions it before the first command, not at the bottom.
+    without = write(report([LEAK]))
+    assert "Use --keep to leave it on." in without
+    assert without.index("while the sandbox runs") < without.index("curl ")
     assert "while the sandbox runs" not in write(report([FINE], kept=True))
     # If every finding tells you to start the app yourself, the sandbox is not used at all.
     stranger = StrangerCheck(login="admin / admin", login_page="/login", tried=1)
@@ -225,10 +252,14 @@ def test_run_passes_keep_to_the_report(monkeypatch):
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_nothing_found_never_sounds_like_a_guarantee(write):
-    text = write(report([FINE, result("/", Verdict.PUBLIC)]))
+    text = " ".join(write(report([FINE, result("/", Verdict.PUBLIC)])).split())
     assert "Nothing found in the 2 requests we tested" in text
+    assert "That does not mean there are no bugs" in text
     assert "safe" not in text.lower()
     assert "secure" not in text.lower()
+    # Not shown when there is a finding or when nothing was tested.
+    assert "does not mean there are no bugs" not in " ".join(write(report([LEAK])).split())
+    assert "does not mean there are no bugs" not in " ".join(write(report([])).split())
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
@@ -278,7 +309,7 @@ def test_a_finding_is_not_hidden_if_a_part_stopped():
 def test_a_finding_is_not_hidden_if_little_was_tested():
     well_known = WellKnownCheck(asked=13, results=[result("/metrics", Verdict.REVIEW)])
     text = to_text(report([result("/", Verdict.PROTECTED)], well_known=well_known))
-    assert "0 confirmed and 1 to review" in text
+    assert "0 confirmed findings and 1 to review" in text
     assert "nothing behind the start page" in text
 
 
@@ -312,7 +343,9 @@ def test_sessions_after_logout_are_one_finding_without_credentials():
 
 def test_a_token_that_ends_soon_says_how_soon():
     logout = LogoutCheck(tested=1, still_open=["/a"], token_expires=time.time() + 15 * 60 + 5)
-    assert "the token expires in 15 minutes" in to_text(report([FINE], logout=logout))
+    assert "the token expires in 15 minutes" in " ".join(
+        to_text(report([FINE], logout=logout)).split()
+    )
 
 
 def test_the_command_uses_the_kind_of_login_the_app_uses():
@@ -349,6 +382,37 @@ def test_an_app_that_was_mostly_skipped_is_not_a_clean_result():
     for much in ({"can change something": 30}, {"live connection (WebSocket)": 30}):
         assert "only tested a small part" in to_text(report([FINE], skipped=Counter(much)))
     assert "small part" not in to_text(report([FINE, CHECK], skipped=Counter({"other": 30})))
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_an_app_that_uses_websockets_for_most_things_gets_a_warning(write):
+    ws = lambda n: Counter({"live connection (WebSocket)": n})  # noqa: E731
+    # 2 private pages next to a WebSocket, or 1 private page in a static-heavy SPA.
+    assert "only tested a small part" in " ".join(write(report([FINE] * 2, skipped=ws(4))).split())
+    shipped = [result(f"/{i}.js", Verdict.SHIPPED) for i in range(10)]
+    assert "only tested a small part" in " ".join(
+        write(report([FINE, *shipped], skipped=ws(1))).split()
+    )
+    # A normal app that merely has a live-update WebSocket or Socket.IO polling next to many tested
+    # private pages does not warn, even if polling produced many live requests.
+    assert "small part" not in write(report([FINE] * 3, skipped=ws(1)))
+    public = [result(f"/{i}", Verdict.PUBLIC) for i in range(30)]
+    assert "small part" not in write(report([FINE] * 4 + public, skipped=ws(1)))
+    # One live request next to 32 pages is a reason to warn, but not what the app "mostly" uses.
+    text = " ".join(write(report([FINE] * 2 + public, skipped=ws(1))).split())
+    assert "only tested a small part" in text
+    assert "mostly" not in text
+    assert "small part" not in write(report([FINE] * 20 + shipped, skipped=ws(25)))
+    # Writing requests below tested count (like leaky, tight, or a normal SPA) still do not warn.
+    assert "small part" not in write(
+        report([FINE] * 3, skipped=Counter({"can change something": 2}))
+    )
+    assert "small part" not in write(report([]))
+
+
+@pytest.mark.parametrize(("tested", "words"), [(1, "(1 page tested)"), (2, "(2 pages tested)")])
+def test_one_page_is_not_called_pages(tested, words):
+    assert words in report([FINE], logout=LogoutCheck(tested=tested)).logout
 
 
 def test_confirmed_findings_are_reported_privately():
@@ -679,12 +743,20 @@ def test_what_the_app_asks_for_is_in_the_report():
 def test_ports_that_were_not_tested_are_shown(write):
     built = report([FINE], untested_ports=["admin on port 8081", "db on port 5432"])
     text = " ".join(write(built).split())
-    assert "admin on port 8081, db on port 5432" in text
-    assert "--service" in text
+    assert "admin on port 8081" in text
+    assert "Use --service and --port to test another web page" in text
+    assert "db on port 5432 (not a web page, so we did not test that)" in text
     # Not testing something is not a finding.
     assert not built.found
     assert "also opens" not in write(report([FINE]))
     assert json.loads(to_json(built))["untested_ports"] == ["admin on port 8081", "db on port 5432"]
+    # A database or UDP port alone never tells the user to test it as a web page.
+    only_db = " ".join(
+        write(report([FINE], untested_ports=["db on port 5432", "web on port 5353/udp"])).split()
+    )
+    assert "db on port 5432, web on port 5353/udp" in only_db
+    assert "not a web page" in only_db
+    assert "--service" not in only_db
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
@@ -779,7 +851,7 @@ def test_other_ports_are_named_in_the_result_line(write):
     )
     assert json.loads(to_json(report([LEAK], well_known_only_ports=["wiki on port 443"])))[
         "conclusion"
-    ] == ("1 confirmed and 0 to review, in the 1 requests we tested.")
+    ] == ("1 confirmed finding and 0 to review (from 1 request we tested, plus whole-app checks).")
     assert (
         "not complete: the time was up."
         in json.loads(
@@ -794,9 +866,32 @@ def test_other_ports_are_named_in_the_result_line(write):
     )
 
 
-def test_a_canary_that_was_never_saved_is_mentioned():
-    assert "test text could not be saved" in to_text(report([FINE], canary_seen=False))
-    assert "test text" not in to_text(report([FINE]))
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_canary_that_was_never_saved_is_mentioned(write):
+    text = " ".join(write(report([FINE], canary_seen=False)).split())
+    assert "test text could not be saved" in text
+    assert "With --manual, you can save it yourself" in text
+    # Someone who already used --manual is not told to try --manual.
+    manual = " ".join(
+        write(report([FINE], canary_seen=False, opened_by="you, in your own browser")).split()
+    )
+    assert "test text could not be saved" in manual
+    assert "--manual" not in manual
+    assert "test text" not in write(report([FINE]))
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
+def test_a_canary_that_was_never_saved_is_in_the_result_line(write):
+    not_saved = "Nothing found in the 1 requests we tested, but our test text could not be saved"
+    built = report([FINE], canary_seen=False)
+    assert f"{not_saved} in the app." in " ".join(write(built).split())
+    assert not built.incomplete and not built.found
+    both = report([FINE], canary_seen=False, well_known_only_ports=["monitor on port 9090"])
+    line = f"{not_saved} in the app, and we only took a quick look at monitor on port 9090."
+    assert line in " ".join(write(both).split())
+    # With a finding, the first line has something more important to say.
+    found = json.loads(to_json(report([LEAK], canary_seen=False)))["conclusion"]
+    assert "test text" not in found
 
 
 def test_the_report_is_saved_for_the_user_only(tmp_path):
@@ -1107,3 +1202,34 @@ def test_one_report_that_can_not_be_saved_does_not_stop_the_other(tmp_path, brok
     assert broken in str(problem.value)
     assert f"Only {tmp_path / other} is saved" in str(problem.value)
     assert (tmp_path / broken / "full").is_dir()
+
+
+def test_screen_lines_fit_the_terminal_while_commands_stay_on_one_line(monkeypatch):
+    import os
+    import shutil
+
+    long_path = "/api/notes/" + "a" * 60
+    finding = result(long_path, Verdict.CONFIRMED, "the answer contains unlatched-1")
+    built = report(
+        [finding, FINE],
+        stranger=StrangerCheck(login="admin / admin", login_page="/login", tried=1),
+        well_known_only_ports=["monitor on port 9090", "admin on port 8081"],
+    )
+    monkeypatch.setattr(
+        shutil, "get_terminal_size", lambda fallback=(80, 24): os.terminal_size((72, 24))
+    )
+    lines = to_text(built).splitlines()
+    curl_lines = [line for line in lines if line.startswith("  Try it: curl ")]
+    assert len(curl_lines) == 1
+    assert long_path in curl_lines[0]
+    assert len(curl_lines[0]) > 72
+    for line in lines:
+        if line.startswith(("  Try it: curl ", "    /")):
+            continue
+        assert len(line) <= 72, line
+    # On a wide terminal, lines stay capped at 88 columns so paragraphs stay easy to read.
+    monkeypatch.setattr(
+        shutil, "get_terminal_size", lambda fallback=(80, 24): os.terminal_size((140, 40))
+    )
+    for line in to_text(report([FINE])).splitlines():
+        assert len(line) <= 88, line

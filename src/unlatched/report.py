@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import tempfile
 import textwrap
 from collections import Counter
@@ -16,7 +17,7 @@ from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED, UNCLEAR
 from unlatched.classify import Result, Verdict
 from unlatched.compare import FORMAT, Check, Comparison, Page
-from unlatched.compose import Change, one_line, only_docker_knows
+from unlatched.compose import NOT_A_WEBSITE, Change, one_line, only_docker_knows
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
     APP_REFUSES,
@@ -214,6 +215,21 @@ class Report:
         return any(f.verdict == Verdict.CONFIRMED for f in self.findings)
 
 
+# Findings that anyone can use from outside come before those that need an account or session.
+FINDING_ORDER = {
+    Check.LOGGED_OUT: 0,
+    Check.WELL_KNOWN: 1,
+    Check.LOGIN: 2,
+    Check.LOGIN_HEADER: 3,
+    Check.LOCAL_HEADER: 4,
+    Check.LISTING: 5,
+    Check.SIGN_UP: 6,
+    Check.OTHER_ACCOUNT: 7,
+    Check.LOGOUT: 8,
+    Check.SHARING: 9,
+}
+
+
 def build_report(
     *,
     app: str,
@@ -276,7 +292,7 @@ def build_report(
     if login_headers.place:
         findings.append(_by_header(Check.LOCAL_HEADER, login_headers.place, url, LOCAL_HEADER))
     findings = [replace(finding, own=own) for finding in findings]
-    findings.sort(key=lambda f: f.verdict != Verdict.CONFIRMED)
+    findings.sort(key=lambda f: (f.verdict != Verdict.CONFIRMED, FINDING_ORDER.get(f.check, 99)))
 
     skipped = Counter(logged_out.skipped)
     skipped.update(r.reason for r in logged_out.results if r.verdict == Verdict.SKIPPED)
@@ -286,7 +302,8 @@ def build_report(
     elif logout.still_open:
         after = "the old session still works"
     else:
-        after = f"the old session stopped working ({logout.tested} pages tested)"
+        pages = "page" if logout.tested == 1 else "pages"
+        after = f"the old session stopped working ({logout.tested} {pages} tested)"
     report = Report(
         app=app,
         created=f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
@@ -575,9 +592,12 @@ def _conclusion(report: Report) -> str:
         return "Too little was tested, so this says nothing about the app."
     if report.findings:
         confirmed = sum(f.verdict == Verdict.CONFIRMED for f in report.findings)
+        review = len(report.findings) - confirmed
+        word = "finding" if confirmed == 1 else "findings"
+        asked = "1 request" if report.tested == 1 else f"{report.tested} requests"
         return (
-            f"{confirmed} confirmed and {len(report.findings) - confirmed} to review, "
-            f"in the {report.tested} requests we tested."
+            f"{confirmed} confirmed {word} and {review} to review "
+            f"(from {asked} we tested, plus whole-app checks)."
         )
     if report.not_loaded or report.not_complete:
         why = ", and ".join(report.not_complete) or "the browser could not load a part of the pages"
@@ -586,6 +606,9 @@ def _conclusion(report: Report) -> str:
             f"complete: {why}."
         )
     but = []
+    # Without it, we can't recognise a leak. Often a form was too unusual for the browser.
+    if not report.canary_seen:
+        but.append("our test text could not be saved in the app")
     if report.well_known_only_ports:
         but.append(f"we only took a quick look at {_first(report.well_known_only_ports)}")
     # Someone who only reads this line would miss that a login may work.
@@ -599,6 +622,12 @@ def _conclusion(report: Report) -> str:
 def _first(addresses: list[str]) -> str:
     more = len(addresses) - 3
     return ", ".join(addresses[:3]) + (f" and {more} more" if more > 0 else "")
+
+
+def _is_not_a_website(port: str) -> bool:
+    """Tell if an untested-port line is UDP or a known non-web port such as a database."""
+    match = re.search(r" on port (\d+)(/udp)?$", port)
+    return bool(match and (match[2] or int(match[1]) in NOT_A_WEBSITE))
 
 
 def _details(report: Report) -> list[str]:
@@ -664,18 +693,36 @@ def _details(report: Report) -> list[str]:
             "another web page"
         )
     if report.untested_ports:
-        lines.append(
-            f"Careful: the compose file also opens {', '.join(report.untested_ports)}, and we did "
-            "not test that. Use --service and --port to test another web page"
-        )
+        other = [p for p in report.untested_ports if _is_not_a_website(p)]
+        web = [p for p in report.untested_ports if p not in other]
+        if web:
+            lines.append(
+                f"Careful: the compose file also opens {', '.join(web)}, and we did "
+                "not test that. Use --service and --port to test another web page"
+            )
+        if other:
+            lines.append(
+                f"The compose file also opens {', '.join(other)} "
+                "(not a web page, so we did not test that)"
+            )
     if report.session_ended:
         lines.append(
             "Careful: the session ended during the test, so some pages may not be tested well"
         )
+    private = sum(
+        report.verdicts[verdict]
+        for verdict in (Verdict.PROTECTED, Verdict.REVIEW, Verdict.CONFIRMED)
+    )
     if report.skipped[CHANGES] + report.skipped[LIVE] > report.tested:
         lines.append(
             "Careful: this app mostly uses live connections or requests that can change something, "
             "and we don't repeat those. So this run only tested a small part of the app"
+        )
+    # The number of live requests only tells how long the run took, so it doesn't count here.
+    elif report.skipped[LIVE] and private <= 2:
+        lines.append(
+            "Careful: this app uses live connections, which we don't test, and we found at most 2 "
+            "private pages. So maybe this run only tested a small part of the app"
         )
     if report.too_little:
         advice = (
@@ -685,9 +732,14 @@ def _details(report: Report) -> list[str]:
         )
         lines.append(f"Careful: nothing behind the start page of the app was tested.{advice}")
     if not report.canary_seen:
+        advice = (
+            " With --manual, you can save it yourself"
+            if report.opened_by == "the automatic browser"
+            else ""
+        )
         lines.append(
             "Careful: our test text could not be saved in the app, so a leak can only show up as "
-            "something to review"
+            f"something to review.{advice}"
         )
     if report.host_power:
         lines.append(
@@ -774,8 +826,24 @@ PRIVATELY = (
     "please report it privately to the makers of the app. Look for a security policy in their "
     "repository. A public issue would tell everyone before it is fixed."
 )
-KEEP = "You can only try these while the sandbox runs."
+KEEP = "The steps below only work while the sandbox runs."
 USE_KEEP = f"{KEEP} Use --keep to leave it on."
+NOTHING_FOUND_WHY = (
+    "That does not mean there are no bugs: pages we did not open, actions that change data, "
+    "live connections, and your own settings were not tested."
+)
+
+
+def _nothing_found(report: Report) -> bool:
+    """Tell if the report has a clean 'Nothing found' result that needs a short reminder."""
+    return (
+        not report.findings
+        and report.tested > 0
+        and not report.crashed
+        and not report.too_little
+        and not report.not_loaded
+        and not report.not_complete
+    )
 
 
 def _uses_sandbox(findings: Iterable[Finding]) -> bool:
@@ -791,17 +859,31 @@ def _uses_sandbox(findings: Iterable[Finding]) -> bool:
 def to_text(report: Report) -> str:
     report = _change_texts(report, lambda text, _: one_line(text))
     comparison = report.comparison
-    lines = [f"Result: {_conclusion(report)}"]
+    width = _screen_width()
+    lines = [_wrap(f"Result: {_conclusion(report)}", width=width)]
+    if _nothing_found(report):
+        lines.append(_wrap(NOTHING_FOUND_WHY, width=width))
     if comparison:
-        lines += [_wrap(_comparison(comparison)), _wrap(_app_version(comparison))]
-    for finding in comparison.new if comparison else report.findings:
+        lines += [
+            _wrap(_comparison(comparison), width=width),
+            _wrap(_app_version(comparison), width=width),
+        ]
+    shown = comparison.new if comparison else report.findings
+    if _uses_sandbox(shown):  # before the first command, so nobody tries a closed port
+        lines += ["", _wrap(KEEP if report.kept else USE_KEEP, width=width)]
+    for finding in shown:
         label = f"NEW, {finding.verdict.name}" if comparison else finding.verdict.name
-        lines += ["", f"{label}: {finding.title}", _wrap(finding.why, "  "), ""]
+        lines += [
+            "",
+            _wrap(f"{label}: {finding.title}", width=width),
+            _wrap(finding.why, "  ", width),
+            "",
+        ]
         if comparison and finding.check in comparison.not_done:
-            lines += [_wrap(NOT_DONE_BEFORE, "  "), ""]
+            lines += [_wrap(NOT_DONE_BEFORE, "  ", width), ""]
         elif comparison and comparison.unknown.intersection(finding.paths):
-            lines += [_wrap(NOT_ASKED_BEFORE, "  "), ""]
-        lines.append(f"  What we saw: {finding.reason}")
+            lines += [_wrap(NOT_ASKED_BEFORE, "  ", width), ""]
+        lines.append(_wrap(f"What we saw: {finding.reason}", "  ", width))
         paths = _alike(finding.paths)
         lines += [f"    {path}" for path in paths[:SHOWN]]
         if len(paths) > SHOWN:
@@ -809,17 +891,22 @@ def to_text(report: Report) -> str:
         if finding.curl:  # on one line, so it can be copied
             lines.append(f"  Try it: {finding.curl}")
         else:
-            lines.append(_wrap(f"Try it: {finding.steps}", "  "))
+            lines.append(_wrap(f"Try it: {finding.steps}", "  ", width))
     for title, findings in _short_lists(comparison) if comparison else []:
-        lines += ["", _wrap(f"{title}:"), *(_wrap(line, "  ") for line in findings)]
-    lines += ["", *(_wrap(line) for line in _details(report))]
-    lines += ["", f"{CONTACTED}:", *(_wrap(line, "  ") for line in _contacted(report, SHOWN))]
-    lines.append(_wrap(CONTACTED_WHY))
-    shown = comparison.new if comparison else report.findings
-    if _uses_sandbox(shown):  # otherwise there is no command for the sandbox on the screen
-        lines += ["", KEEP if report.kept else USE_KEEP]
+        lines += [
+            "",
+            _wrap(f"{title}:", width=width),
+            *(_wrap(line, "  ", width) for line in findings),
+        ]
+    lines += ["", *(_wrap(line, width=width) for line in _details(report))]
+    lines += [
+        "",
+        f"{CONTACTED}:",
+        *(_wrap(line, "  ", width) for line in _contacted(report, SHOWN)),
+    ]
+    lines.append(_wrap(CONTACTED_WHY, width=width))
     if report.confirmed:
-        lines += ["", _wrap(PRIVATELY)]
+        lines += ["", _wrap(PRIVATELY, width=width)]
     return "\n".join(lines)
 
 
@@ -836,9 +923,18 @@ def _alike(paths: list[str]) -> list[str]:
     ]
 
 
-def _wrap(text: str, indent: str = "") -> str:
+def _screen_width() -> int:
+    return max(40, min(shutil.get_terminal_size((88, 24)).columns, 88))
+
+
+def _wrap(text: str, indent: str = "", width: int | None = None) -> str:
     return textwrap.fill(
-        text, 88, initial_indent=indent, subsequent_indent=indent, break_on_hyphens=False
+        text,
+        width or _screen_width(),
+        initial_indent=indent,
+        subsequent_indent=indent,
+        break_on_hyphens=False,
+        break_long_words=False,
     )
 
 
@@ -846,6 +942,8 @@ def to_markdown(report: Report) -> str:
     report = _change_texts(report, lambda text, _: one_line(text))
     lines = [f"# unlatched report: {_code(report.app)}", "", _plain(report.created), ""]
     lines += [f"**{_plain(_conclusion(report))}**", ""]
+    if _nothing_found(report):
+        lines += [NOTHING_FOUND_WHY, ""]
     comparison = report.comparison
     if comparison:
         lines += [_plain(f"{_comparison(comparison)}. {_app_version(comparison)}.")]
@@ -856,6 +954,8 @@ def to_markdown(report: Report) -> str:
         ]:
             if findings:
                 lines += [f"{title}:", "", *(f"- {_code(line)}" for line in findings), ""]
+    if _uses_sandbox(report.findings):
+        lines += [KEEP if report.kept else USE_KEEP, ""]
     for finding in report.findings:
         heading = f"## {finding.verdict.value.capitalize()}: {_plain(finding.title)}"
         lines += [heading, "", _plain(finding.why), ""]
@@ -876,8 +976,6 @@ def to_markdown(report: Report) -> str:
     lines += ["## Details", "", *(f"- {_plain(line)}" for line in _details(report)), ""]
     lines += [f"## {CONTACTED}", "", *(f"- {_plain(line)}" for line in _contacted(report)), ""]
     lines += [CONTACTED_WHY, ""]
-    if _uses_sandbox(report.findings):
-        lines += [KEEP if report.kept else USE_KEEP, ""]
     if report.confirmed:
         lines += [PRIVATELY, ""]
     return "\n".join(lines)

@@ -1,5 +1,5 @@
-# Ideas and questions don't need a form.
-blank_issues_enabled: true
+# Blank issues skip the warning about real-app findings, so ideas and questions use idea.yml instead.
+blank_issues_enabled: false
 contact_links:
   - name: A security problem in unlatched
     url: https://github.com/dutchteaa/unlatched/security/advisories/new

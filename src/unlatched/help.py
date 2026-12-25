@@ -225,8 +225,9 @@ def help_text(facts: Facts, reason: str, steps: list[dict], private: Private) ->
     fence = "`" * max([3, *(len(row) + 1 for row in re.findall("`+", block))])
     return (
         "# unlatched could not get into an app\n\n"
-        "Read this before you share it. We left out passwords, settings and addresses, but only "
-        "you know what else is private.\n\n"
+        "Read this before you share it (for example at "
+        "https://github.com/dutchteaa/unlatched/issues/new?template=bug.yml). "
+        "We left out passwords, settings and addresses, but only you know what else is private.\n\n"
         f"{fence}text\n{block}\n{fence}\n"
     )
 

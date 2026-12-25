@@ -13,7 +13,7 @@ Some apps use `POST` for almost everything. The report then warns you that only 
 
 ## Live connections
 
-Such as WebSockets, which chat apps and live dashboards use.
+Such as WebSockets, which chat apps and live dashboards use. If the app uses them and unlatched found at most 2 private pages, the report warns you that maybe only a small part was tested.
 
 ## Other users' data
 
@@ -31,7 +31,7 @@ There is one exception. unlatched also asks for 13 addresses that scanners try o
 
 Some compose files open more than one port, such as a page to manage the database or numbers for monitoring. unlatched opens one of them per run, and prefers a plain HTTP port over `443` or `8443` when the same service has both. If its pages use another port, such as an API, that part is tested too.
 
-On the other web ports, unlatched only takes a quick look at the 13 fixed addresses above, which is not a test of that port. That includes ports that only speak HTTPS. The usual ports of databases and other ports that are not a website are not asked, and ports `443` and `8443` are skipped if the same service also publishes another web port. A port without a fixed number in the compose file, such as `ports: ["9090"]`, is not asked either.
+On the other web ports, unlatched only takes a quick look at the 13 fixed addresses above, which is not a test of that port. That includes ports that only speak HTTPS. The usual ports of databases and other ports that are not a website are not asked, and ports `443` and `8443` are skipped if the same service also publishes another web port. A port without a fixed host port in the compose file, such as `ports: ["9090"]` instead of `ports: ["9090:9090"]`, is not asked either.
 
 The report says which ports only got this quick look and which were not tested. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port).
 

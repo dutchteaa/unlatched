@@ -5,7 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        **This page is public.** You can name the app that unlatched has trouble with, but leave out what unlatched found in it. Tell that to its makers instead, privately.
+        **This page is public. Name the app, or tell about a finding, never both.** Tell findings about a real app to its makers instead, privately.
+
+        **Think a finding is a mistake?** Check it yourself first with `--keep`. To report it here, describe the finding without the name of the app, its image, or its addresses.
 
         Is it a security problem in unlatched itself? Then [report it privately](https://github.com/dutchteaa/unlatched/security/advisories/new).
   - type: textarea
@@ -24,13 +26,13 @@ body:
     id: screen
     attributes:
       label: What is on your screen?
-      description: Copy the text from the terminal (optional if you pasted `unlatched-help.md` above). Take out passwords, your own addresses and what unlatched found.
+      description: Copy the text from the terminal (optional if you pasted `unlatched-help.md` above). Take out passwords, keys, usernames, your own domains/addresses, and anything unlatched found.
       render: text
   - type: textarea
     id: compose
     attributes:
       label: The compose file
-      description: Only if the app doesn't start. A small part that shows the problem is enough. Take out passwords and your own addresses.
+      description: Only if the app doesn't start. A small part that shows the problem is enough. Take out passwords, keys, tokens, emails, and your own domains or addresses.
       render: yaml
   - type: input
     id: unlatched
@@ -41,9 +43,9 @@ body:
   - type: input
     id: docker
     attributes:
-      label: Version of Docker
-      description: Leave empty if you pasted `unlatched-help.md` above. Otherwise run `docker --version`.
-      placeholder: Docker version 29.1.0
+      label: Version of Docker and Compose
+      description: Leave empty if you pasted `unlatched-help.md` above. Otherwise run `docker --version` and `docker compose version`.
+      placeholder: Docker version 29.1.0, Docker Compose version v5.8.1
   - type: input
     id: linux
     attributes:
@@ -55,5 +57,5 @@ body:
     attributes:
       label: Before you send it
       options:
-        - label: I left out passwords, and what unlatched found in a real app.
+        - label: I left out passwords, keys and my own addresses/emails, and I never combined a finding with the name, image or addresses of a real app.
           required: true

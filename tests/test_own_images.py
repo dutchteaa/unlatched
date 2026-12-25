@@ -55,6 +55,10 @@ def fake_docker(
             )
         if args[:2] == ["docker", "pull"]:
             return completed(returncode=1 if pull_fails else 0)
+        if args[:2] == ["docker", "info"]:
+            return completed("{}")
+        if args[:2] == ["docker", "context"]:
+            return completed("unix:///var/run/docker.sock")
         raise AssertionError(f"unexpected command: {args}")
 
     monkeypatch.setattr(sandbox, "_run", fake_run)
@@ -273,7 +277,7 @@ def test_report_shows_readable_name_while_docker_only_gets_the_id(tmp_path, monk
     monkeypatch.setattr(os, "getgid", lambda: 1000, raising=False)
 
     pulled, started = [], []
-    monkeypatch.setattr(sandbox, "pull_images", lambda imgs: pulled.extend(imgs))
+    monkeypatch.setattr(sandbox, "pull_images", lambda imgs, **_: pulled.extend(imgs))
     monkeypatch.setattr(sandbox, "check_isolation", lambda run_id: None)
     monkeypatch.setattr(run.Replayer, "get", lambda *args: None)  # there is no proxy
     monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: True)
@@ -285,6 +289,7 @@ def test_report_shows_readable_name_while_docker_only_gets_the_id(tmp_path, monk
     monkeypatch.setattr(sandbox, "start", fake_start)
     monkeypatch.setattr(sandbox, "wait_until_ready", lambda *args, **kw: None)
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "")
+    monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [])
     monkeypatch.setattr(sandbox, "crashed_services", lambda run_id: [])
     monkeypatch.setattr(sandbox, "cleanup", lambda run_id: None)
     monkeypatch.setattr(run, "ignore_signals", lambda: None)

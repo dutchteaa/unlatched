@@ -1,0 +1,23 @@
+name: An idea or question
+description: Suggest something for unlatched, or ask a question.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public. Name the app, or tell about a finding, never both.** Tell findings about a real app to its makers instead, privately.
+
+        Is it a security problem in unlatched itself? Then [report it privately](https://github.com/dutchteaa/unlatched/security/advisories/new).
+  - type: textarea
+    id: message
+    attributes:
+      label: Your idea or question
+      description: Write what you want to ask or suggest. Take out passwords, keys, and your own domains or addresses.
+    validations:
+      required: true
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send it
+      options:
+        - label: I left out passwords, keys and my own addresses/emails, and I never combined a finding with the name, image or addresses of a real app.
+          required: true

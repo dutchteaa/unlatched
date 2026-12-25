@@ -49,14 +49,20 @@ def docker_calls(monkeypatch, tmp_path):
     monkeypatch.setattr(sandbox, "parse_compose", lambda *args: Parsed(project))
     monkeypatch.setattr(sandbox, "create_run_dir", lambda run_id: calls.append("made"))
     monkeypatch.setattr(sandbox, "cleanup", lambda run_id: calls.append("removed"))
-    for step in ("check_isolation", "start", "wait_until_ready", "pull_images"):
-        monkeypatch.setattr(sandbox, step, lambda *args: None)
+    for step in ("check_isolation", "start", "wait_until_ready"):
+        monkeypatch.setattr(sandbox, step, lambda *args, **_: None)
+    monkeypatch.setattr(
+        sandbox,
+        "pull_images",
+        lambda images, tell=None: tell and tell(f"Downloading {run.automatic.IMAGE}..."),
+    )
     monkeypatch.setattr(sandbox, "has_image", lambda image: False)
     monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: True)
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "a log")
+    monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [])
     monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
     monkeypatch.setattr(run, "ignore_signals", lambda: None)
-    monkeypatch.setattr(run, "Parts", lambda *args: parts("localhost:3000"))
+    monkeypatch.setattr(run, "Parts", lambda *args, **_: parts("localhost:3000"))
 
     def test(person, *_, **__):
         def use_it(*_):
@@ -80,7 +86,7 @@ def fails(*args):
 def test_no_message_that_fails_can_stop_the_cleanup(
     docker_calls, monkeypatch, keep, starts, own, error, forever
 ):
-    monkeypatch.setattr(run, "Parts", lambda *args: parts(own))
+    monkeypatch.setattr(run, "Parts", lambda *args, **_: parts(own))
     if not starts:
         monkeypatch.setattr(sandbox, "start", fails)
     moment, failed_after_start = 0, 0
@@ -160,7 +166,7 @@ def test_the_advice_after_a_failed_login_fits_the_reason(
             super().__init__(self)
 
     def use_the_app(self):
-        raise run.CannotEnter("found no login page")
+        raise run.CannotEnter("could not create an account or log in")
 
     saved = []
     monkeypatch.setattr(run, "AutomaticBrowser", Browser)
@@ -307,3 +313,401 @@ def test_the_last_messages_need_no_answer_from_the_app(monkeypatch):
     parts.replayer.limit.error = SandboxError("gone")
     monkeypatch.undo()
     assert parts.link("localhost:3000") == "https://localhost:3000"
+
+
+def test_changes_intro_and_also_different_heading(tmp_path):
+    from unlatched.compose import Change, FileCopy, Sandbox
+
+    normal = [Change("web", "ports", "not published")]
+    warning = [Change("web", "env_file", "not read: .env", warning=True)]
+    copy = FileCopy(tmp_path / "config.json", tmp_path / "copy", (1, 1))
+
+    # Without copied files and without warnings: "Your own files" stays, no "Also different".
+    person = FakePerson()
+    run._show_changes(person, Sandbox({}, changes=normal), Parsed({}), Options())
+    assert "Your own files, volumes and" in person.screen
+    assert "Also different:" not in person.screen
+    assert "ports: not published" in person.screen
+
+    # With a copied file: warn to check copied files instead of claiming no files are used.
+    person = FakePerson()
+    run._show_changes(person, Sandbox({}, changes=normal, copies=[copy]), Parsed({}), Options())
+    assert "Your own files" not in person.screen
+    assert "passwords or keys" in person.screen
+    assert "Also different:" not in person.screen
+
+    # With an earlier group (warning or host_power): "Also different:" does appear.
+    person = FakePerson()
+    run._show_changes(person, Sandbox({}, changes=warning + normal), Parsed({}), Options())
+    assert "Can change how the app behaves:" in person.screen
+    assert "Also different:" in person.screen
+
+
+def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
+    from unlatched.compose import Change, Sandbox
+
+    normal = [Change("web", "ports", "not published")]
+    env_change = [Change("web", "env_file", "not read: .env", warning=True)]
+
+    # Blank variables without env_file name "these variables".
+    person = FakePerson()
+    run._show_changes(
+        person, Sandbox({}, changes=normal), Parsed({}, blank_variables=["API_SECRET"]), Options()
+    )
+    assert "Variables without a value: API_SECRET" in person.screen
+    assert "If the app needs these variables," in person.screen
+    assert "those settings" not in person.screen
+    assert "--env-file" in person.screen
+    assert "Using test values from" not in person.screen
+
+    # env_file alone names "the values of its env_file".
+    person = FakePerson()
+    run._show_changes(person, Sandbox({}, changes=env_change + normal), Parsed({}), Options())
+    assert "If the app needs the values of its env_file," in person.screen
+
+    # Both together name both explicitly.
+    person = FakePerson()
+    run._show_changes(
+        person,
+        Sandbox({}, changes=env_change + normal),
+        Parsed({}, blank_variables=["API_SECRET"]),
+        Options(),
+    )
+    assert "If the app needs the values of its env_file or these variables," in person.screen
+
+    # When --env-file is given and nothing is blank, confirm it and omit the tip.
+    test_env = tmp_path / "test.env"
+    person = FakePerson()
+    run._show_changes(
+        person, Sandbox({}, changes=env_change + normal), Parsed({}), Options(env_file=test_env)
+    )
+    assert f"Using test values from: {test_env}" in person.screen
+    assert "pass test values with" not in person.screen
+
+    # If startup fails with blank variables and no other warning, state it as a fact, not a cause.
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "db: connection refused")
+    person = FakePerson()
+    run._explain_failure(person, "0123456789ab", normal, blank_variables=["TZ"])
+    assert "Likely cause" not in person.screen
+    assert "These variables have no value: TZ." in person.screen
+    assert "--env-file" in person.screen
+
+    # Whole-word match only: PORT is not in IMPORT, DB is not in DBG.
+    for var, log in (("PORT", "cannot IMPORT module foo"), ("DB", "DBG start / out of memory")):
+        monkeypatch.setattr(sandbox, "app_logs", lambda *args, _log=log, **kw: _log)
+        person = FakePerson()
+        run._explain_failure(person, "0123456789ab", normal, blank_variables=[var])
+        assert "Likely cause" not in person.screen
+        assert f"These variables have no value: {var}." in person.screen
+
+    # If the log names a blank variable as a whole word, blame it even when another warning exists.
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "ERROR: API_SECRET is empty")
+    person = FakePerson()
+    run._explain_failure(
+        person, "0123456789ab", env_change, blank_variables=["API_SECRET", "OTHER"]
+    )
+    assert "Likely cause: variables without a value (API_SECRET)" in person.screen
+    assert "OTHER" not in person.screen.split("Likely cause:")[1]
+
+    # A line about something else that is wrong is no reason to blame the variable.
+    sock = [
+        Change("web", "volumes", "/var/run/docker.sock is removed", warning=True, host_power=True)
+    ]
+    denied = "open /var/run/docker.sock: permission denied"
+    for var, log in (
+        ("DEBUG", f"[DEBUG] {denied}"),
+        ("HOST", f"Listening on HOST 0.0.0.0\n{denied}"),
+        ("DEBUG", f"[DEBUG] {denied}\nDEBUG is not set"),  # what the log says goes first
+        ("HOST", "Listening on HOST 0.0.0.0\nthe disk is empty"),
+        ("DEBUG", "[DEBUG] the cache is empty"),
+    ):
+        monkeypatch.setattr(sandbox, "app_logs", lambda *args, _log=log, **kw: _log)
+        person = FakePerson()
+        run._explain_failure(person, "0123456789ab", sock, blank_variables=[var])
+        assert "Likely cause: web  volumes: /var/run/docker.sock" in person.screen, log
+        assert "variables without a value" not in person.screen, log
+    for log in (
+        "API_SECRET must be set",
+        "missing variable: API_SECRET",
+        "no value for API_SECRET",
+    ):
+        monkeypatch.setattr(sandbox, "app_logs", lambda *args, _log=log, **kw: _log)
+        person = FakePerson()
+        run._explain_failure(person, "0123456789ab", sock, blank_variables=["API_SECRET"])
+        assert "Likely cause: variables without a value (API_SECRET)" in person.screen, log
+
+    # When another cause matches and the log does not name a blank variable, keep that cause.
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "db: connection refused")
+    person = FakePerson()
+    run._explain_failure(person, "0123456789ab", env_change, blank_variables=["TZ"])
+    assert "Likely cause: web  env_file:" in person.screen
+    assert "These variables have no value" not in person.screen
+
+    # Without blank variables or warnings, stay silent.
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "something failed")
+    person = FakePerson()
+    run._explain_failure(person, "0123456789ab", normal, blank_variables=[])
+    assert "Likely cause" not in person.screen
+    assert "These variables have no value" not in person.screen
+
+
+def test_ssh_tunnel_explains_what_to_replace_if_the_address_is_internal(monkeypatch):
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 50000 172.16.0.4 22")
+    monkeypatch.setattr(run.getpass, "getuser", lambda: "me")
+    person = FakePerson()
+    run._show_tunnel(person, 4000)
+    assert "ssh -N -L 4000:127.0.0.1:4000 me@172.16.0.4" in person.screen
+    assert "If 172.16.0.4 doesn't connect, replace it with the address you use for SSH." in (
+        person.screen
+    )
+
+    # Without SSH_CONNECTION, stay silent.
+    monkeypatch.delenv("SSH_CONNECTION")
+    person = FakePerson()
+    run._show_tunnel(person, 4000)
+    assert person.screen == ""
+
+
+@pytest.mark.parametrize(
+    ("why", "other_port", "login", "want_user", "want_manual", "want_env"),
+    [
+        ("could not create an account or log in", False, None, True, True, False),
+        ("could not create an account or log in", False, ("me", "pw"), False, True, False),
+        ("the app did not accept this --user and --password", False, None, False, True, False),
+        ("found no login or sign-up page", False, None, False, True, False),
+        (
+            "found no login page, but a field for a secret or code that we don't have."
+            " If its setup needs one, its log may say where it is",
+            False,
+            None,
+            False,
+            True,
+            False,
+        ),
+        ("the start page did not open", False, None, False, True, False),
+        ("the sign-up page has a captcha", False, None, False, True, False),
+        ("the app only answered with errors", False, None, False, True, False),
+        # A loose word inside another reason does not trigger a special case.
+        ("something else about captcha", False, None, True, True, False),
+        ("something else about verify your email", False, None, True, True, False),
+        (
+            "the app wants to verify your email address, and no email can arrive in the sandbox",
+            False,
+            None,
+            False,
+            False,
+            True,
+        ),
+        ("Choose that one with --port 8443", True, None, False, False, False),
+    ],
+)
+def test_non_interactive_login_advice_matches_each_reason(
+    monkeypatch, why, other_port, login, want_user, want_manual, want_env
+):
+    class Browser(contextlib.nullcontext):
+        steps = []
+
+        def __init__(self, *args, **values):
+            super().__init__(self)
+
+    def use_the_app(self):
+        raise run.CannotEnter(why, other_port=other_port)
+
+    monkeypatch.setattr(run, "AutomaticBrowser", Browser)
+    monkeypatch.setattr(run.ByBrowser, "use_the_app", use_the_app)
+    monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(run._Test, "save_help", lambda self, *_: None)
+    replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: True)
+    parts = SimpleNamespace(own=None, places={}, container_ports={}, replayer=replayer)
+    person = FakePerson(interactive=False)
+    test = run._Test(
+        person, "0123456789ab", 4000, "canary", Options(login=login), [], [], {}, parts
+    )
+    with contextlib.ExitStack() as stack, pytest.raises(SandboxError) as error:
+        test.get_in(stack)
+    message = str(error.value)
+    rest = message.removeprefix(f"The automatic browser could not get in: {why}.")
+    assert ("--user" in rest) == want_user
+    assert ("--manual" in message) == want_manual
+    assert ("--env-file" in message) == want_env
+
+
+@pytest.mark.parametrize(
+    ("why", "steps", "want_user", "want_exists"),
+    [
+        # No sign-up sent, login page exists -> tell how to pass --user, omit "already exists".
+        (
+            "could not create an account or log in",
+            [
+                {"tries": "signing up"},
+                {"opened": "http://127.0.0.1:4000/signup", "status": 404},
+                {"tries": "a well-known login"},
+                {"pressed": "Log in", "sent": [["http://127.0.0.1:4000/login", 401]]},
+            ],
+            True,
+            False,
+        ),
+        # Sign-up WAS sent -> include "If your account already exists".
+        (
+            "could not create an account or log in",
+            [
+                {"tries": "signing up"},
+                {"pressed": "Sign up", "sent": [["http://127.0.0.1:4000/signup", 200]]},
+                {"tries": "a well-known login"},
+            ],
+            True,
+            True,
+        ),
+        # No login page found -> do NOT suggest --user.
+        ("found no login or sign-up page", [{"tries": "signing up"}], False, False),
+        # Email verification -> mention --env-file, not --user.
+        (
+            "the app wants to verify your email address, and no email can arrive in the sandbox",
+            [{"tries": "signing up"}, {"pressed": "Sign up", "sent": [["http://x/s", 200]]}],
+            False,
+            True,
+        ),
+        # Captcha -> do not suggest --user.
+        ("the sign-up page has a captcha", [{"tries": "signing up"}], False, False),
+        # Server errors -> do not suggest --user.
+        ("the app only answered with errors", [], False, False),
+    ],
+)
+def test_interactive_login_advice_and_existing_account_hint(
+    monkeypatch, why, steps, want_user, want_exists
+):
+    class Browser(contextlib.nullcontext):
+        user = "unlatched"
+        password = "Unlatched-test-7"
+
+        def __init__(self, *args, **values):
+            super().__init__(self)
+            self.steps = steps
+
+        def close(self):
+            pass
+
+    def use_the_app(self):
+        raise run.CannotEnter(why)
+
+    monkeypatch.setattr(run, "AutomaticBrowser", Browser)
+    monkeypatch.setattr(run.ByBrowser, "use_the_app", use_the_app)
+    monkeypatch.setattr(run, "find_setup_code", lambda run_id: SimpleNamespace(code=""))
+    monkeypatch.setattr(run, "ByHand", lambda *args: SimpleNamespace(use_the_app=lambda: None))
+    monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(run._Test, "save_help", lambda self, *_: None)
+    replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: True)
+    parts = SimpleNamespace(
+        own=None, places={}, container_ports={}, replayer=replayer, way_out=lambda: None
+    )
+    person = FakePerson(interactive=True)
+    test = run._Test(person, "0123456789ab", 4000, "canary", Options(), [], [], {}, parts)
+    with contextlib.ExitStack() as stack:
+        test.get_in(stack)
+    assert ("--user" in person.screen) == want_user
+    assert ("already exists" in person.screen) == want_exists
+    if why == run.VERIFY_EMAIL:
+        assert "--env-file" in person.screen
+        assert "No email can arrive in your own browser either" in person.screen
+        assert "try in your own browser" not in person.screen
+
+
+def test_browser_download_message_says_4_gb(monkeypatch):
+    monkeypatch.setattr(sandbox, "has_image", lambda image: False)
+
+    def pull(images, *, tell=None):
+        assert tell is not None
+        tell("Downloading a...")
+        tell(f"Downloading {run.automatic.IMAGE}...")
+        tell("Still downloading...")
+
+    monkeypatch.setattr(sandbox, "pull_images", pull)
+    monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
+    person = FakePerson()
+    run._get_ready(person, {"services": {"web": {"image": "a"}}}, Options())
+    assert "4 GB" in person.screen
+    assert "2.5 GB" not in person.screen
+    assert "Downloading a..." in person.screen
+    assert "Still downloading..." in person.screen
+    # The automatic browser was already announced above, so its digest line is not repeated.
+    assert f"Downloading {run.automatic.IMAGE}..." not in person.screen
+
+    # Already downloaded: stay silent.
+    monkeypatch.setattr(sandbox, "has_image", lambda image: True)
+    monkeypatch.setattr(sandbox, "pull_images", lambda images, **_: None)
+    person = FakePerson()
+    run._get_ready(person, {"services": {"web": {"image": "a"}}}, Options())
+    assert person.screen == ""
+
+
+def test_wait_until_ready_gets_person_show(docker_calls, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        sandbox, "wait_until_ready", lambda *args, tell=None, **_: seen.append(tell)
+    )
+    person = FakePerson(interactive=False)
+    assert run_app(TINY, person) == "report"
+    assert seen == [person.show]
+
+
+def test_wait_for_other_parts_passes_tell(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        sandbox, "wait_until_ready", lambda *args, tell=None, **_: seen.append(tell)
+    )
+    monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
+    monkeypatch.setattr(run, "find_own_address", lambda *args: None)
+    project = {
+        "services": {
+            "web": {"ports": [{"published": "3000", "target": 3000}]},
+            "api": {"ports": [{"published": "8000", "target": 8000}]},
+        }
+    }
+    person = FakePerson(interactive=False)
+    part = run.Parts("0123456789ab", 4000, project, ("web", 3000), "", tell=person.show)
+    part.wait_for({"localhost:8000"})
+    assert seen == [person.show]
+
+
+def test_every_login_advice_reason_matches_browser():
+    import ast
+    from pathlib import Path
+
+    from unlatched import browser
+
+    assert run.VERIFY_EMAIL is browser.VERIFY_EMAIL
+    assert run.CAPTCHA is browser.CAPTCHA
+    assert run.ONLY_ERRORS is browser.ONLY_ERRORS
+
+    tree = ast.parse(Path(browser.__file__).read_text(encoding="utf-8"))
+    strings = {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    for reason in run.LOGIN_ADVICE:
+        assert reason in strings, f"Not found in browser.py: {reason!r}"
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        ({"pages": 1, "made": 1, "uploads": 1}, "opened 1 page, sent 1 form, uploaded 1 file"),
+        ({"pages": 0, "made": 2, "uploads": 0}, "opened 0 pages, sent 2 forms, uploaded 0 files"),
+    ],
+)
+def test_browser_summary_uses_singular_for_one(counts, expected):
+    class Browser:
+        asked = set()
+
+        def do(self, command, **values):
+            if command == "use":
+                return {"ok": True, "failed_uploads": 0, "pages_left": False, **counts}
+            return {"ok": True}
+
+    person = FakePerson()
+    parts = SimpleNamespace(own=None, wait_for=lambda asked: [], find_own=lambda asked: False)
+    visitor = run.ByBrowser(person, run.Recording("0123456789ab"), Browser(), parts)
+    visitor.get_in = lambda: None
+    visitor.use_the_app()
+    assert expected in person.screen

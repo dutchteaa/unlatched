@@ -4,6 +4,8 @@
 
 Give it a `docker-compose.yml`. unlatched starts a copy of the app in a sandbox without internet, signs up and clicks around with an automatic browser, and then asks for the same pages again without a login. You get a report of what still answers. Your running app and your data are never touched.
 
+Install with [uv](https://docs.astral.sh/uv/getting-started/installation/) (or `pipx install unlatched`):
+
 ```bash
 uv tool install unlatched
 unlatched docker-compose.yml
@@ -32,7 +34,7 @@ It finds:
 
 It also shows which other servers the app tried to contact.
 
-You need Linux, Python 3.12 or newer, a recent [Docker Engine](https://docs.docker.com/engine/install/) and about 3 GB of disk space. Docker Desktop and rootless Docker don't work.
+You need Linux, Python 3.12 or newer (`uv` downloads it for you), a recent [Docker Engine](https://docs.docker.com/engine/install/) that your user can run, and about 4 GB of disk space. Docker Desktop and rootless Docker don't work (unlatched says so before it downloads anything), and neither does Docker on another computer.
 
 "Nothing found" doesn't mean that an app is safe. It means nothing was found in the requests that were tested. Read [what it does not test](https://unlatched.dev/docs/limits/).
 

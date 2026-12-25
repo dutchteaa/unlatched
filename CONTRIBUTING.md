@@ -3,7 +3,7 @@
 Bug reports, ideas and code are welcome.
 
 > [!IMPORTANT]
-> **Leave out findings about real apps.** This repository is public. Does unlatched itself fail, for example because it can't log in? Then you can name the app in an issue, but don't tell what unlatched found in it. Tell that to the makers of the app instead, privately. In code, tests, commits and docs, don't name real apps at all.
+> **Name the app, or tell about a finding, never both.** This repository is public. Tell findings about a real app to its makers instead, privately. Does unlatched fail to log in? Then you can name the app, without any findings. Think a finding is a mistake? Check it with `--keep` first, and describe it without the name of the app, its image, or its addresses. In code, tests, commits and docs, don't name real apps at all.
 
 Found a way around the sandbox, or another security problem in unlatched itself? Don't open an issue. See [SECURITY.md](SECURITY.md).
 
@@ -12,8 +12,10 @@ Found a way around the sandbox, or another security problem in unlatched itself?
 [Fill in the form](https://github.com/dutchteaa/unlatched/issues/new?template=bug.yml). It asks for:
 
 - What you did, and what you expected.
-- The message on your screen, without passwords, your own addresses and what unlatched found.
-- Your version of unlatched (`unlatched --version`) and of Docker (`docker version`).
+- The message on your screen, without passwords, keys, your own addresses and what unlatched found.
+- Your version of unlatched (`unlatched --version`), Docker (`docker --version`) and Compose (`docker compose version`).
+
+Think a finding is a mistake? Check it yourself first with `--keep`. To report it here, describe it without the name of the app, its image, or its addresses.
 
 Is an app hard to get into? Then paste `unlatched-help.md` into the form (read it first to check that nothing private is in it), or describe its login page, such as "the password field is on a second page".
 

@@ -13,10 +13,13 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
+import threading
 import time
-from collections.abc import Container
+import zlib
+from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
@@ -52,6 +55,68 @@ NETWORK_SETTINGS = Path("/proc/sys/net/ipv4/conf")
 MAX_SECRET_SIZE = 1024  # bytes
 MAX_LOG_LINE = 2000  # characters
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
+ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
+START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
+START_PAGE_TIMEOUT = 2  # seconds. Stop peeking at a trickling body and treat the app as ready
+PULL_HEARTBEAT = 15  # seconds. Without a terminal, `docker pull` is silent during big layers
+NO_DOCKER = "Docker is not installed, or not in PATH. Install Docker to run unlatched."
+NO_COMPOSE = (
+    "Docker Compose is not installed. Install the Docker Compose plugin (`docker compose`)."
+)
+DOCKER_DENIED = (
+    "Can't use Docker: permission denied. Add your account to the `docker` group "
+    "(then log out and back in), or check that you have permission to use Docker."
+)
+DOCKER_UNREACHABLE = (
+    "Can't reach Docker. Is Docker running? If it is, check that your account is in the "
+    "`docker` group."
+)
+# The last line is for people who have both. It only counts for that one command.
+NEEDS_ENGINE = (
+    "unlatched can't check there if the app is isolated, so it did not start the app.\n\n"
+    "It needs the normal Docker Engine, on the Linux computer where you start unlatched. A "
+    "virtual machine with Linux works too: https://docs.docker.com/engine/install/\n\n"
+    "If you already have that here as well, start unlatched like this:\n\n"
+    "  DOCKER_HOST= DOCKER_CONTEXT=default unlatched docker-compose.yml"
+)
+DOCKER_DESKTOP = (
+    f"This is Docker Desktop, which runs in a virtual machine of its own. {NEEDS_ENGINE}"
+)
+DOCKER_ELSEWHERE = (
+    "Your `docker` command uses Docker on another computer. That is a setting in DOCKER_HOST or "
+    f"`docker context`. {NEEDS_ENGINE}"
+)
+DOCKER_ROOTLESS = (
+    "This is rootless Docker: it runs as a normal user, in a network of its own. " + NEEDS_ENGINE
+)
+# Runs created in this process that have not yet asked Docker to make any container or network.
+_untouched: set[str] = set()
+
+
+def _compose_missing(stderr: str) -> bool:
+    return bool(
+        re.search(r"'compose' is not a docker command|unknown command.*compose", stderr, re.I)
+    )
+
+
+def _docker_access_error(stderr: str) -> str | None:
+    """Return a clear message if Docker could not be reached or refused permission."""
+    low = stderr.lower()
+    if "error response from daemon" in low:
+        return None
+    if "permission denied while trying to connect to" in low:
+        return DOCKER_DENIED
+    if any(
+        phrase in low
+        for phrase in (
+            "cannot connect to the docker daemon",
+            "failed to connect to the docker api",
+            "is the docker daemon running",
+            "error during connect",
+        )
+    ):
+        return DOCKER_UNREACHABLE
+    return None
 
 
 class SandboxError(Exception):
@@ -66,15 +131,21 @@ def _run(
 ) -> subprocess.CompletedProcess:
     """Run a command. Its own session keeps Ctrl+C from also killing a cleanup command."""
     pipe = None if show else subprocess.PIPE
-    with subprocess.Popen(
-        args,
-        env=env,
-        stdout=pipe,
-        stderr=pipe,
-        encoding="utf-8",
-        errors="replace",  # app logs can contain anything
-        start_new_session=True,
-    ) as process:
+    try:
+        process = subprocess.Popen(
+            args,
+            env=env,
+            stdout=pipe,
+            stderr=pipe,
+            encoding="utf-8",
+            errors="replace",  # app logs can contain anything
+            start_new_session=True,
+        )
+    except FileNotFoundError:
+        if args and args[0] == "docker":
+            raise SandboxError(NO_DOCKER) from None
+        raise
+    with process:
         try:
             output, error = process.communicate(timeout=timeout)
         except BaseException as problem:
@@ -91,7 +162,12 @@ def _run(
 def docker(*args: str) -> str:
     result = _run(["docker", *args])
     if result.returncode:
-        raise SandboxError(f"`docker {args[0]}` failed: {result.stderr.strip()}")
+        stderr = result.stderr.strip()
+        if args[:1] == ("compose",) and _compose_missing(stderr):
+            raise SandboxError(NO_COMPOSE)
+        if problem := _docker_access_error(stderr):
+            raise SandboxError(problem)
+        raise SandboxError(f"`docker {args[0]}` failed: {stderr}")
     return result.stdout.strip()
 
 
@@ -114,8 +190,30 @@ def _clean_environment():
         }
 
 
+def check_docker() -> None:
+    """Stop if this is a kind of Docker where `check_isolation` can never work."""
+    result = _run(["docker", "info", "--format", "{{json .}}"])
+    if result.returncode:
+        return  # the next command says what is wrong
+    info = json.loads(result.stdout)
+    if info.get("OperatingSystem") == "Docker Desktop":
+        raise SandboxError(DOCKER_DESKTOP)
+    # This also knows DOCKER_HOST. An address can lead to this computer too, so compare the name.
+    where = _run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
+    by_address = where.returncode == 0 and not where.stdout.startswith("unix:")
+    if by_address and info.get("Name") != socket.gethostname():
+        raise SandboxError(DOCKER_ELSEWHERE)
+    if "name=rootless" in (info.get("SecurityOptions") or []):
+        raise SandboxError(DOCKER_ROOTLESS)
+
+
 def has_image(image: str) -> bool:
-    return _run(["docker", "image", "inspect", image]).returncode == 0
+    result = _run(["docker", "image", "inspect", image])
+    if result.returncode:
+        if problem := _docker_access_error(result.stderr):
+            raise SandboxError(problem)
+        return False
+    return True
 
 
 HOSTS = Path("/etc/hosts")  # the names that this computer knows without asking anyone
@@ -161,8 +259,27 @@ def _is_local_name(name: str) -> bool:
     return False
 
 
-def pull_images(images: list[str]) -> None:
+def _pull(image: str, say: Callable[[str], None]) -> subprocess.CompletedProcess:
+    if sys.stdout.isatty():
+        return _run(["docker", "pull", image], show=True)
+    done = threading.Event()
+
+    def beat() -> None:
+        while not done.wait(PULL_HEARTBEAT):
+            say("Still downloading...")
+
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    try:
+        return _run(["docker", "pull", image], show=True)
+    finally:
+        done.set()
+        thread.join(timeout=1)
+
+
+def pull_images(images: list[str], tell: Callable[[str], None] | None = None) -> None:
     """Pull with the user's normal Docker login, because `compose up` won't have access to it."""
+    say = tell or (lambda _: None)
     for image in dict.fromkeys(images):
         if has_image(image):
             continue
@@ -176,7 +293,8 @@ def pull_images(images: list[str]) -> None:
                 "registry, and that can be anything in your own network. If it is your own "
                 f"registry, run `docker pull {image}` yourself first."
             )
-        if _run(["docker", "pull", image], show=True).returncode:
+        say(f"Downloading {image}...")
+        if _pull(image, say).returncode:
             hint = (
                 ""
                 if "@sha256:" in image
@@ -218,15 +336,31 @@ class Parsed:
 
 def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
     """Let Compose parse the file, without the user's `.env`, shell variables or `env_file:`s."""
+    given = path
     path = path.absolute()
+    if path.is_dir():
+        raise ComposeError(
+            f"{given} is a folder. Pass the compose file inside it, such as "
+            f"{given / 'docker-compose.yml'}."
+        )
     try:
         check_files(path)
+    except FileNotFoundError:
+        raise ComposeError(f"File not found: {given}") from None
+    except ComposeError as error:
+        if '"<unicode string>"' in str(error):
+            raise ComposeError(
+                str(error).replace('"<unicode string>"', f'"{given.name}"')
+            ) from None
+        raise
     except (OSError, UnicodeDecodeError) as error:
-        raise ComposeError(f"Can't read {path}: {error}") from error
+        why = getattr(error, "strerror", None) or error
+        raise ComposeError(f"Can't read {given}: {why}") from error
     if env_file:
         env_file = env_file.absolute()
         _refuse_real_env_file(env_file, [path.parent / ".env"])
 
+    check_docker()  # now, so nobody has to answer a question first
     with _clean_environment() as env:
 
         def config(file: Path, *args: str) -> dict:
@@ -234,6 +368,8 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
             command += ["-f", str(file), "config", "--format", "json", *args]
             result = _run(command, env=env)
             if result.returncode:
+                if _compose_missing(result.stderr):
+                    raise SandboxError(NO_COMPOSE)
                 raise ComposeError(f"Compose can't read this file:\n{result.stderr.strip()}")
             return json.loads(result.stdout or "null") or {}
 
@@ -265,6 +401,8 @@ def _local_image(name: str) -> tuple[str, str] | None:
         error = result.stderr.strip()
         if "no such image" in error.lower():
             return None
+        if problem := _docker_access_error(error):
+            raise SandboxError(problem)
         raise SandboxError(f"`docker image` failed: {error}")
     found = json.loads(result.stdout)[0]
     image_id = found.get("Id", "")
@@ -351,6 +489,7 @@ def create_run_dir(run_id: str) -> Path:
     lookups_file(run_id).parent.mkdir(mode=0o700)
     with open(path / "secret", "x", opener=lambda *args: os.open(*args, 0o600)) as file:
         file.write(secrets.token_hex(32))
+    _untouched.add(run_id)
     return path
 
 
@@ -401,6 +540,7 @@ def check_isolation(run_id: str) -> None:
     name = f"unlatched-{run_id}-check"
     label = f"{LABEL}={run_id}"
     options = [f"--opt={k}={v}" for k, v in ISOLATED_NETWORK["driver_opts"].items()]
+    _untouched.discard(run_id)
     try:
         network = docker("network", "create", "--internal", "--label", label, *options, name)
         # Without a container the bridge is down and shows no address at all.
@@ -447,8 +587,8 @@ def _host_addresses(bridge: str) -> list[dict]:
         raise SandboxError("The `ip` command is missing. Install the iproute2 package.") from None
     if result.returncode:
         raise SandboxError(
-            "Can't check if the app will be isolated, because Docker's network is not on this "
-            "machine. unlatched needs Docker to run directly on this Linux system."
+            "Docker's network is not on this machine. Docker can be in a virtual machine or on "
+            f"another computer. {NEEDS_ENGINE}"
         )
     return [address for link in json.loads(result.stdout) for address in link.get("addr_info", [])]
 
@@ -509,11 +649,14 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
         def up(*args: str) -> None:
             result = _run([*command, *args], env=env, timeout=START_TIMEOUT)
             if result.returncode:
+                if _compose_missing(result.stderr):
+                    raise SandboxError(NO_COMPOSE)
                 raise SandboxError(f"The app did not start:\n{result.stderr.strip()}")
 
         # Docker chooses the address of our DNS server, because a fixed one can be in use on the
         # user's network. So that one starts first, and then the app is told where it is.
         file.write_text(json.dumps(compose, indent=2))
+        _untouched.discard(run_id)
         up(DNS_SERVICE)
         compose = use_dns(compose, dns_address(run_id), secret(run_id))
         file.write_text(json.dumps(compose, indent=2))
@@ -564,26 +707,112 @@ def _make_volumes_writable(run_id: str) -> None:
     )
 
 
+def _peek_html(response: httpx.Response) -> str | None:
+    """Read a small HTML start page without hanging on an endless stream."""
+    if "html" not in response.headers.get("content-type", "").lower():
+        return None
+    with contextlib.suppress(ValueError):
+        if int(response.headers.get("content-length", 0)) > START_PAGE_LIMIT:
+            return None
+    encoding = response.headers.get("content-encoding", "").lower()
+    if encoding and encoding not in ("identity", "gzip"):
+        return None
+    chunks, size, limit = [], 0, time.monotonic() + START_PAGE_TIMEOUT
+    try:
+        for chunk in response.iter_raw():
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > START_PAGE_LIMIT or time.monotonic() > limit:
+                return None
+    except httpx.TransportError:
+        return None
+    raw = b"".join(chunks)
+    if encoding == "gzip":
+        try:
+            raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, START_PAGE_LIMIT + 1)
+            if len(raw) > START_PAGE_LIMIT:
+                return None
+        except zlib.error:
+            return None
+    return raw.decode("utf-8", errors="replace")
+
+
+def _reloads_itself(value: str) -> bool:
+    """Tell if a Refresh value reloads `/` instead of sending the browser somewhere else."""
+    match = re.fullmatch(
+        r"\s*\d+(?:\.\d+)?\s*(?:;\s*(?:url\s*=\s*)?['\"]?([^'\";\s]*)['\"]?)?\s*", value, re.I
+    )
+    return bool(match and (match[1] or "") in ("", "/", ".", "./"))
+
+
+def _is_reloading_page(body: str, refresh_header: str = "") -> bool:
+    """Tell if this page only reloads itself (Refresh header or meta tag), with no form or link."""
+    cleaned = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    if re.search(r"<(?:form|input|a\b[^<>]*\bhref\s*=)", cleaned, re.I):
+        return False
+    if refresh_header and _reloads_itself(refresh_header):
+        return True
+    for tag in re.findall(r"<meta\b[^<>]*>", cleaned, re.I):
+        if re.search(r"""\bhttp-equiv\s*=\s*(?:"refresh"|'refresh'|refresh\b)""", tag, re.I):
+            content = re.search(r"""\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", tag, re.I)
+            if content and _reloads_itself(content[1] or content[2] or content[3]):
+                return True
+    return False
+
+
 def wait_until_ready(
-    run_id: str, url: str, service: str, timeout: float = 120, host: str | None = None
+    run_id: str,
+    url: str,
+    service: str,
+    timeout: float = 120,
+    host: str | None = None,
+    tell: Callable[[str], None] | None = None,
 ) -> None:
     """Wait until the app answers through the proxy. Until then the proxy says 502.
 
     `host` is the address of another part of the app, such as `localhost:8000`.
     """
+    say = tell or (lambda _: None)
     deadline = time.monotonic() + timeout
     ours = secret(run_id)
     # The first header keeps our own requests out of the recording.
     headers = {REPLAY_HEADER: request_value(ours), **({"Host": host} if host else {})}
+    first_error = None
+    first_reloading = None
+    last_answered = False
     while time.monotonic() < deadline:
         with contextlib.suppress(httpx.TransportError):
-            # trust_env=False: never send this through a proxy from the user's settings. And read
-            # nothing of the page itself, because it can be endless.
+            # trust_env=False: never send this through a proxy from the user's settings. And only
+            # peek at small HTML pages, because an answer can be endless.
             options = {"timeout": 5, "trust_env": False, "headers": headers}
             with httpx.stream("GET", url, **options) as response:
+                # Not earlier: an app that is only too slow for this try is still there.
+                last_answered = False
                 status, server = response.status_code, response.headers.get("Server", "")
                 if response.headers.get(ANSWER_HEADER) == ours:
-                    if status not in (502, 503, 504):
+                    if status == 500:
+                        last_answered = True
+                        if first_error is None:
+                            first_error = time.monotonic()
+                            say(
+                                "The app answered with an error (500). "
+                                "Waiting to see if it is still starting..."
+                            )
+                        if time.monotonic() - first_error >= ERROR_WAIT:
+                            return
+                    elif status == 200 and (body := _peek_html(response)) is not None:
+                        if not _is_reloading_page(body, response.headers.get("refresh", "")):
+                            return
+                        last_answered = True
+                        if first_reloading is None:
+                            first_reloading = time.monotonic()
+                            say(
+                                "The start page keeps reloading itself. "
+                                "Waiting until the app is ready..."
+                            )
+                        if time.monotonic() - first_reloading >= ERROR_WAIT:
+                            return
+                    elif status not in (502, 503, 504):
                         return
                 # The proxy can't put our header on the page that it makes without an answer.
                 elif status != 502 or not server.startswith("mitmproxy"):
@@ -594,6 +823,8 @@ def wait_until_ready(
             if any(state in ("exited", "dead") for state in _states(run_id, name)):
                 raise SandboxError(f"Service `{name}` stopped, so the app can't be used.")
         time.sleep(0.5)
+    if last_answered:
+        return
     raise SandboxError(f"The app did not answer within {timeout:.0f} seconds.")
 
 
@@ -709,6 +940,13 @@ def likely_cause(logs: str, changes: list[Change]) -> Change | None:
     """Guess which removed setting the app misses. It is a hint, so it may be wrong."""
     host_power = [c for c in changes if c.host_power]
     warnings = [c for c in changes if c.warning]
+    return next(iter([*causes_in_log(logs, changes), *host_power, *warnings]), None)
+
+
+def causes_in_log(logs: str, changes: list[Change]) -> list[Change]:
+    """List the removed settings that fit with an error in the log, the best guess first."""
+    host_power = [c for c in changes if c.host_power]
+    warnings = [c for c in changes if c.warning]
     by_key = {c.key: c for c in reversed(changes)}
 
     guesses = []
@@ -720,7 +958,7 @@ def likely_cause(logs: str, changes: list[Change]) -> Change | None:
         guesses += [c for c in warnings if c.key == "volumes"] + [by_key.get("configs")]
     if re.search(r"not set|required|missing|undefined", logs, re.IGNORECASE):
         guesses.append(by_key.get("env_file"))
-    return next((c for c in [*guesses, *host_power, *warnings] if c), None)
+    return [c for c in guesses if c]
 
 
 # --- Cleanup ----------------------------------------------------------------
@@ -751,14 +989,23 @@ def _has_our_name(names: str, run_id: str) -> bool:
 def cleanup(run_id: str) -> None:
     """Remove everything from one run, and nothing else."""
     folder = run_dir(run_id)
+    untouched = run_id in _untouched
     try:
         _remove_docker_objects(run_id)
-    except SandboxError:
+    except SandboxError as error:
+        # Only remove the empty folder if we know nothing was ever created in Docker for this run.
+        # Otherwise Rule 4 applies: keep the folder so `clean` still knows this run is ours.
+        if untouched and str(error) in (NO_DOCKER, DOCKER_DENIED, DOCKER_UNREACHABLE):
+            _untouched.discard(run_id)
+            if folder.exists():
+                shutil.rmtree(folder)
+            raise
         # Then the folder has to stay, because it tells `clean` that this run is ours. But nothing
         # in it: the recordings have sessions.
         for path in folder.iterdir() if folder.exists() else []:
             shutil.rmtree(path) if path.is_dir() else path.unlink()
         raise
+    _untouched.discard(run_id)
     if folder.exists():
         shutil.rmtree(folder)
 

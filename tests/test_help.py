@@ -367,7 +367,8 @@ def test_a_person_who_takes_over_gets_the_file_too(try_to_get_in, tmp_path):
     screen = try_to_get_in(tmp_path, interactive=True).screen
     assert (tmp_path / "unlatched-help.md").exists()
     assert "Read it before you share it" in screen
-    assert "https://unlatched.dev/docs/questions/" in screen
+    assert "https://unlatched.dev/docs/questions/#the-browser-cant-log-in-what-now" in screen
+    assert "issues/new?template=bug.yml" in (tmp_path / "unlatched-help.md").read_text()
 
 
 def test_a_help_file_that_can_not_be_saved_does_not_hide_the_problem(

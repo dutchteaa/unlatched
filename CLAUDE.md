@@ -41,7 +41,7 @@ Not included: a web UI, replaying POST requests, linting compose files (other to
 
 The automatic browser tries this, in this order:
 
-1. The login from `--user` and `--password`, and then nothing else. Without those: the logins from the compose file and `--env-file`, except for databases and mail, and a password that the app made up and printed in its log.
+1. The login from `--user` and `--password`, and then nothing else. Without those: the logins from the compose file and `--env-file`, except for databases and mail, and a password that the app made up and printed in its log. Read the log of each container on its own (`find_logins`), and skip a database or mail by the name of its service, unless that is the one we open.
 2. A login that the app already filled in.
 3. Sign up. This can also be a setup of several pages, which asks to choose something first, starts the app again, or wants a code from a file (see Sandbox). Wait for a restart.
 4. A few well-known logins, such as `admin` / `admin`.
@@ -49,12 +49,17 @@ The automatic browser tries this, in this order:
 - Some apps want a new password right after the first login, or also a new name. Choose them, and use only those from then on, because the old ones don't work anymore.
 - **Are we in?** Compare the start page with what a new visitor gets. Keep that visit out of the recording.
 - An error (no answer, `429`, `5xx`) on our page or on the visitor's is no proof that we are in, and neither is a very small page on ours (`is_small()`). It is also no proof that we are out. Then wait and compare again.
-- A small page can be a message such as "You are blocked". Never decide that by its words: there are always more words, and more languages. Look for a fact (`proves_login()`): "Log out" in a menu that only we have, or a link that we can open while a visitor has to log in there. A page with something new to fill in is no message: many apps start with a small setup page.
+- A small page can be a message such as "You are blocked". Never decide that by its words: there are always more words, and more languages. Look for a fact (`proves_login()`): "Log out" (`SURE_LOG_OUT`, so not `"Salir"`) in a menu that only we have, or a link that we can open while a visitor has to log in there. A page with something new to fill in is no message: many apps start with a small setup page.
 - A link with "log in" in it doesn't prove that we are out: "Login settings" is for who is in. It does prove it if we still get all buttons and links to log in that a visitor gets, and so does a page where you can only log in.
 - **"Can't tell" is never "no".** `got_in()` remembers it in `unclear`. Then a login doesn't count as tried or refused, and the line of that check says `"not tested: the app did not show if ..."`. Like every single check that is not tested, this doesn't change the exit code.
 - `open()` in `browser.py` waits for a `429`, `502` or `503`, and follows `Retry-After`, up to 60 seconds in total for each visitor.
 - Some start pages are the same for everyone. Then compare the page where the login brought us, and be more careful there: a page about a wrong password can also look different for a visitor. In step 7, that would be a false alarm.
 - A page with a password field is a login page, unless you can also log out there. Then the field is for something else, such as a new email address.
+- Look for a normal login form everywhere first. Only without one: a login form in a same-origin iframe, or a two-step login that asks for the name or email first (wait up to 2 seconds for the password field; without one, the login doesn't count as tried). A login without a password never counts (mark unclear and forget cookies and storage). A sign-up without one only counts if we can log out and a visitor can't, on a page that is no message and asks for no code or email. A setup code counts as a password.
+- The browser can also read Dutch, German, French and Spanish pages. The new languages may only add coverage, never block English: non-English words use whole-word boundaries (`words()`) except glued parts not in English; for buttons of our own form and links, only `UNSAFE` counts; "close", "back" and menu words only match the whole text (or clearly "back to ..."); loose add buttons need a clear pattern.
+- Icon-only buttons are only clicked after controls with words, using safe clues (`hint`), and never if a clue matches `OTHER_ICON` or `DANGER` (for forms we filled ourselves and links, only `REMOVES` or `LOG_OUT` on icons; on words, `UNSAFE` or `LOG_OUT`).
+- A form without a button is sent with Enter in the last single-line field we filled in, never if that could press a button we leave alone. Text fields without a form work the same way (a nearby button first, or else Enter).
+- When getting in fails, `browser.py` returns fixed reasons (`VERIFY_EMAIL`, `CAPTCHA`, `ONLY_ERRORS`, plus `NO_LOGIN`, `NEED_CODE`, `NO_START`, `BAD_LOGIN`) matched by `LOGIN_ADVICE` in `run.py` ("Could not verify" or a password line after login is not email verification). unlatched doesn't solve captchas (an answer, a picture or a sum) and leaves recognised captcha fields empty; an ordinary checkbox ("I am not a robot") only gets ticked if the form marks it `required`.
 
 ## Stack
 
@@ -62,7 +67,7 @@ The automatic browser tries this, in this order:
 - Docker through the `docker` CLI with `subprocess` and argument lists. Never `shell=True`.
 - mitmproxy runs as a container, pinned by digest, with our addon mounted read-only. It is not a Python dependency.
 - The automatic browser is Playwright's own image, pinned by digest, with our script mounted read-only. It is not a Python dependency either. The image lacks Playwright's Python library, so we download that once, check its hash and mount it too. Don't install it in a container: containers can't always reach the internet, for example with a VPN on the host.
-- Linux only. License: MIT.
+- Linux only (on Windows itself, `cli.py` prints one sentence and exits `2` before importing Linux-only code). License: MIT.
 
 ```bash
 uv sync
@@ -107,6 +112,8 @@ tests/
   apps/picky/      nobody can get in; repeats settings and input, for tests of help.py
   apps/tiny/       for the tests of the sandbox and the recorder
   data/            an earlier report on `leaky`, for the tests of `--compare`
+  in_parts.py      runs tests in parts at the same time, for the slow ones on GitHub
+  test_logins_in_logs.py  tests for finding logins in container logs
 docs/plans/        ideas that were worked out first, and what became different
 docs/              the page on PyPI (pypi.md) and the design of the website
 site/              the website and the docs, see site/README.md
@@ -135,6 +142,8 @@ This network setup was tested on Docker 29.10 and works:
 - Docker chooses the address of the DNS server, because a fixed one can be in use on the user's network. So start it first, and then put its address in `dns:` of all other containers. The proxy also gets the network of the app from it. Don't replace `resolv.conf` in a container: then they can't find each other anymore.
 
 - Every app container gets `cap_drop: [NET_RAW]`. The host always has an IPv6 link-local address (`fe80::`) on the bridge once a container joins, and with Docker's default capabilities a raw packet from the app reaches it, even with IPv6 off in the container.
+
+`check_docker()` stops before the question (and before downloading anything) if Docker is rootless or Docker Desktop, and for Docker on another computer when the endpoint isn't a Unix socket and the hostname differs (an address such as `tcp://127.0.0.1` can be this computer, so compare the hostname; if another computer has the same hostname or a forwarded socket, `check_isolation()` still stops before the app starts). Missing Docker or Compose, denied permission, and an unreachable daemon also stop with clear messages, removing the empty run folder if Docker was never touched.
 
 At startup, create a throwaway network with these options, attach a container, and check the host's addresses on its bridge (`br-` plus the first 12 characters of the network ID). Any IPv4 address or any IPv6 address outside `fe80::/10` is a failure, and so is a bridge we can't find. An idle bridge shows no address at all, so the check means nothing without a container. Don't rely on `docker network create` failing: Docker 26.1 accepts `isolated` without an error and ignores it. If the check fails, stop and explain that Docker needs updating. Don't fall back to a weaker setup. Distro packages can be too old for it.
 
@@ -212,7 +221,9 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - A redirect from one part to another is only allowed for the automatic browser. In someone's own browser it stays blocked, because that port can be the live app.
 - For other web ports that the pages don't use, check 6 still takes a quick look at its 13 addresses (see check 6).
 
-Some apps won't start like this. Show the container logs and say which removed setting is the likely cause.
+While starting, `wait_until_ready()` waits up to 45 seconds (`ERROR_WAIT`) for an HTTP `500` or a small HTML start page that only reloads itself (`Refresh` header or `<meta http-equiv="refresh">`, no forms or links, capped at 16 KB / 2 s), and tells the user via `tell`. An app that gave a `500` or reloaded itself before and is too slow at the last try is still tested; a `502` at the last try stops the run.
+
+Some apps won't start like this. Show the container logs and say which removed setting is the likely cause. A cause matched in the log (`causes_in_log`) goes first; blank variables only count as a likely cause if a log line says something is wrong with them (and not `[DEBUG]`), otherwise list them as a note.
 
 Sometimes only a part stops, such as the database, and the app still shows its pages. Look for this at the end of the run, and when the browser can't get in. A part that stops with exit code `0` is fine, because it only prepared something. The report names the part that stopped. Its last messages only go to the screen.
 
@@ -264,7 +275,7 @@ The automatic browser does this with new cookies. It signs up before the logout,
 - **Sign-up:** making the first account is how many apps are set up. Only if a second visitor can make one too, it is a finding. Always **review**, because many apps are meant to work that way.
 - **Well-known logins**, such as `admin` / `admin`: **confirmed** if one still works after the setup. If the app made us choose a new password first, it doesn't work anymore, and that is how it should be.
 
-The stranger never uses our own name, password or setup code. With those it could end up in our account and look like someone new. If a login works, also try a made-up one: an app that accepts every login has open sign-up, not a well-known login. After a `429` or `5xx` on the form, or on a page that still gives one after waiting, a login doesn't count as tried and sign-up is `"not tested: the app answered with an error"`.
+The stranger never uses our own name, password or setup code. With those it could end up in our account and look like someone new. If a login works, also try a made-up one: an app that accepts every login has open sign-up, not a well-known login. After a `429` or `5xx` on the form, or on a page that still gives one after waiting, a login doesn't count as tried and sign-up is `"not tested: the app answered with an error"`. If the sign-up page has a captcha, sign-up is `"not tested: the sign-up page has a captcha"`.
 
 ### 5. Another account
 
@@ -314,15 +325,15 @@ Some apps trust a reverse proxy in front of them to do the login, and believe a 
 
 ## Report
 
-- Confirmed findings first, then review. Each has a plain title, why it matters in one or two sentences, and a `curl` command to reproduce it. One command can't fill in a form, so the findings of check 4 say what to do in a private window instead.
+- Confirmed findings first, then review; within each, findings anyone can reach from outside come before those that need an account or session (`FINDING_ORDER`). Each has a plain title, why it matters in one or two sentences, and a `curl` command to reproduce it. One command can't fill in a form, so the findings of check 4 say what to do in a private window instead.
 - If a confirmed address has a long random code in it, say "anyone with the link" instead of "anyone". It stays confirmed.
-- If more was skipped than tested (writing requests and live connections, including Socket.IO polling), say that only a small part of the app was tested.
-- Other published ports that the pages didn't use go in `well_known_only_ports` if check 6 got an answer that it can use, and otherwise in `untested_ports` (`format` stays `2`). When nothing was found and the test is complete, the result line and JSON `conclusion` name `well_known_only_ports` ("we only took a quick look at ...") and a well-known login or second account that we can't judge ("the app did not show if ..."), without changing exit code `0`.
+- If more was skipped than tested (writing requests and live connections, including Socket.IO polling), say that only a small part of the app was tested. If the app uses live connections and at most 2 private pages were found, say that maybe only a small part was tested.
+- Other published ports that the pages didn't use go in `well_known_only_ports` if check 6 got an answer that it can use, and otherwise in `untested_ports` (`format` stays `2`). Non-web ports in `untested_ports` (UDP or in `NOT_A_WEBSITE`) are listed separately without suggesting `--service` and `--port`. When nothing was found and the test is complete, the result line and JSON `conclusion` also name if our test text could not be saved, `well_known_only_ports` ("we only took a quick look at ..."), and a well-known login or second account that we can't judge ("the app did not show if ..."), without changing exit code `0`.
 - If the app speaks HTTPS itself, say so (the sandbox handles HTTPS, so `curl` commands start with `http://`). Warn that the test is not complete if pages tried to load scripts, pictures or requests from a full `https://` address of the app or from an internal container address (a name without a dot, also with a trailing dot, or an IPv4/IPv6 address; list up to 3 of each; a public name with a dot that is also a compose alias only gives a warning), or for any reason in `not_complete` (time up, browser or proxy stopped, recording full, pages that we can't unpack, app stopped answering or started to refuse everything). An error after the first results keeps the report, marked not complete. Warn too if every file upload failed, or if the browser had no time to open every page (`pages_left`; does not change the exit code). In JSON, these are `https`, `not_loaded`, `not_reached`, `not_complete`, `pages_left` and `uploads_failed` (`format` stays `2`).
 - Replace credentials with `<your-session-cookie>` or similar, in every output format. A password from a login is hidden everywhere, except if it is a simple word or the prefix of a recorded or well-known address (never guess from how it looks).
 - Text from an app can have control characters that change the user's terminal. Use `printable` before showing it. Markdown escapes formatting, bare links, pictures and HTML in app text, conclusions, details and headings.
-- Save the report as `unlatched-report.md` and `unlatched-report.json` in this folder or the one from `--output`, readable only by the user. Always write a new file and put it in the place of the old one (`save_private`): an old file can be open for others, and a link can lead to any other file of the user. The JSON also has every tested address, the version of each image, and which check a finding comes from.
-- `--keep` leaves the sandbox running so the `curl` commands work (and the report omits "Use --keep to leave it on", and omits the sandbox hint when every finding says to start the app yourself). If our proxy stopped, nobody can open the sandbox, so remove it even with `--keep`. `unlatched clean` removes leftovers.
+- Save the report as `unlatched-report.md` and `unlatched-report.json` in this folder or the one from `--output`, readable only by the user. Always write a new file and put it in the place of the old one (`save_private`): an old file can be open for others, and a link can lead to any other file of the user. Say when saving replaced an earlier report and mention `--output`. The JSON also has every tested address, the version of each image, and which check a finding comes from.
+- `--keep` leaves the sandbox running so the `curl` commands work (and the report omits "Use --keep to leave it on", and omits the sandbox hint when every finding says to start the app yourself). The `--keep` note goes before the first finding/command, terminal lines wrap to screen width (40–88 columns, keeping `curl` commands on one line), the result line distinguishes findings from tested requests, and a clean "Nothing found" adds a short reminder (`NOTHING_FOUND_WHY`). If our proxy stopped, nobody can open the sandbox, so remove it even with `--keep`. `unlatched clean` removes leftovers.
 - Show which other servers the app looked up, and which ones its pages load something from. This is information and never a finding: it doesn't change the exit code, and the text doesn't say that it is bad. Say what we can't see: servers with a fixed address, and what the app only does after a while. No lookups means "looked up no names during this test", never "contacts nobody".
 - If something is confirmed, tell the user to first look in the settings and the documentation if it is meant to be open, because confirmed doesn't mean that it is a mistake. If it isn't, they can report it privately to the project. Link to its security policy if known. Don't suggest a public issue.
 - Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed or the test is not complete (nothing behind the start page, a part stopped with an error, `https://` or internal container addresses didn't load, time was up, browser or proxy stopped, recording full, pages that we can't unpack, or the app stopped answering or started to refuse everything). A finding is never hidden by that: then it is `1` (an error after the first results keeps what we found, as not complete). If nobody reads the output anymore, it is always `2`, also with a finding. With `--compare`, `1` means that something new was found.
