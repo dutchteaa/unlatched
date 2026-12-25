@@ -388,6 +388,43 @@ def test_a_docker_that_can_not_work_stops_before_anything_is_downloaded(
     assert not state_dir.exists() or not list(state_dir.iterdir())
 
 
+# The other modules are loaded first, because they also look at the name of the system.
+ON_ANOTHER_SYSTEM = """
+import sys, httpx, typer, yaml
+sys.platform = sys.argv.pop(1)
+try:
+    from unlatched.cli import app
+finally:
+    print("loaded the rest:", "unlatched.run" in sys.modules)
+app()
+"""
+
+
+def on_another_system(name, *args):
+    command = [sys.executable, "-c", ON_ANOTHER_SYSTEM, name, *args]
+    return subprocess.run(command, capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("args", [["--version"], ["--help"], ["docker-compose.yml", "--yes"]])
+def test_windows_gets_one_clear_sentence(args):
+    result = on_another_system("win32", *args)
+    assert result.returncode == 2  # 1 means that something was found
+    assert result.stderr.strip() == (
+        "unlatched only works on Linux, with the normal Docker Engine. "
+        "A virtual machine with Linux works too."
+    )
+    # Some modules need Linux, so they can't be loaded before this.
+    assert result.stdout.strip() == "loaded the rest: False"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not have the signals")
+@pytest.mark.parametrize("name", ["linux", "darwin"])
+def test_other_systems_are_not_stopped_by_the_sentence_for_windows(name):
+    result = on_another_system(name, "--version")
+    assert result.returncode == 0, result.stderr
+    assert version("unlatched") in result.stdout
+
+
 def test_overwriting_an_earlier_report_is_mentioned(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "run_app", lambda *args: report([FINE]))
     args = ["a.yml", "--yes", "--output", str(tmp_path)]
