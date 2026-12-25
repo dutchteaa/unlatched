@@ -687,6 +687,32 @@ def test_a_step_never_has_what_we_filled_in(capsys):
         assert secret not in said
 
 
+@pytest.mark.parametrize(
+    ("sent", "expected_arg", "says"),
+    [
+        # After a refused submit, browser validation on empty required fields hides the server text.
+        ([("http://127.0.0.1:4000/login", 401)], True, ["Wrong username or password"]),
+        # When nothing was sent, browser validation really was what stopped the form.
+        ([], False, ["Please fill out this field."]),
+    ],
+)
+def test_validation_messages_only_count_when_nothing_was_sent(capsys, sent, expected_arg, says):
+    seen = []
+
+    def evaluate(script, *args):
+        seen.append((script, args))
+        return [] if args == (True,) else ["Please fill out this field."]
+
+    visitor = object.__new__(browser.Visitor)
+    visitor.noting, visitor.sent = True, sent
+    visitor.page = SimpleNamespace(url="http://127.0.0.1:4000/login", evaluate=evaluate)
+    visitor.lines = lambda: ["Log in", "Wrong username or password"]
+    visitor.note_answer("Log in", ["Log in"])
+    assert seen == [(browser.READ_ERRORS, (expected_arg,))]
+    assert json.loads(capsys.readouterr().out)["step"]["says"] == says
+    assert browser.READ_ERRORS.startswith("(sent) =>")
+
+
 def uploading(monkeypatch, works):
     """Return a visitor on a page with a field for files."""
 

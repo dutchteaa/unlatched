@@ -128,9 +128,10 @@ READ_FIELDS = (
 )
 
 # What a page says about the form that we just sent. The browser itself also has messages, such as
-# "Please fill out this field".
+# "Please fill out this field", which only count when nothing was sent: after a refused submit, a
+# re-rendered form has empty required fields too, and those would hide the real message.
 READ_ERRORS = (
-    "() => {"
+    "(sent) => {"
     + VISIBLE
     + """
   const named = [...document.querySelectorAll(
@@ -138,7 +139,7 @@ READ_ERRORS = (
   // Only the innermost ones, because a whole page can have such a name too.
   const texts = named.filter(e => visible(e) && !named.some(o => e !== o && e.contains(o)))
     .map(e => e.innerText);
-  const wrong = [...document.querySelectorAll("input, textarea, select")]
+  const wrong = sent ? [] : [...document.querySelectorAll("input, textarea, select")]
     .filter(e => visible(e) && !e.checkValidity()).map(e => e.validationMessage);
   return [...new Set([...texts, ...wrong].map(text => (text || '').trim()).filter(Boolean))];
 }"""
@@ -453,7 +454,7 @@ class Visitor:
         """Tell what the app said about the form that we just sent."""
         texts = []
         with suppress(Exception):
-            texts = self.page.evaluate(READ_ERRORS)
+            texts = self.page.evaluate(READ_ERRORS, bool(self.sent))
         # Without anything that looks like an error, it can be in whatever is new on the page.
         texts = texts or [line for line in self.lines() if line.strip() and line not in before]
         self.note(pressed=pressed, sent=self.sent, says=[t[:200] for t in texts[:3]], **step)
