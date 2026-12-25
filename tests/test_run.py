@@ -143,6 +143,37 @@ def test_an_error_of_the_proxy_only_counts_if_our_own_one_runs(monkeypatch):
     assert asked == ["0123456789ab"] * 2
 
 
+@pytest.mark.parametrize(
+    ("proxy_runs", "interactive"), [(True, False), (False, False), (False, True)]
+)
+def test_a_proxy_that_stops_before_the_login_is_the_real_reason(
+    monkeypatch, proxy_runs, interactive
+):
+    class Browser(contextlib.nullcontext):
+        def __init__(self, *args, **values):
+            super().__init__(self)
+
+    def use_the_app(self):
+        raise run.CannotEnter("found no login page")
+
+    saved = []
+    monkeypatch.setattr(run, "AutomaticBrowser", Browser)
+    monkeypatch.setattr(run.ByBrowser, "use_the_app", use_the_app)
+    monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(run._Test, "save_help", lambda self, *_: saved.append(True))
+    replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: proxy_runs)
+    parts = SimpleNamespace(own=None, places={}, container_ports={}, replayer=replayer)
+    person = FakePerson(interactive=interactive)
+    test = run._Test(person, "0123456789ab", 4000, "canary", Options(), [], [], {}, parts)
+    with contextlib.ExitStack() as stack, pytest.raises(SandboxError) as error:
+        test.get_in(stack)
+    # A login, another browser or our help is only good advice if the proxy still runs.
+    assert ("--user" in str(error.value)) == proxy_runs
+    assert ("proxy of the sandbox stopped" in str(error.value)) != proxy_runs
+    assert "do it yourself" not in person.screen
+    assert bool(saved) == proxy_runs
+
+
 # --- A real terminal --------------------------------------------------------
 
 

@@ -579,6 +579,8 @@ class _Test:
                 return visitor
             except CannotEnter as problem:
                 self.explain_crashes()
+                if self.has_stopped():  # then no login and no other browser can help
+                    raise self.parts.replayer.limit.error from None
                 self.save_help(str(problem), browser, visitor.setup_code.code)
                 if not self.person.interactive:
                     advice = " Pass a login with --user and --password, or use --manual."

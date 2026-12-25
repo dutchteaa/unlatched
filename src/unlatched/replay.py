@@ -76,7 +76,7 @@ Recorded = dict[Phase, list[Exchange]]
 
 
 TIME_IS_UP = "the time for this test was up"
-PROXY_STOPPED = "the proxy of the sandbox stopped (a very large upload can cause that)"
+PROXY_STOPPED = "the proxy of the sandbox stopped"
 UNREADABLE = "some pages are packed in a way that we can't open, so our text can be in them"
 LOGIN_ENDED = "the login already stopped working before the logout"
 APP_SILENT = "the app stopped answering during the test"
