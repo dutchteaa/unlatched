@@ -34,7 +34,7 @@ It finds:
 
 It also shows which other servers the app tried to contact.
 
-You need Linux, Python 3.12 or newer (`uv` downloads it for you), a recent [Docker Engine](https://docs.docker.com/engine/install/) that your user can run, and about 4 GB of disk space. Docker Desktop and rootless Docker don't work.
+You need Linux, Python 3.12 or newer (`uv` downloads it for you), a recent [Docker Engine](https://docs.docker.com/engine/install/) that your user can run, and about 4 GB of disk space. Docker Desktop, rootless Docker and Docker on another computer don't work; unlatched says so before it downloads anything.
 
 "Nothing found" doesn't mean that an app is safe. It means nothing was found in the requests that were tested. Read [what it does not test](https://unlatched.dev/docs/limits/).
 

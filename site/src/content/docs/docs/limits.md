@@ -13,7 +13,7 @@ Some apps use `POST` for almost everything. The report then warns you that only 
 
 ## Live connections
 
-Such as WebSockets, which chat apps and live dashboards use.
+Such as WebSockets, which chat apps and live dashboards use. If the app uses them and unlatched found at most 2 private pages, the report warns you that maybe only a small part was tested.
 
 ## Other users' data
 

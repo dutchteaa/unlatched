@@ -21,6 +21,8 @@ CONFIRMED: Anyone can list the uploaded files
 
 **Review** means it looks odd, but unlatched can't be sure. The app gave the same answer with and without a login, for example, or it lets anyone make an account. Only you can decide if that is fine.
 
+Confirmed findings come before review findings. Within each group, problems anyone can reach from outside come before those that need an account or an old session.
+
 ## What it looks for
 
 | Finding | What it means |
@@ -118,7 +120,7 @@ Does it say **the test is not complete**? Something stopped part of the test fro
 
 Does it say **the automatic browser stopped clicking around**? It ran out of time before opening every page of a big app. That doesn't change the exit code; use [`--manual`](../options/#--manual) if you want to open more pages yourself.
 
-If more was skipped than tested, the report warns you. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses (right in the result line when nothing was found), and which were not tested at all. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
+If more was skipped than tested, the report warns you. It also warns you if the app uses live connections and at most 2 private pages were found. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses (right in the result line when nothing was found), which other web ports were not tested, and which ports are not a web page (such as databases or UDP ports). To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
 Does it say **the app did not show if admin / admin works**? After that login, the app showed nothing that proves if it worked or not. So it isn't a finding, but you can't rule it out either: try that login yourself. The report can say the same about a second account. When nothing was found, this is right in the result line too, and it doesn't change the exit code.
 

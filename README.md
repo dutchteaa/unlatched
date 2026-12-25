@@ -96,7 +96,7 @@ Every finding has a label:
 
 ## Features
 
-- Signs up, logs in, finishes setup pages and logs out by itself.
+- Signs up, logs in, finishes setup pages and logs out by itself. The browser can also read Dutch, German, French and Spanish pages.
 - Finds the login in your compose file, the password that some apps print in their log, or the code for their setup that they save in a file.
 - Works with apps that only speak HTTPS, apps you built with `docker compose build`, apps that need their own address on `localhost`, and apps whose pages and API are on different ports.
 - Lets you take over in your own browser if the automatic one can't get in, and saves `unlatched-help.md` so you can share where it got stuck.
@@ -111,7 +111,7 @@ Every finding has a label:
 ### Requirements
 
 - Linux, with Python 3.12 or newer (`uv` downloads Python 3.12 for you if your system has an older one).
-- A recent [Docker Engine](https://docs.docker.com/engine/install/) with Docker Compose, and permission for your user to run `docker` (usually through the `docker` group). Packages from your Linux distribution can be too old. unlatched checks this and tells you. Docker Desktop and rootless Docker don't work, because unlatched can't check there if the app is isolated.
+- A recent [Docker Engine](https://docs.docker.com/engine/install/) with Docker Compose, and permission for your user to run `docker` (usually through the `docker` group). Packages from your Linux distribution can be too old. unlatched checks this and tells you. Docker Desktop and rootless Docker don't work, and neither does Docker on another computer, because unlatched can't check there if the app is isolated. It says so before it downloads anything.
 - About 4 GB of disk space, plus the app itself. Most of that is the automatic browser, which is downloaded once.
 
 ### 1. Install unlatched
@@ -178,7 +178,7 @@ Exit codes: `0` nothing found, `1` something found, `2` the test failed or was n
 **"Nothing found" doesn't mean the app is safe.** It means nothing was found in the requests that were tested. unlatched does not test:
 
 - Requests that change something, such as `POST`. Some apps use those for almost everything, and then the report warns you.
-- Live connections, such as WebSockets.
+- Live connections, such as WebSockets. If the app uses them and unlatched found at most 2 private pages, the report warns you.
 - Whether one user can see the data of another user, if the app doesn't let a second person sign up.
 - Pages that the browser didn't open, apart from [13 well-known addresses](https://unlatched.dev/docs/limits/#pages-it-didnt-open) such as `/metrics`.
 - Other ports in the compose file that the pages don't use: on other web ports, unlatched only takes a quick look at those 13 fixed addresses, and the usual ports of databases or non-web ports are not asked at all. The report says which ports only got this quick look and which were not tested, and you can test another web page with `--service` and `--port`.
