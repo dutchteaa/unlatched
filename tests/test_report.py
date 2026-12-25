@@ -12,6 +12,7 @@ from urllib.parse import quote, quote_plus
 import pytest
 
 from unlatched.automatic import StrangerCheck
+from unlatched.browser import UNCLEAR
 from unlatched.classify import Result, Verdict
 from unlatched.compare import Check, Comparison, OldFinding
 from unlatched.compose import Change
@@ -704,6 +705,40 @@ def test_ports_that_only_got_a_quick_look_are_not_called_tested(write):
     text = " ".join(write(both).split())
     assert "also opens a on port 1, and we only asked" in text
     assert "also opens b on port 2, and we did not test that" in text
+
+
+NO_LOGIN = f"{UNCLEAR} admin / admin works"
+NO_SIGN_UP = f"{UNCLEAR} it made a second account"
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
+@pytest.mark.parametrize(
+    ("stranger", "ports", "but"),
+    [
+        (StrangerCheck(no_login=f"not tested: {NO_LOGIN}"), [], [NO_LOGIN]),
+        (StrangerCheck(no_sign_up=f"not tested: {NO_SIGN_UP}"), [], [NO_SIGN_UP]),
+        (
+            StrangerCheck(
+                no_login=f"not tested: {NO_LOGIN}",
+                no_sign_up=f"not tested: {NO_SIGN_UP}",
+            ),
+            ["monitor on port 9090"],
+            ["we only took a quick look at monitor on port 9090", NO_LOGIN, NO_SIGN_UP],
+        ),
+        # These don't hide a login that works.
+        (StrangerCheck(no_login="not tested: found no login page"), [], []),
+        (StrangerCheck(tried=4, no_sign_up="found no sign-up page"), [], []),
+    ],
+)
+def test_a_login_that_we_could_not_judge_is_named_in_the_result_line(write, stranger, ports, but):
+    built = report([FINE], stranger=stranger, well_known_only_ports=ports)
+    expected = ", but ".join(
+        ["Nothing found in the 1 requests we tested", *filter(None, [", and ".join(but)])]
+    )
+    assert json.loads(to_json(built))["conclusion"] == expected + "."
+    assert expected in " ".join(write(built).split())
+    assert not built.incomplete
+    assert not built.found
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
