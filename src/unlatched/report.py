@@ -915,7 +915,7 @@ def _alike(paths: list[str]) -> list[str]:
 
 
 def _screen_width() -> int:
-    return max(40, min(shutil.get_terminal_size((80, 24)).columns, 88))
+    return max(40, min(shutil.get_terminal_size((88, 24)).columns, 88))
 
 
 def _wrap(text: str, indent: str = "", width: int | None = None) -> str:
