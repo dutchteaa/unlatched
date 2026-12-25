@@ -457,6 +457,8 @@ def endless():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200)
+            if self.server.content_type:
+                self.send_header("Content-Type", self.server.content_type)
             self.send_header("Content-Encoding", self.server.encoding)
             self.send_header("X-Unlatched-Answer", "s3cret")
             self.end_headers()
@@ -471,7 +473,7 @@ def endless():
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.sent, server.encoding = 0, "identity"
+    server.sent, server.encoding, server.content_type = 0, "identity", ""
     server.daemon_threads = True
     Thread(target=server.serve_forever, daemon=True).start()
     yield server
@@ -503,13 +505,21 @@ class Listener:
                 sent = self.headers.get("X-Unlatched-Replay")
                 listener.seen.append(sent)
                 more = len(listener.answers) > 1
-                status, headers = listener.answers.pop(0) if more else listener.answers[0]
+                answer = listener.answers.pop(0) if more else listener.answers[0]
+                status, headers = answer[:2]
+                body = answer[2] if len(answer) > 2 else b""
+                if isinstance(body, str):
+                    body = body.encode()
                 self.send_response_only(status)
                 if headers == "everything back":
                     headers = {**self.headers, "X-Unlatched-Answer": sent}
                 for name, value in headers.items():
                     self.send_header(name, value)
+                if body and "Content-Length" not in headers:
+                    self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
+                if body:
+                    self.wfile.write(body)
 
             def log_message(self, *args):
                 pass
@@ -568,6 +578,73 @@ def test_an_app_that_stops_answering_after_500_is_not_ready(wait):
         wait((500, OURS), NOT_YET, timeout=1)
 
 
+HTML = {**OURS, "Content-Type": "text/html; charset=utf-8"}
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        (HTML, '<!doctype html><meta http-equiv="refresh" content="5"><h1>Wird gestartet...</h1>'),
+        (HTML, "<!doctype html><meta content='3; url=/' http-equiv=Refresh><p>Bezig...</p>"),
+        ({**HTML, "Refresh": "5"}, "<!doctype html><p>Cargando...</p>"),
+        (
+            HTML,
+            "<!doctype html><p>...</p><script>setTimeout(() => location.reload(), 2000)</script>",
+        ),
+    ],
+)
+def test_a_start_page_that_reloads_itself_is_waited_for(wait, headers, body):
+    messages = []
+    ready = (200, HTML, '<!doctype html><form><input type="password"></form>')
+    seen = wait((200, headers, body), (200, headers, body), ready, tell=messages.append)
+    assert seen == [request_value("s3cret")] * 3
+    assert len(messages) == 1
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        # A meta refresh to another page is a redirect, not a waiting page.
+        (HTML, '<!doctype html><meta http-equiv="refresh" content="0; url=/login">'),
+        # A page with a form or a link is already usable, even if it refreshes itself.
+        (HTML, '<!doctype html><meta http-equiv="refresh" content="30"><a href="/login">Hi</a>'),
+        (HTML, '<!doctype html><meta http-equiv="refresh" content="30"><form></form>'),
+        # An SPA shell with an external script and no refresh is ready at once.
+        (HTML, '<!doctype html><div id="app"></div><script src="/app.js"></script>'),
+        # Plain text or JSON is never mistaken for a reloading HTML page.
+        ({**OURS, "Content-Type": "text/plain"}, '<meta http-equiv="refresh" content="5">'),
+    ],
+)
+def test_a_normal_start_page_is_ready_at_once(wait, headers, body):
+    messages = []
+    assert wait((200, headers, body), tell=messages.append) == [request_value("s3cret")]
+    assert messages == []
+
+
+def test_a_start_page_that_never_stops_reloading_still_goes_on(wait):
+    messages = []
+    reloading = (200, HTML, '<meta http-equiv="refresh" content="5"><p>...</p>')
+    seen = wait(reloading, timeout=0.8, tell=messages.append)
+    assert len(seen) >= 2
+    assert len(messages) == 1
+
+
+def test_no_start_page_in_tests_apps_looks_like_a_waiting_page():
+    # None of our real test apps should cost extra time in wait_until_ready.
+    from pathlib import Path
+
+    apps = Path(__file__).parent / "apps"
+    checked = 0
+    for file in sorted(apps.rglob("*.py")):
+        text = file.read_text(encoding="utf-8")
+        # Extract any triple-quoted HTML strings defined in the test app servers.
+        for block in re.findall(r'"""(.*?)"""', text, re.S):
+            if "<" in block:
+                assert not sandbox._is_reloading_page(block), file
+                checked += 1
+    assert checked >= 10
+
+
 @pytest.mark.parametrize(
     "headers",
     [{}, {"X-Unlatched-Answer": "wrong"}, {"Server": "mitmproxy 12.3.2"}, "everything back"],
@@ -589,9 +666,13 @@ def test_a_proxy_that_never_gets_an_answer_is_not_ready(wait):
         wait(NOT_YET, timeout=1)
 
 
+@pytest.mark.parametrize("content_type", ["", "text/html"])
 @pytest.mark.parametrize("encoding", ["identity", "gzip"])  # we don't unpack it either
-def test_a_start_page_that_never_ends_is_ready_at_once(endless, monkeypatch, encoding):
+def test_a_start_page_that_never_ends_is_ready_at_once(
+    endless, monkeypatch, encoding, content_type
+):
     endless.encoding = encoding
+    endless.content_type = content_type
     monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
     monkeypatch.setattr(sandbox, "_states", lambda run_id, name: ["running"])
     started = time.monotonic()

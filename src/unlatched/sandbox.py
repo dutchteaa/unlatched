@@ -16,6 +16,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import zlib
 from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from importlib.metadata import version
@@ -53,6 +54,7 @@ MAX_SECRET_SIZE = 1024  # bytes
 MAX_LOG_LINE = 2000  # characters
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
+START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
 
 
 class SandboxError(Exception):
@@ -565,6 +567,67 @@ def _make_volumes_writable(run_id: str) -> None:
     )
 
 
+def _peek_html(response: httpx.Response) -> str | None:
+    """Read a small HTML start page without hanging on an endless stream."""
+    if "html" not in response.headers.get("content-type", "").lower():
+        return None
+    with contextlib.suppress(ValueError):
+        if int(response.headers.get("content-length", 0)) > START_PAGE_LIMIT:
+            return None
+    encoding = response.headers.get("content-encoding", "").lower()
+    if encoding and encoding not in ("identity", "gzip"):
+        return None
+    chunks, size = [], 0
+    for chunk in response.iter_raw():
+        chunks.append(chunk)
+        size += len(chunk)
+        if size > START_PAGE_LIMIT:
+            return None
+    raw = b"".join(chunks)
+    if encoding == "gzip":
+        try:
+            raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, START_PAGE_LIMIT + 1)
+            if len(raw) > START_PAGE_LIMIT:
+                return None
+        except zlib.error:
+            return None
+    return raw.decode("utf-8", errors="replace")
+
+
+def _reloads_itself(value: str) -> bool:
+    """Tell if a Refresh value reloads `/` instead of sending the browser somewhere else."""
+    match = re.fullmatch(
+        r"\s*(\d+(?:\.\d+)?)\s*(?:;\s*(?:url\s*=\s*)?['\"]?([^'\";\s]*)['\"]?)?\s*",
+        value,
+        re.I,
+    )
+    if not match:
+        return False
+    return (match[2] or "") in ("", "/", ".", "./")
+
+
+def _is_reloading_page(body: str, refresh_header: str = "") -> bool:
+    """Tell if this page only reloads itself, with no form and no link."""
+    cleaned = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    if re.search(r"<(?:form|input|a\b[^<>]*\bhref\s*=)", cleaned, re.I):
+        return False
+    if refresh_header and _reloads_itself(refresh_header):
+        return True
+    for tag in re.findall(r"<meta\b[^<>]*>", cleaned, re.I):
+        if re.search(r"""\bhttp-equiv\s*=\s*(?:"refresh"|'refresh'|refresh\b)""", tag, re.I):
+            content = re.search(r"""\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", tag, re.I)
+            if content and _reloads_itself(content[1] or content[2] or content[3]):
+                return True
+    if not re.search(r"<script\b[^<>]*\bsrc\s*=", cleaned, re.I):
+        # A tiny boot page without external scripts can also reload itself in JavaScript.
+        scripts = " ".join(re.findall(r"<script\b[^<>]*>(.*?)</script>", cleaned, re.I | re.S))
+        if re.search(r"\b(?:setTimeout|setInterval)\b", scripts) and re.search(
+            r"\blocation\.reload\s*\(", scripts
+        ):
+            return True
+    return False
+
+
 def wait_until_ready(
     run_id: str,
     url: str,
@@ -584,18 +647,19 @@ def wait_until_ready(
     # The first header keeps our own requests out of the recording.
     headers = {REPLAY_HEADER: request_value(ours), **({"Host": host} if host else {})}
     first_error = None
-    last_was_error = False
+    told_reloading = False
+    last_answered = False
     while time.monotonic() < deadline:
-        last_was_error = False
+        last_answered = False
         with contextlib.suppress(httpx.TransportError):
-            # trust_env=False: never send this through a proxy from the user's settings. And read
-            # nothing of the page itself, because it can be endless.
+            # trust_env=False: never send this through a proxy from the user's settings. And only
+            # peek at small HTML pages, because an answer can be endless.
             options = {"timeout": 5, "trust_env": False, "headers": headers}
             with httpx.stream("GET", url, **options) as response:
                 status, server = response.status_code, response.headers.get("Server", "")
                 if response.headers.get(ANSWER_HEADER) == ours:
                     if status == 500:
-                        last_was_error = True
+                        last_answered = True
                         if first_error is None:
                             first_error = time.monotonic()
                             say(
@@ -604,6 +668,16 @@ def wait_until_ready(
                             )
                         if time.monotonic() - first_error >= ERROR_WAIT:
                             return
+                    elif status == 200 and (body := _peek_html(response)) is not None:
+                        if not _is_reloading_page(body, response.headers.get("refresh", "")):
+                            return
+                        last_answered = True
+                        if not told_reloading:
+                            told_reloading = True
+                            say(
+                                "The start page keeps reloading itself. "
+                                "Waiting until the app is ready..."
+                            )
                     elif status not in (502, 503, 504):
                         return
                 # The proxy can't put our header on the page that it makes without an answer.
@@ -615,7 +689,7 @@ def wait_until_ready(
             if any(state in ("exited", "dead") for state in _states(run_id, name)):
                 raise SandboxError(f"Service `{name}` stopped, so the app can't be used.")
         time.sleep(0.5)
-    if last_was_error:
+    if last_answered:
         return
     raise SandboxError(f"The app did not answer within {timeout:.0f} seconds.")
 
