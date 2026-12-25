@@ -1170,6 +1170,22 @@ def test_running_out_of_time_is_not_a_result():
     assert visitor_with(slow).stranger()["no_login"] == "not tested: it took too long"
 
 
+def test_what_a_stranger_comes_across_is_in_the_report_too(monkeypatch):
+    # The browser only tells what the first visitor knows.
+    looks_up(monkeypatch, {"notes": "172.20.0.3"})
+    monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))
+    config = {"address": "localhost:3000", "canary": "c", "password": "ours", "only_given": False}
+    config |= {"places": [], "container_ports": {}, "network": "172.20.0.0/16"}
+    first = browser.Visitor(None, {**config, "given_logins": [], "common_logins": []})
+    guest = first.someone_else()
+    guest.on_answer = lambda request: None
+    for asked in ("http://notes:8000/a", "https://localhost:3000/b", "https://cdn.example.org/c"):
+        guest.on_failure(request_to(asked))
+    assert first.not_reached == {"http://notes:8000/a"}
+    assert first.not_loaded == {"https://localhost:3000/b"}
+    assert first.contacted == {"cdn.example.org"}
+
+
 def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
     # With our password, it could end up in our account and look like someone new.
     monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))
