@@ -324,6 +324,21 @@ def test_pages_that_ask_for_a_container_make_the_run_incomplete(whole_run, monke
     assert "container" in reason
 
 
+def test_a_public_name_in_the_compose_file_is_like_any_other_server(
+    web,  # noqa: F811
+    whole_run,
+    monkeypatch,
+):
+    # Without that name in the file, the same pages would also give a complete test.
+    web.pages["/note"] = 401, {}, ""
+    monkeypatch.setattr(FakeBrowser, "not_reached", {"https://cloud.example.com/logo.png"})
+    report, _, _ = whole_run()
+    assert report.not_complete == [] and not report.incomplete
+    text = " ".join(to_text(report).split())
+    assert "https://cloud.example.com/logo.png" in text and "did not test what is there" in text
+    assert "address of a container" not in text
+
+
 def test_not_finding_a_button_is_not_a_browser_that_fails(whole_run):
     whole_run.no_button = True
     report, _, _ = whole_run()

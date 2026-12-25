@@ -31,6 +31,7 @@ from unlatched.compose import (
     local_places,
     one_line,
     other_ports,
+    only_docker_knows,
     own_names,
     own_ports,
     private_values,
@@ -440,7 +441,7 @@ class _Test:
             crashed = []
             with limit.keep_results():
                 crashed = self.explain_crashes()
-            if visitor.not_reached:
+            if any(map(only_docker_knows, visitor.not_reached)):
                 limit.missed(CONTAINER)
             if self.has_stopped():
                 self.person.show(f"\nCareful: the test stopped early. {limit.error}")

@@ -16,7 +16,7 @@ from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED
 from unlatched.classify import Result, Verdict
 from unlatched.compare import FORMAT, Check, Comparison, Page
-from unlatched.compose import Change, one_line
+from unlatched.compose import Change, one_line, only_docker_knows
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
     OUR_PASSWORD,
@@ -587,11 +587,16 @@ def _details(report: Report) -> list[str]:
             f"Careful: the pages also load {_first(report.not_loaded)}, and https:// does not work "
             "in the sandbox. So a part of the app may not be tested"
         )
-    if report.not_reached:
+    if inside := [a for a in report.not_reached if only_docker_knows(a)]:
         lines.append(
-            f"Careful: the pages also load {_first(report.not_reached)}. That is the address of a "
+            f"Careful: the pages also load {_first(inside)}. That is the address of a "
             "container, and your own browser normally can't reach that either. Look in the "
             "settings of the app if it should use another address. We did not test what is there"
+        )
+    if public := [a for a in report.not_reached if a not in inside]:
+        lines.append(
+            f"Careful: the pages also load {_first(public)}. That name is in your compose file, "
+            "and outside the sandbox it can lead to another place. We did not test what is there"
         )
     if report.not_complete:
         lines.append(
