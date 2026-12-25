@@ -43,20 +43,26 @@ def hosts(monkeypatch, tmp_path):
     file = tmp_path / "hosts"
     file.write_text(
         "127.0.0.1 localhost\n127.0.1.1\tmy-pc.lan my-pc # comment\n\nodd line\n"
-        "::1 localhost ip6-localhost\n0.0.0.0 Blocked.example.com\n192.168.1.5 nas\n"
+        "::1 localhost ip6-localhost\n0.0.0.0 Blocked.example.com\n"
+        "192.168.1.5 nas\n100.64.0.5 home.ts.net\nfd00::5 nas6\n"
+        "93.184.216.34 registry.example.com\n"
     )
     monkeypatch.setattr(sandbox, "HOSTS", file)
+    monkeypatch.setattr(sandbox.socket, "gethostname", lambda: "this-box.lan")
 
 
 @pytest.mark.parametrize(
     "image",
     [
         *("127.0.0.1:5000/a:1", "localhost/a", "localhost:5000/a", "192.168.1.1/admin/restart"),
-        *("127.1:80/a", "0x7f.1/a", "[::1]:5000/a", "LOCALHOST:1/a", "LOCALHOST/a"),
-        *("localhost.localdomain/a", "a.localhost.localdomain:5000/a"),
-        # Names from the file with names of this computer. Docker takes one with capitals for a
-        # server, also without a port.
+        *("127.1:80/a", "127.0.0.1.:5000/a", "0x7f.1/a", "[::1]:5000/a", "LOCALHOST:1/a"),
+        *("LOCALHOST/a", "localhost.localdomain/a", "a.localhost.localdomain:5000/a"),
+        # Names of this computer, even if `/etc/hosts` doesn't list them.
+        *("this-box.lan/a", "this-box:5000/a", "THIS-BOX/a", "this-box.:5000/a"),
+        # Names in `/etc/hosts` that lead to this computer or to a private address. Docker takes
+        # one with capitals for a server, also without a port.
         *("ip6-localhost:5000/a", "IP6-LOCALHOST/a", "my-pc:5000/a", "blocked.example.com/a"),
+        *("nas:5000/a", "nas.:5000/a", "NAS/a", "home.ts.net/a", "nas6:5000/a"),
     ],
 )
 def test_an_image_is_never_downloaded_from_an_address(monkeypatch, hosts, image):
@@ -80,8 +86,9 @@ def test_an_image_is_never_downloaded_from_an_address(monkeypatch, hosts, image)
     "image",
     [
         *("nginx", "nginx:1", "me/app:1", "ghcr.io/me/app", "nas.example.com:5000/app", "1/a"),
-        *("nas:5000/app", "comment:5000/app"),
-        "ip6-localhost/app",  # without a port, this is a name on Docker Hub
+        *("registry.example.com/app", "comment:5000/app"),
+        # Without a port, a dot or capitals, these are names on Docker Hub.
+        *("ip6-localhost/app", "this-box/app", "nas/app"),
     ],
 )
 def test_an_image_from_a_registry_with_a_name_is_downloaded(monkeypatch, hosts, image):
@@ -94,6 +101,20 @@ def test_an_image_from_a_registry_with_a_name_is_downloaded(monkeypatch, hosts, 
     monkeypatch.setattr(sandbox, "_run", run)
     sandbox.pull_images([image])
     assert commands[-1] == ["docker", "pull", image]
+
+
+def test_this_computers_name_is_refused_even_without_hosts_file(monkeypatch, tmp_path):
+    monkeypatch.setattr(sandbox, "HOSTS", tmp_path / "missing-hosts")
+    monkeypatch.setattr(sandbox.socket, "gethostname", lambda: "this-box")
+    commands = []
+    monkeypatch.setattr(
+        sandbox,
+        "_run",
+        lambda args, **options: commands.append(args[1]) or SimpleNamespace(returncode=1),
+    )
+    with pytest.raises(SandboxError, match="docker pull"):
+        sandbox.pull_images(["this-box:5000/app"])
+    assert "pull" not in commands
 
 
 # --- Copies of the user's files ---------------------------------------------
