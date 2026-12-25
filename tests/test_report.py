@@ -86,6 +86,31 @@ def test_confirmed_findings_come_first():
     assert "/me" not in text
 
 
+def test_outside_findings_come_before_account_and_session_findings():
+    built = report(
+        [LEAK, FINE],
+        listings=ListingCheck([result("/files/", Verdict.CONFIRMED, "contains unlatched-1.txt")]),
+        logout=LogoutCheck(tested=1, still_open=["/notes"]),
+        stranger=StrangerCheck(login="admin / admin", login_page="/login", tried=1),
+        others=others(NOTE),
+        well_known=well_known(("/.git/config", Verdict.CONFIRMED, "it is a git folder")),
+        login_headers=LoginHeaderCheck(user=REMOTE_USER, tried=1),
+    )
+    checks = [finding.check for finding in built.findings]
+    outside = {
+        Check.LOGGED_OUT,
+        Check.WELL_KNOWN,
+        Check.LOGIN,
+        Check.LOGIN_HEADER,
+        Check.LISTING,
+    }
+    inside = {Check.OTHER_ACCOUNT, Check.LOGOUT}
+    assert max(checks.index(c) for c in outside) < min(checks.index(c) for c in inside)
+    text = " ".join(to_text(built).split())
+    assert "7 confirmed findings and 0 to review" in text
+    assert "3 requests we tested" in text
+
+
 def test_pages_with_the_same_problem_are_one_finding():
     many = [
         result(f"/p{i}", Verdict.REVIEW, "gives the same answer as with your login")
@@ -284,7 +309,7 @@ def test_a_finding_is_not_hidden_if_a_part_stopped():
 def test_a_finding_is_not_hidden_if_little_was_tested():
     well_known = WellKnownCheck(asked=13, results=[result("/metrics", Verdict.REVIEW)])
     text = to_text(report([result("/", Verdict.PROTECTED)], well_known=well_known))
-    assert "0 confirmed and 1 to review" in text
+    assert "0 confirmed findings and 1 to review" in text
     assert "nothing behind the start page" in text
 
 
@@ -805,7 +830,7 @@ def test_other_ports_are_named_in_the_result_line(write):
     )
     assert json.loads(to_json(report([LEAK], well_known_only_ports=["wiki on port 443"])))[
         "conclusion"
-    ] == ("1 confirmed and 0 to review, in the 1 requests we tested.")
+    ] == ("1 confirmed finding and 0 to review (from 1 request we tested, plus whole-app checks).")
     assert (
         "not complete: the time was up."
         in json.loads(

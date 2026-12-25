@@ -215,6 +215,21 @@ class Report:
         return any(f.verdict == Verdict.CONFIRMED for f in self.findings)
 
 
+# Findings that anyone can use from outside come before those that need an account or session.
+FINDING_ORDER = {
+    Check.LOGGED_OUT: 0,
+    Check.WELL_KNOWN: 1,
+    Check.LOGIN: 2,
+    Check.LOGIN_HEADER: 3,
+    Check.LOCAL_HEADER: 4,
+    Check.LISTING: 5,
+    Check.SIGN_UP: 6,
+    Check.OTHER_ACCOUNT: 7,
+    Check.LOGOUT: 8,
+    Check.SHARING: 9,
+}
+
+
 def build_report(
     *,
     app: str,
@@ -277,7 +292,7 @@ def build_report(
     if login_headers.place:
         findings.append(_by_header(Check.LOCAL_HEADER, login_headers.place, url, LOCAL_HEADER))
     findings = [replace(finding, own=own) for finding in findings]
-    findings.sort(key=lambda f: f.verdict != Verdict.CONFIRMED)
+    findings.sort(key=lambda f: (f.verdict != Verdict.CONFIRMED, FINDING_ORDER.get(f.check, 99)))
 
     skipped = Counter(logged_out.skipped)
     skipped.update(r.reason for r in logged_out.results if r.verdict == Verdict.SKIPPED)
@@ -576,9 +591,12 @@ def _conclusion(report: Report) -> str:
         return "Too little was tested, so this says nothing about the app."
     if report.findings:
         confirmed = sum(f.verdict == Verdict.CONFIRMED for f in report.findings)
+        review = len(report.findings) - confirmed
+        word = "finding" if confirmed == 1 else "findings"
+        asked = "1 request" if report.tested == 1 else f"{report.tested} requests"
         return (
-            f"{confirmed} confirmed and {len(report.findings) - confirmed} to review, "
-            f"in the {report.tested} requests we tested."
+            f"{confirmed} confirmed {word} and {review} to review "
+            f"(from {asked} we tested, plus whole-app checks)."
         )
     if report.not_loaded or report.not_complete:
         why = ", and ".join(report.not_complete) or "the browser could not load a part of the pages"
