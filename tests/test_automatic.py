@@ -433,9 +433,12 @@ ONLY_ENGLISH = {
     "SIGN_UP": r"\bsign[ -]?up\b|\bregist(er|ration)\b|\bcreate\b.{0,12}\b(account|user)\b"
     r"|\bget started\b|\bset ?up\b|\binstall(ation)?\b",
     "LOG_OUT": r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])",
+    "SURE_LOG_OUT": r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])",
     "MENU": r"account|profile|user|avatar|menu|settings",
     "REMOVES": r"delete|remove|destroy|erase|trash|uninstall|purge",
     "DANGER": r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear"
+    r"|purge|shut ?down|restart|reboot|leave|archive|block",
+    "UNSAFE": r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear"
     r"|purge|shut ?down|restart|reboot|leave|archive|block",
     "ADD": r"^\W*(new|add|create|compose|write|upload|start)\b|^\W*\+\W*$|\b(add|new)$",
     "SEND": r"\b(save|create|add|submit|post|publish|send|upload|continue|next|finish|done|ok"
@@ -446,6 +449,7 @@ ONLY_ENGLISH = {
     r"|dismiss)\b",
     "NOT_SEND": r"cancel|back|show|hide|forgot|help|language|theme",
     "CODE": r"secret|token|code",
+    "MAILED_CODE": r"(?<![a-z])(otp|pin)(?![a-z])|\bdigits?\b",
     "OTHER_CODE": r"post|zip|country|\barea|phone|currency|language|promo|coupon",
     "OLD_PASSWORD": r"current|existing|old",
     "NEW_PASSWORD": r"new|confirm|repeat|again",
@@ -557,6 +561,185 @@ def test_words_that_are_glued_together(pattern, good, bad):
         assert pattern.search(word), word
     for word in bad.split():
         assert not pattern.search(word), word
+
+
+# Every button and link here is one of a normal app. The first line is what 0.4.0 already knew.
+SAVES = """
+Save|Save and close|Save and exit|Save changes|Post reply|Continue
+Opslaan|Opslaan en sluiten|Opslaan en afsluiten|Afsluiten en opslaan|Opslaan en terug
+Opslaan en tonen|Bewaren en verlaten|Taal toevoegen|Hulp vragen|Bestelling afsluiten
+Speichern|Speichern und schließen|Speichern und verlassen|Speichern und zurück|Wissen speichern
+Speichern und anzeigen|Hilfe anfragen|Entfernung berechnen|Sprache hinzufügen|Kündigung speichern
+Enregistrer|Enregistrer et fermer|Enregistrer et quitter|Enregistrer et retour|Envoyer un retour
+Enregistrer et afficher|Ajouter une langue|Publier et afficher|Retirer de l'argent
+Guardar|Guardar y cerrar|Guardar y salir|Guardar y volver|Guardar y mostrar|Pedir ayuda
+Añadir idioma|Publicar tema|Volver a enviar
+"""
+NEVER_SENDS = """
+Delete|Remove item|Reset|Clear|Leave team|Archive|Block user|Cancel|Go back|Close my account
+Verwijderen|Lijst verwijderen|Prullenbak leegmaken|Annuleren|Terug
+Terug naar inloggen|Zurück zum Login|Retour à la connexion|Volver al inicio
+Löschen|Eintrag entfernen|Papierkorb leeren|Abbrechen|Zurück
+Supprimer|Effacer la liste|Vider la corbeille|Annuler|Retour
+Eliminar|Borrar todo|Vaciar papelera|Cancelar|Volver
+"""
+
+
+def texts(table):
+    return [text for text in re.split(r"[|\n]", table) if text]
+
+
+def sees(info):
+    """Return a visitor of a page with only this button or link, and what they clicked on."""
+    visitor, clicked = page_with("/notes", controls=[info]), []
+    visitor.controls = lambda root=None: [(info | {"index": 0}, info["label"])]
+    visitor.old_labels, visitor.tried, visitor.deadline = set(), set(), float("inf")
+    visitor.made, visitor.canary, visitor.in_setup = 0, "canary", lambda: False
+    visitor.page.locator = lambda _: SimpleNamespace(count=lambda: 0)
+    visitor.page.keyboard = MagicMock()
+    visitor.use_forms = visitor.use_loose_files = lambda *_, **__: None
+    visitor.use_loose_fields = lambda *_: None
+    visitor.user, visitor.email, visitor.names = "unlatched", "unlatched@example.com", []
+    visitor.click = lambda c, sends=False: clicked.append(c) or True
+    return visitor, clicked
+
+
+@pytest.mark.parametrize("label", texts(SAVES))
+def test_the_button_of_our_own_form_is_pressed(label):
+    visitor, _ = sees(control(label, submit=True))
+    assert visitor.send_button(None) == label
+    assert visitor.send_button(None, sign_up=True) == label
+
+
+@pytest.mark.parametrize("label", texts(NEVER_SENDS))
+def test_a_button_that_removes_something_or_goes_back_is_not_pressed(label):
+    visitor, _ = sees(control(label, submit=True))
+    assert visitor.send_button(None) is None
+
+
+@pytest.mark.parametrize("label", texts(SAVES + NEVER_SENDS))
+def test_no_button_of_a_form_is_lost_since_0_4_0(label):
+    # A leak stays hidden if we don't save our text. So the other languages may only stop a button
+    # if they surely remove something, or if they only cancel or go back.
+    danger, not_send = (
+        re.compile(ONLY_ENGLISH[name], re.I).search(label) for name in ("DANGER", "NOT_SEND")
+    )
+    before = not (danger or not_send)
+    now = bool(sees(control(label, submit=True))[0].send_button(None))
+    allowed = browser.REMOVES.search(label) or re.fullmatch(browser.NOT_SEND, label)
+    assert now == before or allowed or label == "Close my account"
+
+
+@pytest.mark.parametrize(
+    ("table", "opened"),
+    [
+        (
+            "Notes|Documents|Notities|Blokken|Afsluiten|Kundige|Wissen|Wissen & Tipps|Entfernungen"
+            "|Kündigungen|Trennung|Müllkalender|Sperrliste|Verlassene Orte|Archivierung"
+            "|Résiliation|Quitter|Anular|Limpiar|Abandonar",
+            True,
+        ),
+        (
+            "Delete|Archive|Reset|Log out|Verwijderen|Uitloggen|Löschen|Abmelden|Supprimer"
+            "|Se déconnecter|Eliminar|Cerrar sesión|Salir|Finalizar sesión|Terminer la session"
+            "|Sitzung beenden|Sessie beëindigen|Cerrar todas las sesiones"
+            "|Fermer toutes les sessions",
+            False,
+        ),
+    ],
+)
+def test_links_are_opened_as_in_0_4_0_unless_they_surely_remove_something(table, opened):
+    for label in table.split("|"):
+        visitor, _ = sees(control(label, href="http://127.0.0.1:1/page"))
+        assert bool(visitor.links()) is opened, label
+
+
+@pytest.mark.parametrize(
+    ("table", "clicked"),
+    [
+        (
+            "New note|Add|Create list|Nieuwe notitie|Nieuw bericht|Notitie toevoegen"
+            "|Maak een lijst|Schrijf een reactie|Neu|Neu anlegen|Neue Notiz|Neuer Eintrag"
+            "|Notiz hinzufügen|Kommentar schreiben|Datei hochladen|Nouvelle note|Nouveau"
+            "|Ajouter une note|Écrire un message|Nueva nota|Nuevo|Añadir nota|Crear lista",
+            True,
+        ),
+        (
+            "Empty list|Remove|Maak lijst leeg|Maak alles leeg|Maak ongedaan|Schrijf mij uit"
+            "|Alles wissen|Wissen|Neu aufsetzen|Neu installieren|Neu generieren|Neu starten"
+            "|Neu anmelden|Index neu erstellen|Konto auflösen|Crear de nuevo|Subir de nivel"
+            "|Cancelar cuenta|Tout quitter|Kündigung anlegen",
+            False,
+        ),
+    ],
+)
+def test_a_loose_button_is_only_clicked_if_it_clearly_adds_something(table, clicked):
+    for label in table.split("|"):
+        visitor, pressed = sees(control(label))
+        visitor.create_things("http://127.0.0.1:1/notes")
+        assert bool(pressed) is clicked, label
+
+
+@pytest.mark.parametrize(
+    ("table", "clicked"),
+    [
+        (
+            "Account|My profile|User menu|Mijn profiel|Konto|Mein Konto|Benutzermenü|Mon compte"
+            "|Cuenta|Mi cuenta|Menú",
+            True,
+        ),
+        (
+            "Delete account|Account sluiten|Konto auflösen|Konto löschen|Benutzer sperren"
+            "|Clôturer le compte|Cancelar cuenta|Cerrar cuenta|Notes",
+            False,
+        ),
+    ],
+)
+def test_only_a_menu_is_opened_to_look_for_the_logout(table, clicked):
+    for label in table.split("|"):
+        visitor, pressed = sees(control(label))
+        assert not visitor.find_log_out()
+        assert bool(pressed) is clicked, label
+
+
+@pytest.mark.parametrize(
+    ("table", "clicked"),
+    [
+        ("Close|Skip|Sluiten|Schließen|Später|Fermer|Compris|Cerrar|Entendido", True),
+        (
+            "Close all sessions|Close session|Cerrar todas las sesiones|Cerrar las sesiones"
+            "|Cerrar otras sesiones|Fermer toutes les sessions|Fermer mes sessions"
+            "|Fermer tous les comptes|Fermer définitivement|Fermer le projet|Cerrar cuentas"
+            "|Schließen des Kontos|Sluiten van dossier|Ignorer cet utilisateur",
+            False,
+        ),
+    ],
+)
+def test_only_a_message_is_closed(table, clicked):
+    for label in table.split("|"):
+        visitor, pressed = sees(control(label))
+        visitor.clear_the_way()
+        assert bool(pressed) is clicked, label
+
+
+@pytest.mark.parametrize(
+    ("label", "submit", "href", "pressed"),
+    [
+        ("Next step", False, "http://127.0.0.1:1/2", True),
+        ("Paso siguiente", False, "http://127.0.0.1:1/2", True),
+        ("Finalizar", False, None, True),
+        ("Finalizar sesión", False, "http://127.0.0.1:1/end", False),
+        ("Finalizar todas las sesiones", False, None, False),
+        ("Terminer mes sessions", False, "http://127.0.0.1:1/end", False),
+        ("Log out", True, None, False),
+        ("Abmelden", True, None, False),
+        ("Konto sperren und bestätigen", False, None, False),
+    ],
+)
+def test_a_form_without_a_button_never_leads_to_the_logout(label, submit, href, pressed):
+    # Then we look for a button in the rest of the page.
+    visitor, _ = sees(control(label, submit=submit, href=href))
+    assert visitor.send_button(None, outside=True) == (label if pressed else None)
 
 
 def test_a_long_name_of_a_field_is_not_slow():
@@ -1591,7 +1774,11 @@ def test_sign_up_still_sends_form_with_captcha_and_uses_it_only_as_reason(accept
         locator=lambda _: "body",
     )
     visitor.go_to_sign_up = lambda: True
-    visitor.fields = lambda root=None: [(field("What is 4 + 3? captcha"), None)]
+    visitor.setup_code, visitor.form_with_password = "", lambda: "body"
+    visitor.fields = lambda root=None: [
+        (field("What is 4 + 3? captcha"), None),
+        (field("password", "password"), None),
+    ]
     visitor.look = lambda page: ("/register", "Sign up")
     visitor.lines = lambda: ["Sign up"]
     visitor.fill_and_send = lambda root: submitted.append(root)
@@ -1633,7 +1820,9 @@ class FakePages(browser.Visitor):
     def __init__(self, *forms):
         self.forms, self.typed = list(forms), []
         self.password, self.names, self.given_logins, self.full_name = "ours", [], [], "test"
-        self.page = SimpleNamespace(url="http://127.0.0.1:1/", frames=[])
+        self.page = SimpleNamespace(
+            url="http://127.0.0.1:1/", frames=[], wait_for_timeout=lambda _: None
+        )
         self.base = "http://127.0.0.1:1"
 
     def fields(self, root=None):
@@ -1997,6 +2186,16 @@ def test_a_two_step_login_submits_both_steps_and_stops_if_step_two_never_appears
     assert not stuck.log_in("alice@example.com", "secret")
     assert len(stuck.typed) == 1
     assert stuck.known_as() == []
+    # Nobody refused the password, because it was never sent.
+    assert stuck.unclear and not visitor.unclear
+
+
+def test_a_password_field_that_comes_a_moment_later_is_still_used():
+    visitor = FakePages(form("user"), form(), form("password"))
+    visitor.page.wait_for_timeout = lambda _: visitor.forms[0] or visitor.forms.pop(0)
+    assert visitor.log_in("admin", "admin")
+    assert visitor.typed[-1] == {"password": "admin"}
+    assert not visitor.unclear
 
 
 def test_a_name_without_a_password_is_never_a_login():
@@ -2016,6 +2215,78 @@ def test_a_name_without_a_password_is_never_a_login():
     # Otherwise a later look at the start page would still say that we are in.
     assert visitor.home == "/"
     assert cleared[0] == "cookies" and "localStorage" in cleared[1]
+
+
+@pytest.mark.parametrize(
+    ("asks", "code", "works"),
+    [
+        ([field("email", "email")], "", False),
+        ([field("email", "email"), field("password", "password")], "", True),
+        # Only whoever may do the setup has this one.
+        ([field("setup_token")], "c0de-1234", True),
+    ],
+)
+def test_a_sign_up_without_a_password_is_never_an_account(asks, code, works):
+    # The app asks for an email address, and then for a code that it sends there.
+    visitor, cleared = page_with("/join", body="Join", fields=asks), []
+    visitor.setup_code = code
+    visitor.context = SimpleNamespace(clear_cookies=lambda: cleared.append("cookies"))
+    visitor.page.evaluate = lambda _: False
+    visitor.page.locator = lambda _: SimpleNamespace(count=lambda: 0)
+    visitor.lines = lambda: []
+    visitor.go_to_sign_up = lambda: True
+    visitor.fill_and_send = lambda root: None
+
+    def got_in():
+        visitor.home = "/join/check"
+        return True
+
+    visitor.got_in = got_in
+    visitor.only_we_can_log_out = lambda: False
+    assert visitor.sign_up() is works
+    assert visitor.unclear is not works
+    assert visitor.home == ("/join/check" if works else "/")
+    assert cleared == ([] if works else ["cookies"])
+
+
+LONG = "These are the notes of the whole family, sorted by the day on which we wrote them. " * 5
+MAIL = "Check your mail. We sent you a link."
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "asks", "works"),
+    [
+        (f"Your notes. {LONG} Log out", f"Notes. {LONG} Sign up", [], True),
+        (f"Uw notities. {LONG} Uitloggen", f"Notities. {LONG} Registreren", [], True),
+        ("Your notes. Log out", "Notes. Sign up", [field("title")], True),
+        # Without a way to log out, or with one that everybody has, it proves nothing.
+        (f"Your notes. {LONG}", f"Notes. {LONG} Sign up", [field("title")], False),
+        (f"Notas. {LONG} Salir", f"Notes. {LONG} Sign up", [field("title")], False),
+        (f"Your notes. {LONG} Log out", f"Notes. {LONG} Log out", [field("title")], False),
+        # The app still wants something from us, and then we are not in yet.
+        (f"{MAIL} {LONG} Log out", f"Notes. {LONG} Sign up", [field("title")], False),
+        (f"Controleer je mail. {LONG} Log out", f"Notes. {LONG}", [field("title")], False),
+        (f"Notes. {LONG} Log out", f"Notes. {LONG}", [field("otp 6 digits")], False),
+        (f"Notes. {LONG} Log out", f"Notes. {LONG}", [field("a 6 Ziffern")], False),
+        (f"Notes. {LONG} Log out", f"Notes. {LONG}", [field("code")], False),
+        (f"Notes. {LONG} Log out", f"Notes. {LONG}", [field("", short=True)] * 6, False),
+        # Nobody knows all words for that, so a message is no proof.
+        ("Bijna klaar. Er is een bericht onderweg. Log out", f"Notes. {LONG}", [], False),
+    ],
+)
+def test_a_new_account_without_a_password_needs_the_strongest_proof(ours, theirs, asks, works):
+    visitor = Compared("/", {"/": (ours, theirs)})
+    visitor.to_click = 3
+    visitor.lines = lambda: [ours]
+    visitor.fields = lambda page=None: [(i, None) for i in asks if page in (None, visitor.page)]
+    visitor.got_in = lambda: True
+    visitor.forget = lambda: None
+    assert visitor.let_in(with_password=False, new_account=True) is works
+    assert visitor.unclear is not works
+    # A login that never asked for the password is still no login.
+    visitor.unclear = False
+    assert not visitor.let_in(with_password=False)
+    assert visitor.unclear
 
 
 def test_login_form_in_own_iframe_is_found_and_foreign_frames_are_ignored():
@@ -2075,6 +2346,151 @@ def test_login_form_in_own_iframe_is_found_and_foreign_frames_are_ignored():
     assert visitor.own_frames() == []
     assert visitor.passwords() == 0
     assert visitor.form_with_password() == top.body
+
+
+class Input:
+    """A field with our text in it. `sends`: what the page does after Enter."""
+
+    def __init__(self, visitor, value="canary", sends=True):
+        self.visitor, self.value, self.sends, self.pressed = visitor, value, sends, []
+
+    def input_value(self, timeout):
+        return self.value
+
+    def press(self, key, timeout):
+        self.pressed.append(key)
+        self.visitor.wrote |= self.sends
+
+
+def with_enter(controls=(), near=(), form=0, **options):
+    """Return a visitor who filled in a field, on a page with these buttons, and that field."""
+    visitor, clicked = sees(control(""))
+    page = [info | {"form": info.get("form"), "index": i} for i, info in enumerate(controls)]
+    visitor.controls = lambda root=None: [
+        (info, info["label"]) for info in (near if root == "near" else () if root else page)
+    ]
+    visitor.page.locator = lambda _: None  # the whole page
+    visitor.settle, visitor.around = lambda: None, lambda _: "near"
+    typed = Input(visitor, **options)
+    visitor.last_field = field("title", form=form), typed
+    return visitor, typed, clicked
+
+
+@pytest.mark.parametrize("sends", [True, False])
+def test_a_form_without_a_button_is_sent_with_enter(sends):
+    menu = control("Menu", submit=True)
+    visitor, typed, clicked = with_enter([menu], sends=sends)
+    visitor.wrote = False
+    assert visitor.send("form")
+    assert typed.pressed == ["Enter"]
+    assert visitor.wrote is sends
+    # Another button on the page is only the last chance.
+    assert clicked == ([] if sends else ["Menu"])
+
+
+def test_enter_is_not_used_if_there_is_a_button():
+    visitor, typed, clicked = with_enter([control("Save"), control("Menu", submit=True)])
+    assert visitor.send("form")
+    assert (typed.pressed, clicked) == ([], ["Save"])
+
+
+def test_a_text_is_not_sent_twice():
+    # The page already saved it when we left the field, and made that empty.
+    visitor, typed, clicked = with_enter([control("Menu", submit=True)], value="")
+    assert visitor.send("form")
+    assert (typed.pressed, clicked) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("label", "values", "pressed"),
+    [
+        # The browser presses the button of the form, also if we can't see it.
+        ("Go", {"submit": True, "visible": False}, True),
+        ("Delete list", {"submit": True, "visible": False}, False),
+        ("Lijst verwijderen", {"submit": True, "visible": False}, False),
+        ("Konto sperren", {}, False),
+        ("Log out", {"submit": True, "visible": False}, False),
+        ("Cancel", {"submit": True, "visible": False}, False),
+        ("Back", {}, True),
+        ("Log in with GitHub", {"submit": True, "visible": False}, False),
+    ],
+)
+def test_enter_never_presses_a_button_that_we_leave_alone(label, values, pressed):
+    button = control(label, **values)
+    for page, near in (([button | {"form": 0}], []), ([], [button])):
+        visitor, typed, _ = with_enter(page, near)
+        assert visitor.press_enter() is pressed
+        assert typed.pressed == ["Enter"] * pressed
+    # In another form, it says nothing about ours.
+    visitor, typed, _ = with_enter([button | {"form": 1}])
+    assert visitor.press_enter()
+
+
+@pytest.mark.parametrize("label", ["Delete", "Log out", "Lijst verwijderen", "Items"])
+def test_enter_never_presses_a_link(label):
+    link = control(label, href="http://127.0.0.1:1/page")
+    for page, near, form in (([link | {"form": 0}], [], 0), ([], [link], 0), ([], [link], None)):
+        visitor, typed, _ = with_enter(page, near, form)
+        assert visitor.press_enter()
+        assert typed.pressed == ["Enter"]
+
+
+def test_enter_is_only_for_a_field_of_one_line():
+    visitor, _, _ = with_enter()
+    visitor.setup_code, visitor.taken = "", set()
+    visitor.password, visitor.names = "p", []
+    infos = [
+        field("title", form=0),
+        field("text", "textarea", form=0),
+        field("Search", search=True),
+    ]
+    infos = [info | {"index": index} for index, info in enumerate(infos)]
+    typed = SimpleNamespace(fill=lambda value, timeout: None)
+    visitor.note_fields = lambda *_: None
+    visitor.fields = lambda root=None: [(info, typed) for info in infos]
+    assert visitor.fill(None, "text") == 2
+    assert visitor.last_field[0]["name"] == "title"
+    infos.pop(0)
+    visitor.fill(None, "text")
+    assert visitor.last_field is None
+    assert not visitor.press_enter()
+
+
+@pytest.mark.parametrize(
+    ("near", "sends", "made", "expected"),
+    [
+        ([], True, 1, (["Enter"], [])),
+        ([], False, 0, (["Enter"], [])),
+        ([control("Add", submit=True)], True, 0, ([], ["Add"])),  # the click here does nothing
+        ([control("Delete list")], True, 0, ([], [])),
+        # Without a form, Enter presses no button at all, and we never press these.
+        ([control("Log out", submit=True)], True, 1, (["Enter"], [])),
+        ([control("Log out", submit=True)], False, 0, (["Enter"], [])),
+        ([control("Uitloggen", href="http://127.0.0.1:1/uit")], True, 1, (["Enter"], [])),
+        ([control("Cancel", submit=True)], True, 1, (["Enter"], [])),
+        # Only the last chance, because it can be about something else.
+        ([control("+", submit=True)], True, 1, (["Enter"], [])),
+        ([control("+", submit=True)], False, 0, (["Enter"], ["+"])),
+    ],
+)
+def test_a_field_without_a_form_is_used_once(near, sends, made, expected):
+    # A button somewhere else on the page has nothing to do with this field.
+    other, near = control("Save settings"), [info | {"index": 0} for info in near]
+    visitor, typed, clicked = with_enter([other], near, form=None, sends=sends)
+    visitor.fields = lambda root=None: [
+        (field("title", form=None), typed),
+        (field("name", form=0), None),
+        (field("Search", search=True, form=None), None),
+    ]
+    dialogs = SimpleNamespace(count=lambda: 0)
+    visitor.page.locator = lambda _: dialogs
+    filled = []
+    visitor.fill = lambda root, text, loose: filled.append(loose) or 1
+    browser.Visitor.use_loose_fields(visitor, visitor.page.url)
+    browser.Visitor.use_loose_fields(visitor, visitor.page.url)
+    assert filled == [True]
+    assert (typed.pressed, clicked) == expected
+    assert visitor.made == made
 
 
 class Compared(browser.Visitor):
@@ -2164,6 +2580,20 @@ def test_an_app_that_fails_never_shows_that_we_are_in(status, times, whose):
     # The visitor has a login page without a password field: only a button to log in.
     visitor = Unsteady({"/": ("Sign in", "Sign in")}, **{whose: [status] * times})
     assert not visitor.logged_in()
+
+
+@pytest.mark.parametrize(
+    ("words", "answer"),
+    [
+        ("Demasiados intentos. Salir", None),  # this only leaves the page
+        ("Hola. Cerrar sesión", True),
+        ("Too many tries. Log out", True),
+    ],
+)
+def test_a_way_to_leave_a_page_is_no_proof_that_we_are_in(words, answer):
+    visitor = Compared("/", {"/": (words, "password")})
+    visitor.to_click = 1
+    assert visitor.logged_in() is answer
 
 
 @pytest.mark.parametrize("status", [0, 429, 500])
@@ -3232,6 +3662,22 @@ def failing(guest, *answers):
     return guest
 
 
+def test_a_login_without_a_place_for_the_password_was_not_tried():
+    # Such as an app that mails a link. "None of the 2 we tried works" would not be true.
+    guest = other()
+    pages = FakePages(form("user"))
+
+    def log_in(*login):
+        pages.forms = [form("user"), form("user")]
+        assert not pages.log_in(*login)
+        guest.unclear = pages.unclear
+
+    guest.log_in = log_in
+    answer = visitor_with(guest).stranger()
+    assert answer["tried"] == 0
+    assert answer["no_login"] == f"not tested: {UNCLEAR} admin / admin works"
+
+
 def test_an_app_that_fails_did_not_refuse_a_login():
     answer = visitor_with(failing(other(), True, True)).stranger()
     assert answer["tried"] == 0
@@ -3598,6 +4044,113 @@ def test_a_setup_that_asks_for_a_code_from_a_file_is_tested_completely(monkeypat
     assert len(code) > 20
     for text in (person.screen, to_text(report), to_markdown(report), to_json(report)):
         assert code not in text
+
+
+# To get in, you only need a name. The app has no password anywhere.
+ONLY_A_NAME = """
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+
+LISTS = {}
+LONG = "<p>Keep a list of everything that you still have to do this week.</p>" * 6
+START = LONG + "<a href=/join>Sign up</a>"
+JOIN = "<form method=post><input name=name placeholder='Your name'><button>Sign up</button></form>"
+LINKS = "<a href=/list>My list</a> <a href=/logout>Log out</a>"
+INSIDE = LONG + '<form method=post action=/add><input name=item><button>Add</button></form>'
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self, item=None):
+        who = self.headers.get("Cookie", "").partition("who=")[2]
+        if self.path == "/logout":
+            LISTS.pop(who, None)
+            self.answer(to="/", cookie="who=; Max-Age=0")
+        elif who in LISTS:
+            LISTS[who] += item or []
+            self.answer("<h1>Your list</h1>" + INSIDE + " ".join(LISTS[who]) + LINKS)
+        elif self.path == "/join" and item:
+            LISTS[new := secrets.token_hex(16)] = []
+            self.answer(to="/", cookie=f"who={new}; HttpOnly")
+        elif self.path in ("/", "/join"):
+            self.answer(START if self.path == "/" else JOIN)
+        else:
+            self.answer(to="/")
+
+    def do_POST(self):
+        form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        self.do_GET([value for values in form.values() for value in values])
+
+    def answer(self, page="", to=None, cookie=None):
+        data = f"<title>To do</title>{page}".encode()
+        self.send_response(303 if to else 200)
+        for name, value in {"Location": to, "Set-Cookie": cookie}.items():
+            if value:
+                self.send_header(name, value)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+ThreadingHTTPServer(("", 8000), Handler).serve_forever()
+"""
+
+
+def only_a_name(folder, inside=None):
+    server = ONLY_A_NAME
+    if inside:
+        server = server.replace("\nclass Handler", f"\nINSIDE = {inside!r}\n\n\nclass Handler", 1)
+    (folder / "server.py").write_text(server)
+    compose = (APPS / "awkward" / "docker-compose.yml").read_text()
+    (folder / "docker-compose.yml").write_text(compose)
+    return folder / "docker-compose.yml"
+
+
+@pytest.mark.docker
+def test_an_app_that_only_wants_a_name_is_tested_completely(tmp_path):
+    person = FakePerson(interactive=False)
+    report = run_app(only_a_name(tmp_path), person)
+    assert "created an account" in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert [(f.title, f.verdict.name) for f in report.findings] == [
+        ("Strangers can create an account", "REVIEW")
+    ]
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    "field",
+    [
+        "<form method=post action=/add><input name=item></form>",
+        """<header><input id=item></header><script>
+        item.onkeydown = async event => {
+          if (event.key !== "Enter") return;
+          await fetch("/add", {method: "POST", body: new URLSearchParams({item: item.value})});
+          location.reload();
+        }</script>""",
+    ],
+)
+def test_a_list_without_a_button_is_tested_completely(tmp_path, field):
+    # Enter would press the only button of the last form, and that loses the list.
+    inside = "<p>What do you still have to do?</p>" * 9 + "<button>Menu</button>" + field
+    delete = "<form action=/logout><input name=sure><button>Delete list</button></form>"
+    person = FakePerson(interactive=False)
+    report = run_app(only_a_name(tmp_path, inside=inside + delete), person)
+    assert "sent 1 form," in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert [f.title for f in report.findings] == ["Strangers can create an account"]
+
+
+@pytest.mark.docker
+def test_an_app_that_first_wants_a_click_in_an_email_did_not_let_us_in(tmp_path):
+    waiting = (
+        "<h1>Check your mail</h1><p>We sent you a link.</p>" + "<p>It can take a while.</p>" * 9
+    )
+    with pytest.raises(SandboxError, match="verify your email address"):
+        run_app(only_a_name(tmp_path, inside=waiting), FakePerson(interactive=False))
 
 
 # After each wrong login and each refused sign-up, the app is too busy for the next two pages.

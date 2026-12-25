@@ -47,49 +47,64 @@ SIGN_UP = re.compile(
     r"|\beinricht(en|ung)\b",
     re.I,
 )
-LOG_OUT = re.compile(
+# Only for who is in. "Salir" is not in here, because it can also mean to leave a page.
+SURE_LOG_OUT = re.compile(
     r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])"
     r"|(?<![a-z])(uitloggen|log[ _-]?uit|afmelden|abmelden|ausloggen|log[ _-]?aus)(?![a-z])"
     r"|(?<![a-z])((se[ _-])?d[ée]connect(er|ion)|d[ée]connexion)(?![a-z])"
-    r"|(?<![a-z])(cerrar[ _-]?((la|mi|tu|su) )?sesi[óo]n|desconectar|salir)(?![a-z])"
-    r"|(?<![a-z])(fermer|terminer|quitter)[ _-]?((la|ma|votre|cette) )?session(?![a-z])",
+    r"|(?<![a-z])((cerrar|finalizar|terminar)[ _-]?((la|mi|tu|su) )?sesi[óo]n|desconectar)(?![a-z])"
+    r"|(?<![a-z])(fermer|terminer|quitter)[ _-]?((la|ma|votre|cette) )?session(?![a-z])"
+    r"|(?<![a-z])(sitzung beenden|sessie be[ëe]indigen)(?![a-z])",
     re.I,
 )
+LOG_OUT = re.compile(rf"{SURE_LOG_OUT.pattern}|(?<![a-z])salir(?![a-z])", re.I)
+# In the other languages, only if this is the whole text: "Konto auflösen" is no menu.
 MENU = re.compile(
-    r"account|profile|user|avatar|menu|settings|gebruiker|benutzer|konto|utilisateur|usuario|"
-    + words(
-        r"profiel|instellingen|profil|men[üú]|einstellungen|compte|param[èe]tres|r[ée]glages"
-        r"|cuenta|perfil|configuraci[óo]n|ajustes"
-    ),
+    r"account|profile|user|avatar|menu|settings|men[üú]"
+    r"|^\W*((mijn|meine?|mon|mes|mis?) )?(profiel|instellingen|gebruiker|profil|einstellungen"
+    r"|konto|benutzer|compte|param[èe]tres|r[ée]glages|utilisateur|cuenta|perfil"
+    r"|configuraci[óo]n|ajustes|usuario)\W*$",
     re.I,
 )
-# Never click on these. Losing the account or the test data would end the test.
+# Losing the account or the test data would end the test. These words surely remove something.
 # Watch words that mean something else in another language: no "leer" (Spanish: read), no "mull"
-# (English) and no "herstellen" (German: make).
+# (English), no "wissen" (German: knowledge) and no "Entfernung" (German: distance).
 REMOVES = re.compile(
     r"delete|remove|destroy|erase|trash|uninstall|purge"
-    r"|verwijder|weggooi|vernietig|l[öo]sch|entfern|zerst[öo]r|supprim|eliminaci[óo]n|"
+    r"|verwijder|weggooi|vernietig|l[öo]sch|entfern(?!ung)|(?<=[a-z])entfernung|zerst[öo]r"
+    r"|supprim|eliminaci[óo]n|"
     + words(
-        r"wis|wissen|prullenbak|de-?install?e\w*|leegmak\w*"
-        r"|papierkorb|müll|m[üu]ll(eimer|tonne)|leeren|verwerf\w*"
+        r"prullenbak|de-?install?e\w*|leegmak\w*"
+        r"|papierkorb|m[üu]ll(eimer|tonne)|leeren|verwerf\w*"
         r"|effac(er|ez|ement)|d[ée]trui\w*|corbeille|d[ée]sinstall\w*|vider|purger|enlev\w*|jeter"
         r"|eliminar\w*|elimina|borrar?|destruir|destruye|papelera|desinstal\w*|vaciar|vac[ií]a"
         r"|quitar|suprimir|descartar?"
     ),
     re.I,
 )
-DANGER = re.compile(
+# Never open a link with these, and never press them to send a form that we filled in. The other
+# languages have only the words above here: "Opslaan en afsluiten" and "Enregistrer et quitter" save
+# something, and if we don't press those, a leak stays hidden.
+UNSAFE = re.compile(
     rf"{REMOVES.pattern}|reset|deactivate|disable|revoke|clear"
     r"|shut ?down|restart|reboot|leave|archive|block|close\b.{0,12}\baccount"
+    # Also ends ours. This is no way to log out, because "Cerrar otras sesiones" keeps it.
+    r"|\b(cerrar|finalizar|terminar|fermer|terminer|quitter)\b.{0,20}\b(sesiones|sessions)\b",
+    re.I,
+)
+# Never click on a button with these if it is not the one of our form. No "herstellen", because that
+# is German for "make".
+DANGER = re.compile(
+    rf"{UNSAFE.pattern}|entfern"
     r"|opschon|ontkoppel|loskoppel|uitschakel|herstart|blokke"
     r"|zur[üu]cksetz|deaktivier|widerruf|ausschalt|neustart|archivier"
     # Not "Ankündigung" (an announcement), "Verkündigung" or "entsperren" (to unlock).
     r"|(?<!an)(?<!ver)kündig|(?<!ent)sperr(en|ung)"
     r"|r[ée]initialis|d[ée]sactiv|"
     + words(
-        r"deactiveer|deactiveren|intrekken|afsluit\w*|verlaat|verlaten|archiveer|archiveren"
-        r"|opheffen|opzeggen|terugzetten|account\s+sluiten|sluit\w*\b.{0,12}\baccount"
-        r"|herunterfahr\w*|neu start\w*|verlass\w*|sperr\w*|kundig\w*|trenn\w*"
+        r"wis|wissen|deactiveer|deactiveren|intrekken|afsluit\w*|verlaat|verlaten|archiveer"
+        r"|archiveren|opheffen|opzeggen|terugzetten|account\s+sluiten|sluit\w*\b.{0,12}\baccount"
+        r"|müll|herunterfahr\w*|neu start\w*|verlass\w*|sperr\w*|kundig\w*|trenn\w*"
         r"|konto\s+schlie[ßs]\w*|schlie[ßs]\w*\b.{0,12}\bkonto"
         r"|r[ée]voqu\w*|[ée]teindre|arr[êe]ter|red[ée]marr\w*|quitter|bloquer|cl[ôo]tur\w*"
         r"|r[ée]sili(er|ez|ation)|retirer|d[ée]sabonn\w*|fermer\b.{0,12}\bcompte"
@@ -101,22 +116,26 @@ DANGER = re.compile(
 OTHER_LOGIN = re.compile(
     r"google|github|gitlab|facebook|apple|microsoft|sso|openid|oauth|saml", re.I
 )
+# In the other languages, only a clear pattern counts: "Maak een lijst", but not "Maak lijst leeg",
+# and "Neue Notiz", but not "Neu aufsetzen" (set up again).
 ADD = re.compile(
-    r"^\W*(new|add|create|compose|write|upload|start"
-    r"|nieuw[ae]?|toevoegen|aanmaken|maak|schrijv\w*|schrijf|uploaden"
-    r"|neu(?:e|er|es)?|hinzuf[üu]gen|erstellen|anlegen|verfassen|schreiben|hochladen"
-    r"|nouve(?:au|lle)|ajouter|cr[ée]er|r[ée]diger|[ée]crire|t[ée]l[ée]verser"
-    r"|nuev[oa]|a[ñn]adir|agregar|crear|escribir|redactar|subir)\b"
-    r"|^\W*\+\W*$|\b(add|new|toevoegen|aanmaken|hinzuf[üu]gen|erstellen|anlegen)$",
+    r"^\W*(new|add|create|compose|write|upload|start)\b|^\W*\+\W*$|\b(add|new)$"
+    r"|^\W*(nieuw[ae]?|(maak|schrijf) een|neue[rs]?|nouve(?:au|lle)|ajouter|cr[ée]er|r[ée]diger"
+    r"|[ée]crire|t[ée]l[ée]verser|nuev[oa]|a[ñn]adir|agregar|crear(?! de nuevo)|escribir"
+    r"|redactar)\b"
+    r"|^\W*(neu|subir)\W*$"
+    # Not "Index neu erstellen", which makes it again.
+    r"|(?<! neu )\b(toevoegen|aanmaken|schrijven|uploaden|hinzuf[üu]gen|erstellen|anlegen"
+    r"|verfassen|schreiben|hochladen)\W*$",
     re.I,
 )
 # Clues on icon-only buttons (id, svg title, icon class). Unknown icons are never clicked.
 ICON_ADD = re.compile(
     r"\b(new|add|plus|create|compose|write|upload"
-    r"|nieuw[ae]?|toevoegen|aanmaken|maak|uploaden"
-    r"|neu(?:e|er|es)?|hinzuf[üu]gen|erstellen|anlegen|hochladen"
+    r"|nieuw[ae]?|toevoegen|aanmaken|uploaden"
+    r"|neue[rs]?|hinzuf[üu]gen|erstellen|anlegen|hochladen"
     r"|nouve(?:au|lle)|ajouter|cr[ée]er|t[ée]l[ée]verser"
-    r"|nuev[oa]|a[ñn]adir|agregar|crear|subir)\b",
+    r"|nuev[oa]|a[ñn]adir|agregar|crear)\b",
     re.I,
 )
 # One of these next to it, and the icon does something else: "user minus" removes someone, and a
@@ -136,17 +155,18 @@ SEND = re.compile(
     r"|weiter|fortfahren|fertig(stellen)?|abschlie[ßs]en|installieren|einrichten|registrieren"
     r"|anmelden|einloggen|best[äa]tigen"
     r"|enregistrer|sauvegarder|cr[ée]er|ajouter|envoyer|soumettre|publier|t[ée]l[ée]verser"
-    r"|continuer|suivant|terminer|fini|inscrire|connecter|d[ée]marrer|confirmer|valider"
-    r"|guardar|crear|a[ñn]adir|agregar|enviar|publicar|subir|continuar|siguiente|finalizar"
-    r"|listo|instalar|registrarse|iniciar|entrar|confirmar|aceptar)\b",
+    r"|continuer|suivant|terminer(?!.{0,20}\bses)|fini|inscrire|connecter|d[ée]marrer|confirmer|valider"
+    r"|guardar|crear|a[ñn]adir|agregar|enviar|publicar|subir|continuar|siguiente"
+    r"|finalizar(?!.{0,20}\bses)|listo|instalar|registrarse|iniciar|entrar|confirmar|aceptar)\b",
     re.I,
 )
 NEXT = re.compile(
     r"\b(next|continue|proceed|finish|complete"
     r"|volgende|doorgaan|verder|voltooien|afronden"
     r"|weiter|fortfahren|n[äa]chste[rs]?|fertig(stellen)?|abschlie[ßs]en"
-    r"|suivant|continuer|poursuivre|terminer|achever"
-    r"|siguiente|continuar|proseguir|finalizar|completar)\b",
+    # Not "Finalizar sesión", which logs out.
+    r"|suivant|continuer|poursuivre|terminer(?!.{0,20}\bses)|achever"
+    r"|siguiente|continuar|proseguir|finalizar(?!.{0,20}\bses)|completar)\b",
     re.I,
 )
 SETUP = re.compile(
@@ -158,27 +178,28 @@ SETUP = re.compile(
 )
 GO_AWAY = re.compile(
     r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|dismiss"
-    r"|overslaan|negeren|begrepen|niet nu|nee bedankt"
-    r"|[üu]berspringen|ignorieren|verstanden|nicht jetzt|sp[äa]ter|nein danke"
-    r"|ignorer|passer(?=\W*$| l['’]| cette\b)|compris|pas maintenant|plus tard|non merci"
-    r"|omitir|saltar(?! al?\b)|ignorar|entendido|ahora no|m[áa]s tarde|no gracias"
-    r"|(close|sluiten|schlie[ßs]en|fermer|cerrar)"
-    # "Fermer la session" logs out.
-    r"(?!.{0,15}\b(account|compte|cuenta|konto|sesi[óo]n|session|sessie|sitzung)\b))\b",
+    r"|close(?!.{0,15}\b(account|sessions?)\b)"
+    r"|overslaan|niet nu|nee bedankt|[üu]berspringen|nicht jetzt|nein danke"
+    r"|passer(?=\W*$| l['’]| cette\b)|pas maintenant|non merci"
+    r"|omitir|saltar(?! al?\b)|ahora no|no gracias)\b"
+    # Only without anything after it: "Cerrar todas las sesiones" logs out, and "Fermer le projet"
+    # is not about a message either.
+    r"|^\W*(sluiten|schlie[ßs]en|fermer|cerrar|negeren|ignorieren|ignorer|ignorar"
+    r"|begrepen|verstanden|compris|entendido|sp[äa]ter|plus tard|m[áa]s tarde)\W*$",
     re.I,
 )
 NOT_AWAY = re.compile(f"{DANGER.pattern}|{LOG_OUT.pattern}", re.I)
+# In the other languages, only if this is the whole text: "Opslaan en terug" saves something.
 NOT_SEND = re.compile(
-    r"cancel|back|show|hide|forgot|help|language|theme|"
-    + words(
-        r"annuleer|annuleren|terug|toon|tonen|weergeven|verberg|verbergen|vergeten|hulp|taal"
-        r"|abbrechen|zur[üu]ck|anzeigen|ausblenden|vergessen|hilfe|sprache"
-        r"|annuler|retour|afficher|montrer|masquer|oubli[ée]e?|langue|thème"
-        r"|cancelar|volver|atr[áa]s|mostrar|ocultar|olvid\w*|ayuda|idioma"
-        # On a forum, a "thema" or "tema" is a topic, and people make those.
-        r"|(thema|design) (wijzigen|[äa]ndern|wechseln)|cambiar (de |el )?tema"
-    )
-    + r"|^\W*(thema|tema)\b(?!\s*\w)",
+    r"cancel|back|show|hide|forgot|help|language|theme"
+    r"|^\W*(annuleer|annuleren|terug|toon|tonen|weergeven|verberg|verbergen|vergeten|hulp|taal"
+    r"|abbrechen|zur[üu]ck|anzeigen|ausblenden|vergessen|hilfe|sprache"
+    r"|annuler|retour|afficher|montrer|masquer|oubli[ée]e?|langue|th[èe]me"
+    r"|cancelar|volver|atr[áa]s|mostrar|ocultar|ayuda|idioma|thema|tema"
+    r"|(thema|design) (wijzigen|[äa]ndern|wechseln)|changer (de |le )?th[èe]me"
+    r"|cambiar (de |el )?tema)\W*$"
+    # "Back to the login", but not "Volver a enviar" (send it again).
+    r"|^\W*(terug naar|zur[üu]ck zu[mr]?|retour (à|aux?)|volver al)\b.*",
     re.I,
 )
 # A field for the code that some apps want in their setup, but not for a postal code.
@@ -196,6 +217,10 @@ OTHER_CODE = re.compile(
         r"|pa[íi]s|tel[ée]fono|moneda|idioma|descuento|cup[óo]n"
     ),
     re.I,
+)
+# Other names for the field with a code from an email. That is not the code of a setup.
+MAILED_CODE = re.compile(
+    r"(?<![a-z])(otp|pin)(?![a-z])|\bdigits?\b|cijfers|ziffern|chiffres|d[íi]gitos", re.I
 )
 # How forms that change a password name their fields.
 OLD_PASSWORD = re.compile(
@@ -266,11 +291,11 @@ VERIFY_EMAIL_TEXT = re.compile(
     r"\bverif(y|ied|ication)\b.{0,30}\b(e-?mail|inbox|address|link|account)\b"
     r"|\b(confirmation|activation)\s+(link|e-?mail)\b"
     r"|\b(e-?mail|address)\b.{0,20}\b(verif(y|ied|ication)|unverified|not verified)\b"
-    r"|\bcheck your (inbox|e-?mail)\b"
+    r"|\bcheck your (inbox|(e-?)?mail)\b"
     r"|\bsent\b.{0,30}\b(sign[ -]?in|log[ -]?in|magic|verif\w*|confirm\w*|activat\w*)\s+link\b"
     r"|\bverifieer\b.{0,25}\be-?mail"
     r"|\b(bevestigingslink|bevestigingsmail)\b"
-    r"|\bcontroleer\b.{0,25}\b(inbox|e-?mail|postvak)\b"
+    r"|\bcontroleer\b.{0,25}\b(inbox|(e-?)?mail|postvak)\b"
     r"|\be-?mail(-adresse)?\b.{0,20}\b(verifizier|nicht best[äa]tigt)"
     r"|\b(best[äa]tigungslink|best[äa]tigungs-?e-?mail|postfach pr[üu]fen)\b"
     r"|\bv[ée]rifi(er|ez)\b.{0,25}\b(e-?mail|courriel|bo[îi]te)\b"
@@ -292,6 +317,13 @@ CAPTCHA_FIELD = re.compile(
     re.I,
 )
 
+# Which form an element is in: null for none, and -1 for one that is hidden in a part of the page.
+FORM_OF = """
+const formOf = e => {
+  const form = e.form || e.closest('form');
+  return form ? [...document.forms].indexOf(form) : null;
+};
+"""
 VISIBLE = """
 const visible = e => {
   const box = e.getBoundingClientRect();
@@ -313,6 +345,7 @@ for (const [name, elements] of [["href", "a[href]"], ["action", "form[action]:no
 READ_CONTROLS = (
     "(els, hosts) => {"
     + USE_HTTP
+    + FORM_OF
     + VISIBLE
     + """
   const iconNames = n => (n.getAttribute('class') || '').split(/\\s+/)
@@ -334,6 +367,7 @@ READ_CONTROLS = (
     return {
       index, visible: visible(e) && !e.disabled, href: e.tagName === 'A' ? e.href : null,
       submit: e.type === 'submit',
+      form: formOf(e),
       menu: e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]'),
       // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
       label: [...new Set([e.getAttribute('aria-label'), e.title,
@@ -347,6 +381,7 @@ READ_CONTROLS = (
 READ_FIELDS = (
     "(els, hosts) => {"
     + USE_HTTP
+    + FORM_OF
     + VISIBLE
     + """
   return els.map((e, index) => ({
@@ -355,6 +390,8 @@ READ_FIELDS = (
     value: e.type === 'password' ? '' : e.value || '',
     empty: e.isContentEditable ? !e.innerText.trim() : !e.value,
     required: !!e.required, checked: !!e.checked, accept: e.accept || '',
+    short: e.maxLength > 0 && e.maxLength <= 8,
+    form: formOf(e),
     search: e.type === 'search' || e.getAttribute('role') === 'searchbox' || e.name === 'q'
       || /"""
     + SEARCH
@@ -439,13 +476,20 @@ def name_of(info: dict) -> str:
     return info["label"] or info.get("hint", "")
 
 
+def is_loose(info: dict) -> bool:
+    """Tell if this is a text field that is not in a form, and not for searching."""
+    return (
+        info["visible"] and not info["search"] and info["kind"] == "text" and info["form"] is None
+    )
+
+
 def is_dangerous(info: dict) -> bool:
-    """Tell if we may not press the button of a form, or open a link.
+    """Tell if we may not press the button of a form that we filled in, or open a link.
 
     Without words on it, only a clue that something is removed counts. "Archive" can also be the
     place where the form saves something, and then a leak would stay hidden.
     """
-    return bool(DANGER.search(info["label"]) or REMOVES.search(name_of(info)))
+    return bool(UNSAFE.search(info["label"]) or REMOVES.search(name_of(info)))
 
 
 def says_other(info: dict) -> bool:
@@ -846,12 +890,22 @@ class Visitor:
 
     # --- Forms --------------------------------------------------------------
 
-    def fill(self, root, text: str, user: str | None = None, password: str | None = None) -> int:
+    last_field = None  # the last one of one line that we filled in, where Enter can send the form
+
+    def fill(
+        self,
+        root,
+        text: str,
+        user: str | None = None,
+        password: str | None = None,
+        loose: bool = False,
+    ) -> int:
         """Fill in every empty field with something that fits. Return how many we filled.
 
-        With a user, this is a login page: also replace what is already in the fields.
+        With a user, this is a login page: also replace what is already in the fields. With
+        `loose`, only fill in the text fields that are not in a form.
         """
-        filled, done = 0, {}
+        filled, done, self.last_field = 0, {}, None
         fields = self.fields(root)
         choices = [info for info, _ in fields if info["kind"] == "radio" and info["visible"]]
         # A setup can ask to choose something, such as a database, before you can go on.
@@ -861,6 +915,8 @@ class Visitor:
         for info, field in fields:
             kind, name = info["kind"], info["name"].lower()
             if not info["visible"] or info["search"] or self.is_captcha(info):
+                continue
+            if loose and not is_loose(info):
                 continue
             with suppress(Exception):
                 if info is first:
@@ -894,6 +950,8 @@ class Visitor:
                         field.fill(value, timeout=1000)
                         done[info["index"]] = self.kind_of_value(value, kind, user)
                         filled += 1
+                        if kind != "textarea":  # there, Enter makes a new line
+                            self.last_field = info, field
         # Some apps only check a field, or enable their button, after you leave it.
         with suppress(Exception):
             self.page.evaluate("document.activeElement && document.activeElement.blur()")
@@ -937,33 +995,92 @@ class Visitor:
 
     def send(self, root, sign_up: bool = False) -> bool:
         """Press the button that sends this form."""
+        body = self.page.locator("body")
         button = self.send_button(root, sign_up=sign_up)
-        button = button or self.send_button(self.page.locator("body"), outside=True)
-        if button:
-            return self.click(button, sends=True)
+        button = button or self.send_button(body, outside=True, clear=True)
+        if not button:
+            if self.press_enter():
+                return True
+            button = self.send_button(body, outside=True)
+        return self.click(button, sends=True) if button else True
+
+    def press_enter(self) -> bool:
+        """Send a form without a button, as in many lists. Tell if the page really sent something.
+
+        Without a form around the field, JavaScript can wait for Enter.
+        """
+        if not self.last_field or self.enter_is_dangerous():
+            return False
+        field, address, wrote = self.last_field[1], self.page.url, self.wrote
         before, self.sent = self.lines() if self.noting else [], []
+        self.wrote = False
         with suppress(Exception):
-            self.page.keyboard.press("Enter")
-            self.settle()
-            if self.noting:
-                self.note_answer("Enter", before)
-            return True
+            # Some pages already save it when we leave the field, and make it empty.
+            if not field.input_value(timeout=1000):
+                self.wrote = wrote
+                return True
+            field.press("Enter", timeout=1000)
+        self.settle()
+        if self.noting:
+            self.note_answer("Enter", before)
+        sent = self.wrote or self.page.url != address
+        self.wrote |= wrote
+        return sent
+
+    def enter_is_dangerous(self) -> bool:
+        """Tell if Enter could press a button that we leave alone, such as "Delete list".
+
+        The browser presses the first button of the form, also one that nobody can see. It never
+        presses a link. Without a form it presses nothing, but JavaScript can still do the same as
+        a button to delete something right next to the field.
+        """
+        info, field = self.last_field
+        controls = [found for found, _ in self.controls(self.around(field))]
+        if info["form"] is not None:
+            # A button can also be outside its form.
+            controls += [found for found, _ in self.controls() if found["form"] == info["form"]]
+        for found in controls:
+            name = name_of(found)
+            if found["href"] is not None:
+                continue
+            if is_dangerous(found) or DANGER.search(name):
+                return True
+            if info["form"] is None:
+                continue
+            if LOG_OUT.search(name):
+                return True
+            if found["submit"] and (NOT_SEND.search(name) or OTHER_LOGIN.search(name)):
+                return True
         return False
 
-    def send_button(self, root, outside: bool = False, sign_up: bool = False):
-        """Find the best button. With `outside`, it is not in the form, so be more careful."""
+    def around(self, field):
+        """Return the form or the dialog around a field, or otherwise what is right around it."""
+        near = "ancestor::*[self::form or self::dialog or @role='dialog'][1]"
+        found = field.locator(f"xpath={near}")
+        return found if found.count() else field.locator("xpath=..")
+
+    def send_button(self, root, outside: bool = False, sign_up: bool = False, clear: bool = False):
+        """Find the best button. With `outside`, it is not in the form, so be more careful.
+
+        `clear`: its words have to say that it sends something, because "Menu" doesn't.
+        """
         options = []
         for info, control in self.controls(root):
             label = info["label"]
             if not info["visible"] or is_dangerous(info) or OTHER_LOGIN.search(label):
                 continue
-            if not label and LOG_OUT.search(name_of(info)):
+            # "Save and log out" can be the button of our form, but not one outside of it.
+            if (outside or not label) and LOG_OUT.search(name_of(info)):
+                continue
+            if outside and not info["submit"] and DANGER.search(label):
                 continue
             if NOT_SEND.search(label) or (info["href"] and not NEXT.search(label)):
                 continue
             if not info["submit"] and PASSWORD_WORD.search(label):
                 continue  # this shows the password
             if outside and (LOG_IN.search(label) or label in self.old_labels):
+                continue
+            if clear and not (SEND.search(label) or NEXT.search(label)):
                 continue
             if info["submit"] or SEND.search(label) or NEXT.search(label):
                 # A link such as "Next step" is only used if there is no real button.
@@ -1071,6 +1188,57 @@ class Visitor:
         self.unclear |= not got_in and None in answers and not self.app_failed
         return got_in
 
+    def let_in(self, with_password: bool, new_account: bool = False) -> bool:
+        """Tell the same after a whole login or sign-up. Without a password, the answer is no.
+
+        A page that asks for the code from an email is also only for us, and later it would still
+        look like a login. But some apps really make a new account with only a name.
+        """
+        home = self.home
+        got_in = self.got_in()
+        if got_in and not with_password and not (new_account and self.only_we_can_log_out()):
+            self.unclear, self.home = True, home
+            self.forget()
+            return False
+        return got_in
+
+    def only_we_can_log_out(self) -> bool:
+        """Look for the strongest proof that we are in, on a page that wants nothing more from us.
+
+        "Check your mail" can have a button to log out too.
+        """
+        self.open(self.home)
+        self.wait_for_content(self.page)
+        if self.is_down() or self.must_finish():
+            return False
+        stranger = self.new_context()
+        stranger.route("**/*", self.keep_out)
+        try:
+            page = stranger.new_page()
+            self.open(self.home, page)
+            if self.is_down():
+                return False
+            self.wait_for_content(page)
+            # In words that we don't know, it can still be a message.
+            if self.is_small(self.page) and not self.new_fields(page):
+                return False
+            return bool(self.shows_log_out(self.page)) and not self.shows_log_out(page)
+        finally:
+            stranger.close()
+
+    def shows_log_out(self, page) -> bool:
+        found = self.find(SURE_LOG_OUT, page, visible=False) or self.find_log_out(page, sure=True)
+        return bool(found)
+
+    def must_finish(self) -> bool:
+        """Tell if the app first wants a code, or a click on a link in an email."""
+        fields = [info for info, _ in self.fields() if info["visible"]]
+        if any(info.get("short") or MAILED_CODE.search(info["name"]) for info in fields):
+            return True
+        words = " ".join([urlsplit(self.page.url).path, *self.lines()])
+        asks = self.wants_email_verification or VERIFY_EMAIL_TEXT.search(words)
+        return bool(asks) or self.asks_for_code()
+
     def wants_password(self) -> bool:
         """Tell if this page is for logging in, or for choosing a new password.
 
@@ -1078,7 +1246,7 @@ class Visitor:
         """
         if self.asks_new_password():
             return True
-        return bool(self.passwords()) and not self.find(LOG_OUT, visible=False)
+        return bool(self.passwords()) and not self.find(SURE_LOG_OUT, visible=False)
 
     def logged_in(self, landed: str | None = None) -> bool | None:
         """Tell if we are logged in, or None if the app doesn't show it, also not after a while."""
@@ -1115,8 +1283,9 @@ class Visitor:
                 return None
             if wait:
                 self.wait_for_content(page)
-            if self.find(LOG_OUT, visible=False) and not self.find(LOG_OUT, page, visible=False):
-                return True
+            if self.find(SURE_LOG_OUT, visible=False):
+                if not self.find(SURE_LOG_OUT, page, visible=False):
+                    return True
             theirs = self.look(page)
             # The address alone says nothing: some login pages get a new one for every visit.
             if mine[1] == theirs[1] or self.passwords():
@@ -1184,10 +1353,10 @@ class Visitor:
             and info["href"]
             and self.is_ours(info["href"])
             # Look at the address too: "Bye" can lead to /logout.
-            and not (is_dangerous(info) or DANGER.search(unquote(info["href"])))
+            and not (is_dangerous(info) or UNSAFE.search(unquote(info["href"])))
             and not LOG_OUT.search(f"{name_of(info)} {unquote(info['href'])}")
         ]
-        if self.find_log_out() and not self.find_log_out(page):
+        if self.find_log_out(sure=True) and not self.find_log_out(page, sure=True):
             # On another page, that button says nothing about this one.
             if self.look(self.page)[0] == start[0]:
                 return True
@@ -1353,14 +1522,14 @@ class Visitor:
             return {"ok": False, "why": VERIFY_EMAIL}
         if self.saw_captcha:
             return {"ok": False, "why": CAPTCHA}
-        if self.unclear:
-            return {"ok": False, "why": f"{UNCLEAR} a login or a new account works"}
         if self.asks_for_code() and not self.find(LOG_IN):
             why = "found no login page, but a field for a secret or code that we don't have"
             return {
                 "ok": False,
                 "why": f"{why}. If its setup needs one, its log may say where it is",
             }
+        if self.unclear:
+            return {"ok": False, "why": f"{UNCLEAR} a login or a new account works"}
         if not self.passwords() and not self.has_login_step() and not self.find(LOG_IN):
             return {"ok": False, "why": "found no login or sign-up page"}
         return {"ok": False, "why": "could not create an account or log in"}
@@ -1395,6 +1564,7 @@ class Visitor:
         if not secrets or any(info["empty"] for info in secrets):
             return False
         names = [info["value"] for info in fields if info["kind"] in ("text", "email")]
+        self.last_field = self.password_fields(root)[-1]
         self.send(root)
         if not self.got_in():
             return False
@@ -1417,15 +1587,13 @@ class Visitor:
             before_url, before_lines = self.page.url, self.lines()
             self.fill(root, user, user=user)
             self.send(root)
+            self.wait_for_password()
             if not self.passwords():
                 self.check_verify_email(before_url, before_lines, login=True)
-                before, home, self.account = self.account, self.home, user
-                if self.got_in():
-                    # Without a password, this proves nothing. A page that asks for the code from
-                    # an email is also only for us, and later it would still look like a login.
-                    self.unclear, self.home = True, home
-                    self.forget()
+                before, self.account = self.account, user
+                self.let_in(with_password=False)
                 self.account = before
+                self.unclear = True  # nobody refused this password, because we never sent it
                 return False
             root = self.form_with_password()
         asked = self.asks_new_password()
@@ -1442,6 +1610,13 @@ class Visitor:
             self.account = before
             return False
         return True
+
+    def wait_for_password(self):
+        """Some pages take a moment to show this field, for example because it slides in."""
+        for _ in range(8):
+            if self.passwords():
+                break
+            self.page.wait_for_timeout(250)
 
     def forget(self):
         """Forget what the app knows about us, so that we are a visitor again."""
@@ -1580,7 +1755,9 @@ class Visitor:
             return False
         self.tried_sign_up = True
         self.sign_up_page = self.here()
+        secret = False  # True: the app wanted a password from us, or the code for its setup
         for _ in range(8):  # some apps have a setup with several pages
+            secret = secret or bool(self.passwords()) or self.asks_for_our_code()
             if self.has_captcha():
                 # Never solve a captcha, and leave its field empty. Still send the form, because
                 # a captcha badge or optional field may not block sign-up in the sandbox.
@@ -1602,7 +1779,7 @@ class Visitor:
                 break
             if self.find(LOG_OUT, visible=False):
                 break
-        return self.got_in()
+        return self.let_in(with_password=secret, new_account=True)
 
     def fill_and_send(self, root):
         self.fill(root, self.full_name)
@@ -1720,7 +1897,7 @@ class Visitor:
                 href = href.partition("#")[0]
             path = unquote(href.removeprefix(self.base))
             words = f"{name_of(info)} {path}"
-            if not (is_dangerous(info) or DANGER.search(path) or LOG_OUT.search(words)):
+            if not (is_dangerous(info) or UNSAFE.search(path) or LOG_OUT.search(words)):
                 # Links named after the canary lead to what we made.
                 links[href] = self.canary in words
         return sorted(links, key=lambda link: not links[link])
@@ -1745,6 +1922,7 @@ class Visitor:
         """Fill in the forms on this page, and the ones behind buttons such as "New note"."""
         self.use_forms(address)
         self.use_loose_files(address)
+        self.use_loose_fields(address)
         for info, _ in self.controls():
             label, hint = info["label"], info.get("hint", "")
             # Only click an icon-only button when a safe clue says it adds or creates something.
@@ -1785,6 +1963,25 @@ class Visitor:
             for picture in (False, True):
                 self.set_files(self.page.locator("body"), picture)
                 self.open(address)
+
+    def use_loose_fields(self, address: str):
+        """Use text fields that are not in a form. In many lists, JavaScript waits for Enter."""
+        names = tuple(sorted(info["name"] for info, _ in self.fields() if is_loose(info)))
+        dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
+        if not names or dialogs.count() or ("fields", names) in self.tried or not self.time_left():
+            return
+        self.tried.add(("fields", names))
+        self.wrote, before = False, self.page.url
+        if self.fill(self.page.locator("body"), self.canary, loose=True) and self.last_field:
+            # Other buttons on the page have nothing to do with this field.
+            near = self.around(self.last_field[1])
+            button = self.send_button(near, outside=True, clear=True)
+            if not button and not self.press_enter():
+                button = self.send_button(near, outside=True)
+            if button:
+                self.click(button, sends=True)
+            self.made += self.wrote or self.page.url != before
+        self.open(address)
 
     def use_forms(self, address: str, opened_by: str = ""):
         dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
@@ -1856,13 +2053,14 @@ class Visitor:
 
     # --- Getting out --------------------------------------------------------
 
-    def find_log_out(self, page=None, nameless=False):
+    def find_log_out(self, page=None, nameless=False, sure=False):
         """Find the button to log out. It is usually in a menu behind a name or a picture.
 
-        `nameless`: also try buttons that don't say what they do.
+        `nameless`: also try buttons that don't say what they do. `sure`: it has to prove that
+        someone is in.
         """
-        page = page or self.page
-        if found := self.find(LOG_OUT, page):
+        page, pattern = page or self.page, SURE_LOG_OUT if sure else LOG_OUT
+        if found := self.find(pattern, page):
             return found
         names = "|".join(map(re.escape, filter(None, [self.user, self.email, *self.known_as()])))
         own_name = re.compile(rf"(?<![\w-])({names})(?![\w-])", re.I)
@@ -1877,7 +2075,7 @@ class Visitor:
             danger = DANGER.search(label if info["menu"] else name_of(info))
             if info["visible"] and opens_menu and not danger:
                 if self.time_left() and self.click(control):
-                    if found := self.find(LOG_OUT, page):
+                    if found := self.find(pattern, page):
                         return found
                     page.keyboard.press("Escape")  # this menu can cover the next one
         return None

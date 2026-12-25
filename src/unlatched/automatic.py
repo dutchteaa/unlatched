@@ -163,17 +163,30 @@ def find_logins(run_id: str, entry: str) -> list[tuple[str, str]]:
     logins = []
     for container, service in sandbox.app_containers(run_id):
         # People can also test a mail app, or a web page for a database.
-        if service == entry or not OTHER_SERVER.search(service):
-            logins += logins_from_logs(sandbox.container_log(container, lines=300))
+        own = OTHER_SERVER.search(service)
+        if service == entry or not own:
+            log = sandbox.container_log(container, lines=300)
+            logins += logins_from_logs(log, own[0] if own else "")
     return list(dict.fromkeys(logins))
 
 
-def logins_from_logs(logs: str) -> list[tuple[str, str]]:
-    """Find the password that some apps make up at the first start, in the log of one container."""
+def logins_from_logs(logs: str, own: str = "") -> list[tuple[str, str]]:
+    """Find the password that some apps make up at the first start, in the log of one container.
+
+    `own` is what this app itself is, if that is something like "mail". Then a "mail password" is
+    the one that we need.
+    """
+
+    def for_another(text: str) -> bool:
+        return any(name.lower() != own.lower() for name in OTHER_SERVER.findall(text))
+
     sure, others = [], []
     user, latest = "admin", ""
     # The patterns are slow with a very long line.
-    lines = [OTHER_LOGIN.sub("", line[:1000]) for line in logs.splitlines()]
+    lines = [
+        OTHER_LOGIN.sub(lambda found: "" if for_another(found[0]) else found[0], line[:1000])
+        for line in logs.splitlines()
+    ]
     for line, after in zip(lines, [*lines[1:], ""], strict=False):
         if named := _find(USER, line, NOT_A_NAME):
             user = latest = named
@@ -187,7 +200,7 @@ def logins_from_logs(logs: str) -> list[tuple[str, str]]:
             sure += [(name, secret), (user, secret)]
         elif secret := _find(PASS, line, NOT_A_SECRET):
             # "Pass" is used for many things, so here the whole line has to be about the app.
-            if not OTHER_SERVER.search(line.partition(secret)[0]):
+            if not for_another(line.partition(secret)[0]):
                 others.append((name, secret))
     return list(dict.fromkeys(sure[-8:] + others[-4:]))
 
