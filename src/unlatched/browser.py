@@ -41,6 +41,12 @@ SEND = re.compile(
     re.I,
 )
 NEXT = re.compile(r"\b(next|continue|proceed|finish|complete)\b", re.I)
+# A page with only a few words such as these is a message, and doesn't show if we are logged in.
+MESSAGE = re.compile(
+    r"\b(wrong|invalid|incorrect|unknown|failed|error|too many|locked|blocked|banned|suspended"
+    r"|disabled|denied|forbidden|unavailable|try again|loading|please wait)\b",
+    re.I,
+)
 SETUP = re.compile(r"\b(set ?up|install(ation|er)?|wizard|first run|onboarding)\b", re.I)
 GO_AWAY = re.compile(
     r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close|dismiss)\b", re.I
@@ -226,7 +232,7 @@ class Visitor:
         self.given_logins = config["given_logins"]  # from --user, or from the compose file
         self.common_logins = config["common_logins"]
         self.only_given = config["only_given"]
-        self.patience = 45  # seconds in the whole run to wait for an app that restarts
+        self.patience = 60  # seconds in the whole run to wait for an app that is busy or restarts
         self.waiting = set()  # requests without an answer yet
         self.endless = set()  # addresses that never finish, such as live updates
         self.contacted = set()  # other servers that the pages load something from
@@ -248,6 +254,7 @@ class Visitor:
     # The port inside the container for each published port, but not for the one that we open.
     container_ports: dict[str, int] = {}
     sent = ()  # the addresses that got the last form, and their status
+    status = 200  # of the last answer to `open`, and 0 if there was none
     app_failed = False  # True: it gave an error instead of a page, or for something that we sent
     pages_left = False  # True: there was no time to open every page
     noting = False  # tell each step, for the file that people can share when we can't get in
@@ -396,23 +403,36 @@ class Visitor:
 
     def open(self, address: str, page=None) -> bool:
         page = page or self.page
-        answer, error = None, ""
+        answer, error, failed_before = None, "", self.app_failed
         try:
             address = urljoin(self.base, address)
             answer = page.goto(address, wait_until="domcontentloaded")
-            # Some apps restart after their setup. The proxy answers 502 until they are back.
-            while answer and answer.status in (502, 503) and self.patience > 0:
-                self.patience -= 1
-                page.wait_for_timeout(1000)
+            # Some apps restart after their setup. The proxy answers 502 until they are back. And
+            # some allow only so many requests per minute, and can say how long to wait.
+            while answer and answer.status in (429, 502, 503):
+                after = answer.headers.get("retry-after", "")
+                seconds = max(int(after), 1) if after.isdecimal() else 1
+                if seconds > self.patience:
+                    break
+                self.patience -= seconds
+                page.wait_for_timeout(seconds * 1000)
                 answer = page.goto(address, wait_until="domcontentloaded")
             self.settle(page)
         except Exception as problem:
             error = re.search(r"net::\w+|$", str(problem))[0] or "it did not load"
+        # Without an error or an answer, this page was already open.
+        self.status = 0 if error else answer.status if answer else 200
+        if not self.is_down():
+            self.app_failed = failed_before  # it only failed for a moment
         if page == self.page:
             status = answer and answer.status
             blocked = answer and answer.headers.get("x-unlatched-blocked")
             self.note(opened=address, status=status, blocked=blocked, error=error)
         return not error
+
+    def is_down(self) -> bool:
+        """Tell if the last page that we opened is no page of the app, but an error."""
+        return self.status in (0, 429) or self.status >= 500
 
     def note(self, **step):
         """Tell what we just did. Not at the end, because then it is lost if this browser stops.
@@ -733,29 +753,80 @@ class Visitor:
             return True
         return bool(self.passwords()) and not self.find(LOG_OUT, visible=False)
 
-    def logged_in(self, landed: str | None = None) -> bool:
-        """Compare what we see with what a new visitor sees."""
-        if not self.open(landed or self.home) or self.wants_password():
+    def logged_in(self, landed: str | None = None) -> bool | None:
+        """Tell if we are logged in, or None if the app doesn't show it, also not after a while."""
+        failed_before = self.app_failed
+        for seconds in (0, 1, 2):
+            if seconds:
+                self.page.wait_for_timeout(seconds * 1000)
+            answer = self.compare(landed, wait=not seconds)
+            if answer is not None:
+                self.app_failed = failed_before
+                return answer
+        return None
+
+    def compare(self, landed: str | None, wait: bool) -> bool | None:
+        """Compare what we see with what a new visitor sees.
+
+        None: one of us got an error, or we got only a message. Then the pages differ too, but
+        that doesn't prove that we are in. It also doesn't prove that we are out.
+        """
+        self.open(landed or self.home)
+        if self.is_down():
+            return None
+        if wait:
+            self.wait_for_content(self.page)
+        if self.wants_password():
             return False
-        mine = self.look(self.page)
+        mine, status = self.look(self.page), self.status
         stranger = self.new_context()
         stranger.route("**/*", self.keep_out)
         try:
             page = stranger.new_page()
             self.open(landed or self.home, page)
+            if self.is_down():
+                return None
+            if wait:
+                self.wait_for_content(page)
             if self.find(LOG_OUT, visible=False) and not self.find(LOG_OUT, page, visible=False):
                 return True
             theirs = self.look(page)
-            if mine == theirs or self.passwords():
+            # The address alone says nothing: some login pages get a new one for every visit.
+            if mine[1] == theirs[1] or self.passwords():
                 return False
+            # The app can also refuse only us. But a page that doesn't exist is only for us if a
+            # visitor has to log in first.
+            refused = status >= 400 and status not in (404, self.status)
+            if refused or self.is_message():
+                return None
             # On some start pages, only a button to log in shows that you are a visitor.
             asks = self.find(LOG_IN, page) and not self.find(LOG_IN)
             if landed:
                 # A page about a wrong password can also be only for us, so be more careful.
                 return bool(asks or (self.passwords(page) and not self.find(LOG_IN)))
-            return bool(self.passwords(page) or mine[0] != theirs[0] or asks)
+            moved = mine[0] != theirs[0] and not self.find(LOG_IN)
+            return bool(self.passwords(page) or moved or asks)
         finally:
             stranger.close()
+
+    def is_message(self, page=None) -> bool:
+        """Tell if a page is empty, or has only a few words and almost nothing to click on."""
+        page = page or self.page
+        words, shown = self.look(page)[1], self.count_shown(page)
+        if not shown:
+            return len(words) < 200
+        return shown <= 3 and len(words) < 300 and bool(MESSAGE.search(words))
+
+    def count_shown(self, page) -> int:
+        """Count what you can click on or fill in."""
+        return sum(info["visible"] for info, _ in [*self.controls(page), *self.fields(page)])
+
+    def wait_for_content(self, page):
+        """Some pages are empty at first, until a slow part of the app has answered."""
+        for _ in range(20):
+            if self.count_shown(page) or not self.is_message(page):
+                break
+            page.wait_for_timeout(500)
 
     def keep_out(self, route):
         """Keep a request out of the recording, because this visit is not ours.
@@ -1239,12 +1310,14 @@ class Visitor:
             if not hidden or not hidden[0]["href"]:
                 return {"ok": False, "why": "found no logout button"}
             self.open(hidden[0]["href"])
-        if self.logged_in():
-            return {
-                "ok": False,
-                "why": "the app still showed private pages after the logout button",
-            }
-        return {"ok": True}
+        still_in = self.logged_in()
+        if still_in is None:
+            why = "the app gave no normal page after the logout button"
+        elif still_in:
+            why = "the app still showed private pages after the logout button"
+        else:
+            return {"ok": True}
+        return {"ok": False, "why": why}
 
     # --- Someone without an account -----------------------------------------
 
@@ -1326,7 +1399,8 @@ class Visitor:
             # Some apps accept every login, or make an account for every new name. Then this login
             # is nothing special, and the problem is that anyone can make one up.
             guest = self.someone_else()
-            if guest.log_in(guest.user, guest.password):
+            made_up = guest.user, guest.password
+            if guest.log_in(*made_up) or (guest.app_failed and guest.log_in(*made_up)):
                 answer["login"] = ""
                 answer["no_login"] = "every name and password works"
                 answer["sign_up"] = "a made-up name and password got in"
