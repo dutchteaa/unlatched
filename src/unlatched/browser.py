@@ -203,18 +203,20 @@ CAPTCHA = "the sign-up page has a captcha"
 ONLY_ERRORS = "the app only answered with errors"
 
 VERIFY_EMAIL_TEXT = re.compile(
-    r"\b(verif(y|ied|ication)|confirm(ation)?|activat(e|ion))\b.{0,30}"
-    r"\b(e-?mail|inbox|address|link|account)\b"
-    r"|\b(e-?mail|address)\b.{0,20}"
-    r"\b(verif(y|ied|ication)|unverified|not verified|confirm(ed|ation)?)\b"
+    r"\bverif(y|ied|ication)\b.{0,30}\b(e-?mail|inbox|address|link|account)\b"
+    r"|\b(confirmation|activation)\s+(link|e-?mail)\b"
+    r"|\b(e-?mail|address)\b.{0,20}\b(verif(y|ied|ication)|unverified|not verified)\b"
     r"|\bcheck your (inbox|e-?mail)\b"
     r"|\bsent\b.{0,30}\b(sign[ -]?in|log[ -]?in|magic|verif\w*|confirm\w*|activat\w*)\s+link\b"
-    r"|\b(bevestig|verifieer)\b.{0,25}\be-?mail"
+    r"|\bverifieer\b.{0,25}\be-?mail"
+    r"|\b(bevestigingslink|bevestigingsmail)\b"
     r"|\bcontroleer\b.{0,25}\b(inbox|e-?mail|postvak)\b"
-    r"|\be-?mail(-adresse)?\b.{0,20}\b(best[äa]tig|nicht best[äa]tigt)"
-    r"|\b(best[äa]tigungslink|postfach pr[üu]fen)\b"
-    r"|\b(v[ée]rifi(er|ez)|confirm(er|ez))\b.{0,25}\b(e-?mail|courriel|bo[îi]te)\b"
-    r"|\b(verifica(r)?|confirma(r)?|revisa)\b.{0,25}\b(correo|bandeja)\b",
+    r"|\be-?mail(-adresse)?\b.{0,20}\b(verifizier|nicht best[äa]tigt)"
+    r"|\b(best[äa]tigungslink|best[äa]tigungs-?e-?mail|postfach pr[üu]fen)\b"
+    r"|\bv[ée]rifi(er|ez)\b.{0,25}\b(e-?mail|courriel|bo[îi]te)\b"
+    r"|\blien de (confirmation|v[ée]rification|activation)\b"
+    r"|\b(verifica(r)?|revisa)\b.{0,25}\b(correo|bandeja)\b"
+    r"|\benlace de (confirmaci[óo]n|verificaci[óo]n|activaci[óo]n)\b",
     re.I,
 )
 CAPTCHA_FIELD = re.compile(
@@ -1271,7 +1273,7 @@ class Visitor:
         if self.sign_up():
             return "created an account"
         # That can have been a setup page, which leads to the sign-up page.
-        if self.tried_sign_up and not self.wants_email_verification:
+        if self.tried_sign_up:
             self.wait_for_restart()
             if self.sign_up():
                 return "created an account"

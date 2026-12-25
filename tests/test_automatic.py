@@ -1171,7 +1171,7 @@ def test_fixed_reasons_are_returned_when_entry_fails(flags, expected):
             "http://a/register",
             "http://a/verify",
             ["Registreren"],
-            ["Bevestig je e-mailadres om door te gaan."],
+            ["Controleer je inbox voor de bevestigingslink."],
             0,
             True,
         ),
@@ -1179,9 +1179,26 @@ def test_fixed_reasons_are_returned_when_entry_fails(flags, expected):
             "http://a/register",
             "http://a/verify",
             ["Registrieren"],
-            ["Bitte E-Mail-Adresse bestätigen."],
+            ["Bestätigungslink gesendet. Bitte Postfach prüfen."],
             0,
             True,
+        ),
+        # "Please confirm your email address" can also mean two email fields didn't match.
+        (
+            "http://a/register",
+            "http://a/register",
+            ["Sign up", "Email", "Password"],
+            ["Sign up", "Please confirm your email address", "Email", "Password"],
+            1,
+            False,
+        ),
+        (
+            "http://a/register",
+            "http://a/register",
+            ["Registrieren", "E-Mail"],
+            ["Registrieren", "Bitte E-Mail-Adresse bestätigen.", "E-Mail"],
+            1,
+            False,
         ),
         # Static "Confirm your email" field label on a refused sign-up is not email verification.
         (
@@ -1213,6 +1230,17 @@ def test_verify_email_detection_only_matches_real_verification_answers(
     visitor.passwords = lambda page=None: passwords
     visitor.check_verify_email(before_url, before_lines)
     assert visitor.wants_email_verification is expected
+
+
+def test_verify_email_hint_never_skips_second_sign_up_try():
+    visitor = object.__new__(browser.Visitor)
+    visitor.tried_sign_up, visitor.wants_email_verification = True, True
+    visitor.names, visitor.user, visitor.email, visitor.password = [], "u", "u@e", "p"
+    results, steps = [False, True], []
+    visitor.sign_up = lambda: steps.append("sign up") or results.pop(0)
+    visitor.wait_for_restart = lambda: steps.append("wait")
+    assert visitor.create_account() == "created an account"
+    assert steps == ["sign up", "wait", "sign up"]
 
 
 @pytest.mark.parametrize(
