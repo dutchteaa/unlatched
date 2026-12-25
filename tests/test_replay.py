@@ -36,6 +36,7 @@ from unlatched.replay import (
     without_login,
 )
 from unlatched.sandbox import SandboxError
+from unlatched.well_known import KINDS
 
 CANARY = "unlatched-0a1b2c3d"
 SECRET = "only-we-know"
@@ -736,7 +737,19 @@ def test_a_password_that_we_know_is_not_sent_without_a_login(web, written):
 def test_an_address_in_the_log_is_not_treated_as_a_password():
     # Hiding it would take the address out of the finding about it.
     logged = ["/api/notes/12", "http://127.0.0.1:4000/x", "HTTPS://a.example"]
-    assert private_passwords([("", text) for text in logged]) == set()
+    logged += ["/files/9f8e7d6c5b4a.txt", "/files/", "/caf%C3%A9", "/café", "/metrics"]
+    opened = ["/api/notes/12?page=2", "http://localhost:8000/files/9f8e7d6c5b4a.txt"]
+    opened += ["/caf%C3%A9", *KINDS]
+    assert private_passwords([("", text) for text in logged], opened) == set()
+
+
+def test_a_password_that_looks_like_an_address_is_private():
+    passwords = {"/aB3dE5fG7h", "/1234567890", "/password123", "/ab/cd/ef/12", "http!S3cr3t99"}
+    logins = [("", password) for password in passwords]
+    # An app can also have such a password somewhere in an address.
+    opened = ["/", "/notes", *(f"/notes?key={password}" for password in passwords)]
+    assert private_passwords(logins, opened) == passwords
+    assert private_passwords(logins) == passwords
 
 
 def test_simple_words_are_not_treated_as_private_passwords():

@@ -79,6 +79,7 @@ from unlatched.replay import (
 )
 from unlatched.report import Report, build_report, save_private, to_text
 from unlatched.sandbox import Parsed, SandboxError
+from unlatched.well_known import KINDS
 
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
@@ -415,8 +416,11 @@ class _Test:
             recorded = self.recording.split()
             self.person.show("\nAsking for the same pages without a login...")
             code = visitor.setup_code.code
+            # The addresses that can be in the report. A login can be a part of an address too.
+            opened = [e.path for p, es in recorded.items() if p.name != SIGNING_IN for e in es]
             passwords = private_passwords(
-                [*self.compose_logins, *filter(None, [self.options.login])]
+                [*self.compose_logins, *filter(None, [self.options.login])],
+                [*opened, *KINDS],
             )
             logged_out = check_logged_out(
                 *(replayer, recorded),

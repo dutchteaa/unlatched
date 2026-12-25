@@ -10,10 +10,11 @@ import pytest
 from test_limits import FakeBrowser, whole_run  # noqa: F401
 from test_replay import ALICE, BEFORE, CANARY, COOKIE, SECRET, App, check, get, verdicts
 
+from unlatched import run
 from unlatched.browser import REFUSED as REFUSED_SIGN_UP
 from unlatched.classify import Verdict
 from unlatched.compare import Check
-from unlatched.record import Exchange
+from unlatched.record import SIGNING_IN, Exchange, Phase
 from unlatched.replay import (
     APP_REFUSES,
     APP_SILENT,
@@ -519,3 +520,25 @@ def test_an_app_that_bans_us_is_never_a_clean_result(tight_run, stops):
     assert [f.check for f in report.findings] == [Check.SIGN_UP]
     assert report.login_by_header.startswith("not tested")
     assert not report.closed & {Check.LOGIN, Check.LOGIN_HEADER, Check.LOCAL_HEADER}
+
+
+# --- A password that can be an address --------------------------------------
+
+
+def test_a_run_only_keeps_a_password_in_the_report_if_it_is_an_address(whole_run, monkeypatch):  # noqa: F811
+    logins = [("a", "/S3cret99"), ("b", "/public/note"), ("c", "/magic-login"), ("d", "/metrics")]
+    secret = []
+
+    def with_logins(_, addresses, real=run.private_passwords):
+        secret.append(real(logins, addresses))
+        return secret[-1]
+
+    monkeypatch.setattr(run, "private_passwords", with_logins)
+    pages = whole_run.recording.split() | {
+        BEFORE: [get("/public/note/1")],
+        Phase(SIGNING_IN, None, 1.5): [get("/magic-login")],
+    }
+    whole_run.recording.split = lambda: pages
+    whole_run()
+    # The one from the login itself is a way in, so that one is a secret.
+    assert secret == [{"/S3cret99", "/magic-login"}]

@@ -387,19 +387,23 @@ def without_credentials(path: str, *, secrets: set[str]) -> str:
     return base + question + "&".join(kept) if any(kept) else base
 
 
-def private_passwords(logins: Iterable[tuple[str, str]]) -> set[str]:
+def private_passwords(logins: Iterable[tuple[str, str]], addresses: Iterable[str] = ()) -> set[str]:
     """Return the passwords that may not be in the report, or in a request without a login.
 
     A simple one, such as `admin` or `demo`, is a normal word. An address can have that for another
     reason, and hiding it everywhere would give it away.
+
+    An app can also print an address of its own as a password in its log. We don't guess what looks
+    like one, because a random password can start with `/`. It has to be in `addresses`.
     """
-    # An app can print anything as a password in its log, also an address of its own.
-    addresses = ("/", "http")
-    return {
-        p
-        for _, p in logins
-        if len(p) >= (12 if p.isalpha() else 6) and not p.lower().startswith(addresses)
-    }
+    known = [unquote(split_address(address)[1]) for address in addresses]
+
+    def is_address(text: str) -> bool:
+        if text.startswith("/"):
+            return any(path.startswith(unquote(text)) for path in known)
+        return text.lower().startswith(("http://", "https://"))
+
+    return {p for _, p in logins if len(p) >= (12 if p.isalpha() else 6) and not is_address(p)}
 
 
 def without_login(exchange: Exchange, before: list[Exchange]) -> list[tuple[str, str]]:
