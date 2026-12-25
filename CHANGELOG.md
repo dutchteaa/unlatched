@@ -14,6 +14,7 @@
 - Images from this computer's own hostname or from `/etc/hosts` names that point to a private address on your network are no longer downloaded automatically.
 - Warns before starting when a service has both `build:` and `image:`, explaining that unlatched downloads the image if it is not on this computer yet and suggesting `docker compose build` first if you build it yourself.
 - When nothing is found and the test is complete, the result line itself now names other web ports that only got a quick look at the 13 well-known addresses.
+- When nothing is found, the result line now also says if the app did not show whether a well-known login or a second account worked. Those checks then say "not tested" instead of "refused", and the exit code stays the same.
 - `--compare` now warns when the earlier run didn't finish a check (such as logout, sign-up, well-known logins, sharing, or login-by-name headers), shows those notes in `unlatched-report.md` too, and lists added and removed services separately from updated ones.
 - Passwords that start with `/` are now hidden in the report too (unless they match an address of the app).
 - Markdown reports now keep formatting, pictures, HTML, and most bare links from app text as plain text. Only `ftp://` links, email addresses, and links to a name without a dot (such as `http://notes/`) can still be clickable.
