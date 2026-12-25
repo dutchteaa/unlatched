@@ -335,3 +335,50 @@ def test_changes_intro_and_also_different_heading(tmp_path):
     run._show_changes(person, Sandbox({}, changes=warning + normal), Parsed({}), Options())
     assert "Can change how the app behaves:" in person.screen
     assert "Also different:" in person.screen
+
+
+def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
+    from unlatched.compose import Change, Sandbox
+
+    normal = [Change("web", "ports", "not published")]
+    env_change = [Change("web", "env_file", "not read: .env", warning=True)]
+
+    # Blank variables without env_file still get the --env-file tip.
+    person = FakePerson()
+    run._show_changes(
+        person, Sandbox({}, changes=normal), Parsed({}, blank_variables=["API_SECRET"]), Options()
+    )
+    assert "Variables without a value: API_SECRET" in person.screen
+    assert "--env-file" in person.screen
+    assert "Using test values from" not in person.screen
+
+    # When --env-file is given and nothing is blank, confirm it and omit the tip.
+    test_env = tmp_path / "test.env"
+    person = FakePerson()
+    run._show_changes(
+        person, Sandbox({}, changes=env_change + normal), Parsed({}), Options(env_file=test_env)
+    )
+    assert f"Using test values from: {test_env}" in person.screen
+    assert "pass test values with" not in person.screen
+
+    # If startup fails with blank variables and no other warning, blame the blank variables.
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "--- web ---\n")
+    person = FakePerson()
+    run._explain_failure(person, "0123456789ab", normal, blank_variables=["API_SECRET"])
+    assert "Likely cause: variables without a value (API_SECRET)" in person.screen
+    assert "--env-file" in person.screen
+
+    # If the log names a blank variable, blame it even when another warning exists.
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "ERROR: API_SECRET is empty")
+    person = FakePerson()
+    run._explain_failure(
+        person, "0123456789ab", env_change, blank_variables=["API_SECRET", "OTHER"]
+    )
+    assert "Likely cause: variables without a value (API_SECRET)" in person.screen
+    assert "OTHER" not in person.screen.split("Likely cause:")[1]
+
+    # Without blank variables or warnings, stay silent.
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "something failed")
+    person = FakePerson()
+    run._explain_failure(person, "0123456789ab", normal, blank_variables=[])
+    assert "Likely cause" not in person.screen

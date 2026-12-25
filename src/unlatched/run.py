@@ -163,7 +163,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             sandbox.start(run_id, compose, built.copies)
             sandbox.wait_until_ready(run_id, f"http://{public}", entry[0])
         except SandboxError:
-            _explain_failure(person, run_id, built.changes)
+            _explain_failure(person, run_id, built.changes, blank_variables=parsed.blank_variables)
             raise
         logins = [
             # The sandbox version also has the test values from --env-file.
@@ -189,6 +189,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             copies=built.copies,
             self_built={n for n, s in parsed.project["services"].items() if s.get("build")},
             test_values=parsed.test_env.values(),
+            blank_variables=parsed.blank_variables,
         )
         report = test.run(compose_file, preview, started)
         finished = True
@@ -384,6 +385,7 @@ class _Test:
         copies=(),
         self_built=(),
         test_values=(),
+        blank_variables=(),
     ):
         self.person = person
         self.run_id = run_id
@@ -397,6 +399,7 @@ class _Test:
         self.private = private  # what must not be in the help file, with a name for each value
         self.self_built = self_built  # services with `build:` in the compose file
         self.test_values = test_values  # from --env-file
+        self.blank_variables = list(blank_variables)  # variables without a value in the file
         self.copies = copies  # the user's own files that the app can see
         self.changes: list[Change] = []  # what is different from the compose file
         self.explained: list[str] = []  # parts that stopped, and the user knows it
@@ -557,7 +560,7 @@ class _Test:
         if new := [name for name in crashed if name not in self.explained]:
             self.person.show(f"\nCareful: {', '.join(new)} stopped with an error.")
             changes = [c for c in self.changes if c.service in new]
-            _explain_failure(self.person, self.run_id, changes, new)
+            _explain_failure(self.person, self.run_id, changes, new, self.blank_variables)
             self.explained += new
         return crashed
 
@@ -929,11 +932,16 @@ def _show_changes(person: Person, preview: Sandbox, parsed: Parsed, options: Opt
             shown_group = True
             for change in changes:
                 person.show(f"  {change.service}  {change.key}: {change.what}")
+    if options.env_file:
+        person.show(f"\nUsing test values from: {one_line(str(options.env_file))}")
     if parsed.blank_variables:
         person.show(f"\nVariables without a value: {', '.join(parsed.blank_variables)}")
-    if not options.env_file and any(c.key == "env_file" for c in preview.changes):
-        person.show("\nIf the app needs the settings from its env_file, stop here and pass test")
-        person.show("values with --env-file.")
+    needs_env = bool(parsed.blank_variables) or (
+        not options.env_file and any(c.key == "env_file" for c in preview.changes)
+    )
+    if needs_env:
+        person.show("\nIf the app needs those settings, stop here and pass test values with")
+        person.show("--env-file (never your real .env).")
     person.show()
 
 
@@ -1010,12 +1018,28 @@ def _show_other_place(person: Person, own: str) -> None:
 
 
 def _explain_failure(
-    person: Person, run_id: str, changes: list[Change], only: list[str] | None = None
+    person: Person,
+    run_id: str,
+    changes: list[Change],
+    only: list[str] | None = None,
+    blank_variables: Iterable[str] = (),
 ) -> None:
     logs = sandbox.app_logs(run_id, only=only)
     person.show(f"\nThe last messages from the app:\n{logs}")
-    if cause := sandbox.likely_cause(logs, changes):
+    blank = list(blank_variables)
+    named = [name for name in blank if name in logs]
+    if named:
+        person.show(
+            f"\nLikely cause: variables without a value ({', '.join(named)}). "
+            "Pass test values with --env-file."
+        )
+    elif cause := sandbox.likely_cause(logs, changes):
         person.show(f"\nLikely cause: {cause.service}  {cause.key}: {cause.what}")
+    elif blank:
+        person.show(
+            f"\nLikely cause: variables without a value ({', '.join(blank)}). "
+            "Pass test values with --env-file."
+        )
 
 
 def _show_tunnel(person: Person, port: int) -> None:
