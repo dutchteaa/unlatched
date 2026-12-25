@@ -343,14 +343,31 @@ def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
     normal = [Change("web", "ports", "not published")]
     env_change = [Change("web", "env_file", "not read: .env", warning=True)]
 
-    # Blank variables without env_file still get the --env-file tip.
+    # Blank variables without env_file name "these variables".
     person = FakePerson()
     run._show_changes(
         person, Sandbox({}, changes=normal), Parsed({}, blank_variables=["API_SECRET"]), Options()
     )
     assert "Variables without a value: API_SECRET" in person.screen
+    assert "If the app needs these variables," in person.screen
+    assert "those settings" not in person.screen
     assert "--env-file" in person.screen
     assert "Using test values from" not in person.screen
+
+    # env_file alone names "the values of its env_file".
+    person = FakePerson()
+    run._show_changes(person, Sandbox({}, changes=env_change + normal), Parsed({}), Options())
+    assert "If the app needs the values of its env_file," in person.screen
+
+    # Both together name both explicitly.
+    person = FakePerson()
+    run._show_changes(
+        person,
+        Sandbox({}, changes=env_change + normal),
+        Parsed({}, blank_variables=["API_SECRET"]),
+        Options(),
+    )
+    assert "If the app needs the values of its env_file or these variables," in person.screen
 
     # When --env-file is given and nothing is blank, confirm it and omit the tip.
     test_env = tmp_path / "test.env"

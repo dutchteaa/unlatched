@@ -941,11 +941,14 @@ def _show_changes(person: Person, preview: Sandbox, parsed: Parsed, options: Opt
         person.show(f"\nUsing test values from: {one_line(str(options.env_file))}")
     if parsed.blank_variables:
         person.show(f"\nVariables without a value: {', '.join(parsed.blank_variables)}")
-    needs_env = bool(parsed.blank_variables) or (
-        not options.env_file and any(c.key == "env_file" for c in preview.changes)
-    )
-    if needs_env:
-        person.show("\nIf the app needs those settings, stop here and pass test values with")
+    missing = []
+    if not options.env_file and any(c.key == "env_file" for c in preview.changes):
+        missing.append("the values of its env_file")
+    if parsed.blank_variables:
+        missing.append("these variables")
+    if missing:
+        what = " or ".join(missing)
+        person.show(f"\nIf the app needs {what}, stop here and pass test values with")
         person.show("--env-file (never your real .env).")
     person.show()
 
