@@ -519,6 +519,7 @@ class _Test:
             own=visitor.own or "",
             setup_code=code,
             passwords=passwords,
+            kept=self.options.keep,
         )
         if old := self.options.compare:
             report.comparison = compare(

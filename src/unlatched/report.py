@@ -19,7 +19,9 @@ from unlatched.compare import FORMAT, Check, Comparison, Page
 from unlatched.compose import Change, one_line, only_docker_knows
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
+    APP_REFUSES,
     OUR_PASSWORD,
+    UNREADABLE,
     Believed,
     ListingCheck,
     LoggedOutCheck,
@@ -186,7 +188,7 @@ class Report:
     closed: set[Check] = field(default_factory=set)  # checks of the whole app that found nothing
     images: list[dict[str, str]] = field(default_factory=list)  # which version of the app this was
     comparison: Comparison | None = None  # with an earlier report
-    kept: bool = False  # --keep: the sandbox stays running after the report
+    kept: bool = False  # --keep was passed, so don't tell the user to pass it
 
     @property
     def found(self) -> bool:
@@ -242,9 +244,11 @@ def build_report(
     passwords: Iterable[str] = (),
     kept: bool = False,
 ) -> Report:
-    names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
-    # An app chooses its own code, also one that looks like an address.
-    codes = {s: n for s, n in names.items() if s and not s.lower().startswith(("/", "http"))}
+    # `passwords` already passed `private_passwords` with recorded addresses. An app chooses its own
+    # setup code, also one that looks like an address.
+    codes = {password: "<your-password>" for password in passwords if password}
+    if setup_code and not setup_code.lower().startswith(("/", "http")):
+        codes[setup_code] = "<setup-code>"
     stranger = _hide(stranger, codes)
     login = _other_login(others.credential)
     by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
@@ -317,7 +321,15 @@ def build_report(
             *_pages(Check.OTHER_ACCOUNT, others.results, others.closed),
             *_pages(Check.WELL_KNOWN, well_known.results, well_known.closed),
         ],
-        closed=_closed(logged_out, logout, stranger, others, login_headers),
+        closed=_closed(
+            logged_out,
+            logout,
+            stranger,
+            others,
+            login_headers,
+            not_complete=not_complete,
+            crashed=crashed,
+        ),
         images=images,
         kept=kept,
     )
@@ -403,12 +415,22 @@ def _closed(
     stranger: StrangerCheck,
     others: OtherAccountCheck,
     headers: LoginHeaderCheck,
+    *,
+    not_complete: Iterable[str] = (),
+    crashed: Iterable[str] = (),
 ) -> set[Check]:
     """List the checks of the whole app that really asked everything, and found nothing."""
-    asked_all = headers.tried and not headers.unanswered
+    missed = set(not_complete)
+    if APP_REFUSES in missed:
+        # If the app started refusing everything with 403, nothing is proven closed.
+        return set()
+    readable = UNREADABLE not in missed
+    running = not crashed
+    asked_all = headers.tried and not headers.unanswered and readable and running
     closed = {
-        # If the session ended by itself, the logout did not do that.
+        # If the session ended by itself or a part crashed, the logout did not close it.
         Check.LOGOUT: logout.tested
+        and running
         and not (logout.still_open or logout.unanswered or logged_out.session_ended),
         # Only if we tried them all. The one that worked last time can be the last one. If every
         # login works, `no_login` says that.
@@ -416,7 +438,10 @@ def _closed(
         and stranger.tried >= len(COMMON_LOGINS),
         # Only if it was refused. Not finding the page can be our own mistake.
         Check.SIGN_UP: stranger.no_sign_up == REFUSED,
-        Check.SHARING: others.tested and not (others.results or others.unanswered),
+        Check.SHARING: others.tested
+        and readable
+        and running
+        and not (others.results or others.unanswered),
         # Only with our own name. That can be the only one that works.
         Check.LOGIN_HEADER: asked_all and not headers.user and not headers.only_admin,
         Check.LOCAL_HEADER: asked_all and not headers.place,
@@ -701,9 +726,16 @@ def _comparison(comparison: Comparison) -> str:
 
 
 def _app_version(comparison: Comparison) -> str:
-    if comparison.updated:
-        return f"Updated since then: {', '.join(comparison.updated)}"
-    return "This is the same version of the app as then"
+    parts = [
+        f"{label}: {', '.join(names)}"
+        for label, names in (
+            ("Updated since then", comparison.updated),
+            ("Added since then", comparison.added),
+            ("Removed since then", comparison.removed),
+        )
+        if names
+    ]
+    return ". ".join(parts) or "This is the same version of the app as then"
 
 
 def _short_lists(comparison: Comparison) -> list[tuple[str, list[str]]]:
@@ -811,18 +843,27 @@ def to_markdown(report: Report) -> str:
     report = _change_texts(report, lambda text, _: one_line(text))
     lines = [f"# unlatched report: {_code(report.app)}", "", _plain(report.created), ""]
     lines += [f"**{_plain(_conclusion(report))}**", ""]
-    if report.comparison:
-        lines += [_plain(f"{_comparison(report.comparison)}. {_app_version(report.comparison)}.")]
+    comparison = report.comparison
+    if comparison:
+        lines += [_plain(f"{_comparison(comparison)}. {_app_version(comparison)}.")]
         lines += [""]
         for title, findings in [
-            ("New", [_one_line(finding) for finding in report.comparison.new]),
-            *_short_lists(report.comparison),
+            ("New", [_one_line(finding) for finding in comparison.new]),
+            *_short_lists(comparison),
         ]:
             if findings:
                 lines += [f"{title}:", "", *(f"- {_code(line)}" for line in findings), ""]
     for finding in report.findings:
         heading = f"## {finding.verdict.value.capitalize()}: {_plain(finding.title)}"
         lines += [heading, "", _plain(finding.why), ""]
+        if comparison:
+            new_paths = {
+                path for new in comparison.new if new.check == finding.check for path in new.paths
+            } & set(finding.paths)
+            if new_paths and finding.check in comparison.not_done:
+                lines += [NOT_DONE_BEFORE, ""]
+            elif new_paths & comparison.unknown:
+                lines += [NOT_ASKED_BEFORE, ""]
         lines += [f"What we saw: {_code(finding.reason)}", ""]
         lines += [f"- {_code(path)}" for path in finding.paths]
         if finding.curl:

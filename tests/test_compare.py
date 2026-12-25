@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from test_report import (
@@ -18,10 +19,13 @@ from test_report import (
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED
 from unlatched.classify import Verdict
-from unlatched.compare import ReportError, compare, load_report, place
+from unlatched.compare import OLD_PACKED, Check, ReportError, compare, load_report, place
 from unlatched.replay import (
-    PACKED_TWICE,
+    APP_REFUSES,
+    APP_SILENT,
+    LOGIN_ENDED,
     PROXY_STOPPED,
+    UNREADABLE,
     ListingCheck,
     LoginHeaderCheck,
     LogoutCheck,
@@ -270,10 +274,15 @@ def test_a_check_that_the_earlier_run_did_not_have_is_not_blamed_on_an_update(sa
     text = to_text(compared(load_report(path), report([FINE], login_headers=headers)))
     assert "NEW, CONFIRMED: Anyone can say that they are you" in text
     assert blamed in text
+    assert blamed in to_markdown(compared(load_report(path), report([FINE], login_headers=headers)))
     # The other checks were there, also for the same address.
     text = to_text(compared(load_report(path), report([FINE], logout=logout)))
     assert "NEW, CONFIRMED: You stay logged in" in text
     assert blamed not in text
+    assert blamed not in to_markdown(compared(load_report(path), report([FINE], logout=logout)))
+    # An old finding that stayed the same gets no warning in Markdown, even after a crash.
+    crashed_same = saved(report([FINE], logout=logout, crashed=["db"]))
+    assert blamed not in to_markdown(compared(crashed_same, report([FINE], logout=logout)))
     both = to_text(
         compared(load_report(path), report([FINE], logout=logout, login_headers=headers))
     )
@@ -345,12 +354,14 @@ def test_checks_that_the_earlier_run_did_not_finish_are_not_blamed_on_an_update(
     for new in (login, sign_up):
         assert blamed not in to_text(compared(crashed, new))
 
-    # Packed-twice pages hide our test text from sharing and header checks, not from logout/login.
-    packed = saved(report([FINE], stranger=CLOSED, others=others(), not_complete=[PACKED_TWICE]))
-    for new in (sharing, user_header, local_header):
-        assert blamed in to_text(compared(packed, new))
-    for new in (logout, login, sign_up):
-        assert blamed not in to_text(compared(packed, new))
+    # Unreadable pages (both 0.4.0 UNREADABLE and 0.3.0 OLD_PACKED) hide our test text from
+    # sharing and header checks, not from logout/login/sign-up.
+    for reason in (UNREADABLE, OLD_PACKED):
+        packed = saved(report([FINE], stranger=CLOSED, others=others(), not_complete=[reason]))
+        for new in (sharing, user_header, local_header):
+            assert blamed in to_text(compared(packed, new))
+        for new in (logout, login, sign_up):
+            assert blamed not in to_text(compared(packed, new))
 
     # A complete earlier run that skipped individual checks warns for those checks only.
     partial = saved(
@@ -366,8 +377,26 @@ def test_checks_that_the_earlier_run_did_not_finish_are_not_blamed_on_an_update(
         assert blamed not in to_text(compared(partial, new))
 
     # Edge cases: session ended before logout, every login worked, no login page.
-    ended = saved(report([FINE], session_ended=True))
+    ended = saved(report([FINE], session_ended=True, logout=LogoutCheck(not_tested=LOGIN_ENDED)))
     assert blamed in to_text(compared(ended, logout))
+    ended_closed = saved(report([FINE], session_ended=True))
+    assert blamed in to_text(compared(ended_closed, logout))
+    # If the app stopped answering or started refusing everything, any check can look closed.
+    for reason in (APP_SILENT, APP_REFUSES):
+        broken = saved(report([FINE], stranger=CLOSED, others=others(), not_complete=[reason]))
+        for new in all_cases:
+            assert blamed in to_text(compared(broken, new))
+    # In the other direction, a 403 ban makes every refusal suspect, so nothing is marked closed.
+    banned_now = report([FINE], stranger=CLOSED, others=others(), not_complete=[APP_REFUSES])
+    assert banned_now.closed == set()
+    # Unreadable pages or a crash in this run never mark private-page findings gone either.
+    unreadable_now = report([FINE], stranger=CLOSED, others=others(), not_complete=[UNREADABLE])
+    assert {Check.SHARING, Check.LOGIN_HEADER, Check.LOCAL_HEADER}.isdisjoint(unreadable_now.closed)
+    assert Check.LOGOUT in unreadable_now.closed
+    crashed_now = report([FINE], stranger=CLOSED, others=others(), crashed=["db"])
+    assert {Check.LOGOUT, Check.SHARING, Check.LOGIN_HEADER, Check.LOCAL_HEADER}.isdisjoint(
+        crashed_now.closed
+    )
     every = saved(
         report(
             [FINE],
@@ -394,6 +423,24 @@ def test_checks_that_the_earlier_run_did_not_finish_are_not_blamed_on_an_update(
         )
     )
     assert blamed not in to_text(compared(no_signup_page, sign_up))
+
+
+def test_a_030_report_with_the_old_packed_twice_text_still_warns(tmp_path):
+    blamed = "The earlier run did not do this test"
+    data = json.loads((Path(__file__).parent / "data" / "leaky-report.json").read_text())
+    data["findings"] = []
+    data["other_accounts"] = "could not open any of the 3 private pages with our test text"
+    data["login_by_header"] = "not accepted"
+    data["not_complete"] = [OLD_PACKED]
+    old_file = tmp_path / "old-030.json"
+    old_file.write_text(json.dumps(data))
+    old = load_report(old_file)
+
+    sharing = report([FINE], others=others(result("/notes/1", REVIEW, "came across it")))
+    for new in (sharing, with_headers(user=REMOTE_USER), with_headers(place=FROM_HERE)):
+        assert blamed in to_text(compared(old, new))
+    logout = report([FINE], logout=LogoutCheck(tested=1, still_open=["/me"]))
+    assert blamed not in to_text(compared(old, logout))
 
 
 def test_everything_is_new_after_a_clean_report(saved):
@@ -444,16 +491,18 @@ def test_nothing_new_is_not_the_same_as_nothing_found(saved):
     assert "--keep" in to_text(report([LEAK]))
 
 
-def test_a_new_finding_on_an_address_that_was_not_tested_before_says_so(saved):
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_new_finding_on_an_address_that_was_not_tested_before_says_so(saved, write):
     fresh = result("/fresh", CONFIRMED, "x")
     was_closed = compared(saved(report([result("/fresh", PROTECTED)])), report([fresh]))
-    assert "earlier run did not test" not in " ".join(to_text(was_closed).split())
+    assert "earlier run did not test" not in " ".join(write(was_closed).split())
     unknown = compared(saved(report([FINE])), report([fresh]))
-    assert "earlier run did not test" in " ".join(to_text(unknown).split())
+    assert "earlier run did not test" in " ".join(write(unknown).split())
 
 
 IMAGES = [{"service": "web", "image": "app:latest", "digest": "sha256:1"}]
 NEWER = [{"service": "web", "image": "app:latest", "digest": "sha256:2"}]
+WORKER = {"service": "worker", "image": "worker:1", "digest": "sha256:3"}
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
@@ -462,6 +511,16 @@ def test_the_report_says_if_the_app_itself_changed(saved, write):
     assert "same version of the app" in write(compared(old, report([FINE], images=IMAGES)))
     text = write(compared(old, report([FINE], images=NEWER)))
     assert "Updated since then: web" in text
+    added = write(compared(old, report([FINE], images=[*IMAGES, WORKER])))
+    assert "Added since then: worker" in added
+    assert "Updated since then" not in added
+    removed = write(
+        compared(saved(report([FINE], images=[*IMAGES, WORKER])), report([FINE], images=IMAGES))
+    )
+    assert "Removed since then: worker" in removed
+    assert "Updated since then" not in removed
+    both = " ".join(write(compared(old, report([FINE], images=[*NEWER, WORKER]))).split())
+    assert "Updated since then: web. Added since then: worker" in both
 
 
 # --- Reading an earlier report ----------------------------------------------
