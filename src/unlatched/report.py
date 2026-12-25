@@ -811,7 +811,7 @@ def _wrap(text: str, indent: str = "") -> str:
 
 def to_markdown(report: Report) -> str:
     report = _change_texts(report, lambda text, _: one_line(text))
-    lines = [f"# unlatched report: {_code(report.app)}", "", f"{report.created}", ""]
+    lines = [f"# unlatched report: {_code(report.app)}", "", _plain(report.created), ""]
     lines += [f"**{_plain(_conclusion(report))}**", ""]
     if report.comparison:
         lines += [_plain(f"{_comparison(report.comparison)}. {_app_version(report.comparison)}.")]
@@ -823,7 +823,8 @@ def to_markdown(report: Report) -> str:
             if findings:
                 lines += [f"{title}:", "", *(f"- {_code(line)}" for line in findings), ""]
     for finding in report.findings:
-        lines += [f"## {finding.verdict.value.capitalize()}: {finding.title}", "", finding.why, ""]
+        heading = f"## {finding.verdict.value.capitalize()}: {_plain(finding.title)}"
+        lines += [heading, "", _plain(finding.why), ""]
         lines += [f"What we saw: {_code(finding.reason)}", ""]
         lines += [f"- {_code(path)}" for path in finding.paths]
         if finding.curl:
@@ -849,8 +850,11 @@ def _code(text: str) -> str:
 
 
 def _plain(text: str) -> str:
-    """Keep links, pictures and HTML in a text of the app from working."""
-    return re.sub(r"([\\`\[\]<])", r"\\\1", text)
+    """Keep links, bold, pictures and HTML in a text of the app from working."""
+    text = re.sub(r"([\\`\[\]<>*_~@#])", r"\\\1", text)
+    # GitHub turns bare addresses into clickable links too.
+    text = re.sub(r"(?<![a-z0-9])(https?)(://[^\s/]*\.)", r"\1\\\2", text, flags=re.I)
+    return re.sub(r"(?<![a-z0-9])(www)(\.[^\s/])", r"\1\\\2", text, flags=re.I)
 
 
 def to_json(report: Report) -> str:
