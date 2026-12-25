@@ -285,6 +285,7 @@ def test_report_shows_readable_name_while_docker_only_gets_the_id(tmp_path, monk
     monkeypatch.setattr(sandbox, "start", fake_start)
     monkeypatch.setattr(sandbox, "wait_until_ready", lambda *args, **kw: None)
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "")
+    monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [])
     monkeypatch.setattr(sandbox, "crashed_services", lambda run_id: [])
     monkeypatch.setattr(sandbox, "cleanup", lambda run_id: None)
     monkeypatch.setattr(run, "ignore_signals", lambda: None)

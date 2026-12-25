@@ -59,6 +59,7 @@ def docker_calls(monkeypatch, tmp_path):
     monkeypatch.setattr(sandbox, "has_image", lambda image: False)
     monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: True)
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "a log")
+    monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [])
     monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
     monkeypatch.setattr(run, "ignore_signals", lambda: None)
     monkeypatch.setattr(run, "Parts", lambda *args, **_: parts("localhost:3000"))

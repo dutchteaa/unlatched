@@ -170,7 +170,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         logins = [
             # The sandbox version also has the test values from --env-file.
             *automatic.logins_from_compose(built.compose),
-            *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
+            *automatic.find_logins(run_id, entry[0]),
         ]
         project_name = parsed.project.get("name") or ""
         images = {

@@ -67,6 +67,33 @@ COMMON_LOGINS = [
     ("admin", "changeme"),
     ("admin@example.com", "changeme"),
 ]
+# The names of a database, a mail server and the like. Their logins are never for the app.
+NOT_THE_APP = r"DB|DATABASE|MYSQL|MARIADB|POSTGRES|PG|MONGO|REDIS|SMTP|RABBIT|S3|MINIO|LDAP"
+OTHER_SERVER = re.compile(rf"(?<![a-z])(?:{NOT_THE_APP}|MAIL)", re.I)
+# How such a login looks in a log: `DB_ROOT_PASSWORD=`, `"smtp_password":`, `Mail login: `.
+OTHER_LOGIN = re.compile(
+    rf"{OTHER_SERVER.pattern}\w{{0,30}}[ -]?(?:pass(?:word)?|pwd|login|email)\b"
+    r"[\"']?\s*(?:[:=]|is\b)",
+    re.I,
+)
+# A name in a log. It is not the start of an address, such as `http://` or `localhost:3000`.
+NAME = r"[\"'`]?(\w[\w.@-]*+)(?!://|:\d{2,5}\b)"
+USER = re.compile(rf"\buser(?:name)?\b\W+(?:is\W+)?{NAME}", re.I)
+EMAIL = re.compile(rf"(?<![a-z])(?:email|login)\s*[:=]\s*{NAME}", re.I)
+NOT_A_NAME = re.compile(
+    r"password|name|with|is|created|initialized|account|login|email|localhost|\d+(\.\d+)+"
+    r"|not|none|null|true|false|enabled|disabled",
+    re.I,
+)
+# The password comes after `:` or `=`, or else after "is".
+SECRET = r"\s*[\"'`]?([^\s\"'`]{6,})"
+PASSWORD = re.compile(rf"password\b.*?[:=]{SECRET}", re.I)
+PASSWORD_IS = re.compile(rf"password\b.*?\bis\b{SECRET}", re.I)
+PASS = re.compile(rf"(?<![a-z])(?:pass|pwd)\s*[:=]{SECRET}", re.I)
+NOT_A_SECRET = re.compile(
+    r"\([^)]*\)|<[^>]*>|\[[^\]]*\]|(.)\1{5,}|hidden|redacted|masked|requested|enabled|disabled",
+    re.I,
+)
 PROXY_SETTINGS = [
     name
     for kind in ("HTTP", "HTTPS", "FTP", "ALL", "NO")
@@ -116,14 +143,11 @@ def download_packages(packages: dict[str, str] | None = None) -> Path:
 
 def logins_from_compose(project: dict) -> list[tuple[str, str]]:
     """Find the first login that many apps let you set in the compose file."""
-    not_the_app = (
-        r"DB|DATABASE|MYSQL|MARIADB|POSTGRES|PG|MONGO|REDIS|SMTP|MAIL_|RABBIT|S3|MINIO|LDAP"
-    )
     logins = []
     for service in project["services"].values():
         users, passwords = [], []
         for key, value in (service.get("environment") or {}).items():
-            if not value or re.search(rf"(^|_)({not_the_app})", key.upper()):
+            if not value or re.search(rf"(^|_)({NOT_THE_APP}|MAIL_)", key.upper()):
                 continue
             value = str(value).replace("$$", "$")
             if re.search(r"PASS(WORD)?$", key.upper()):
@@ -134,39 +158,43 @@ def logins_from_compose(project: dict) -> list[tuple[str, str]]:
     return logins[:4]
 
 
+def find_logins(run_id: str, entry: str) -> list[tuple[str, str]]:
+    """Look for logins in the logs of the app. `entry` is the service that we open."""
+    logins = []
+    for container, service in sandbox.app_containers(run_id):
+        # People can also test a mail app, or a web page for a database.
+        if service == entry or not OTHER_SERVER.search(service):
+            logins += logins_from_logs(sandbox.container_log(container, lines=300))
+    return list(dict.fromkeys(logins))
+
+
 def logins_from_logs(logs: str) -> list[tuple[str, str]]:
-    """Find the password that some apps make up at the first start and print in their log."""
-    other = (
-        r"(^|[^a-z])(db|database|mysql|mariadb|postgres\w*|mongo\w*|redis|smtp|mail\w*)([^a-z]|$)"
-    )
-    not_user = r"password|name|with|is|created|initialized|account|login|email"
-    not_secret = r"\([^)]*\)|<[^>]*>|\[[^\]]*\]|(.)\1{5,}|hidden|redacted|masked|none|null|empty"
-    user_re = re.compile(
-        r"(?<![a-z])(?:user(?:name)?\W+(?:is\W+)?|(?:email|login)\s*[:=]\s*[\"'`]?)([\w.@-]+)",
-        re.I,
-    )
-    keys = (r"password\b.*?[:=]", r"password\b.*?\bis\b", r"(?:pass|pwd)\s*[:=]")
-    secret_res = [re.compile(rf"(?<![a-z])(?:{k})\s*[\"'`]?([^\s\"'`]{{6,}})", re.I) for k in keys]
-    lines = [line[:1000] for line in logs.splitlines()]
-    logins, user, seen_user, skip = [], "admin", False, False
-    for index, line in enumerate(lines):
-        if section := re.fullmatch(r"---\s*(.+?)\s*---", line.strip()):
-            user, seen_user, skip = "admin", False, bool(re.search(other, section[1], re.I))
-            continue
-        if skip or re.search(r"\bpassword\s+reset\b", line, re.I):
-            continue
-        if (named := user_re.search(line)) and not re.fullmatch(not_user, named[1], re.I):
-            user, seen_user = named[1], True
-        secret = next((m[1] for p in secret_res if (m := p.search(line))), None)
-        if secret and not re.fullmatch(not_secret, secret, re.I):
-            account = user
-            if not seen_user and index + 1 < len(lines):
-                nxt = lines[index + 1]
-                if not re.fullmatch(r"---\s*.+\s*---", nxt.strip()) and (m := user_re.search(nxt)):
-                    if not re.fullmatch(not_user, m[1], re.I):
-                        account = m[1]
-            logins.append((account, secret))
-    return logins[-4:]
+    """Find the password that some apps make up at the first start, in the log of one container."""
+    sure, others = [], []
+    user, latest = "admin", ""
+    # The patterns are slow with a very long line.
+    lines = [OTHER_LOGIN.sub("", line[:1000]) for line in logs.splitlines()]
+    for line, after in zip(lines, [*lines[1:], ""], strict=False):
+        if named := _find(USER, line, NOT_A_NAME):
+            user = latest = named
+        else:
+            latest = _find(EMAIL, line, NOT_A_NAME) or latest
+        # Without a name so far, it can be on the next line.
+        name = latest or _find(USER, after, NOT_A_NAME) or _find(EMAIL, after, NOT_A_NAME) or user
+        found = PASSWORD if PASSWORD.search(line) else PASSWORD_IS
+        if secret := _find(found, line, NOT_A_SECRET):
+            # An email address or the next line can be about something else, so try both names.
+            sure += [(name, secret), (user, secret)]
+        elif secret := _find(PASS, line, NOT_A_SECRET):
+            # "Pass" is used for many things, so here the whole line has to be about the app.
+            if not OTHER_SERVER.search(line.partition(secret)[0]):
+                others.append((name, secret))
+    return list(dict.fromkeys(sure[-8:] + others[-4:]))
+
+
+def _find(pattern: re.Pattern, line: str, wrong: re.Pattern) -> str:
+    found = pattern.search(line)
+    return found[1] if found and not wrong.fullmatch(found[1]) else ""
 
 
 @dataclass(frozen=True)
