@@ -590,10 +590,6 @@ HTML = {**OURS, "Content-Type": "text/html; charset=utf-8"}
         (HTML, '<!doctype html><meta http-equiv="refresh" content="5"><h1>Wird gestartet...</h1>'),
         (HTML, "<!doctype html><meta content='3; url=/' http-equiv=Refresh><p>Bezig...</p>"),
         ({**HTML, "Refresh": "5"}, "<!doctype html><p>Cargando...</p>"),
-        (
-            HTML,
-            "<!doctype html><p>...</p><script>setTimeout(() => location.reload(), 2000)</script>",
-        ),
     ],
 )
 def test_a_start_page_that_reloads_itself_is_waited_for(wait, headers, body):
@@ -612,15 +608,21 @@ def test_a_start_page_that_reloads_itself_is_waited_for(wait, headers, body):
         # A page with a form or a link is already usable, even if it refreshes itself.
         (HTML, '<!doctype html><meta http-equiv="refresh" content="30"><a href="/login">Hi</a>'),
         (HTML, '<!doctype html><meta http-equiv="refresh" content="30"><form></form>'),
-        # An SPA shell with an external script and no refresh is ready at once.
+        # An SPA shell or inline script without a Refresh header/meta is ready at once.
         (HTML, '<!doctype html><div id="app"></div><script src="/app.js"></script>'),
+        (
+            HTML,
+            "<!doctype html><p>...</p><script>setTimeout(() => location.reload(), 2000)</script>",
+        ),
         # Plain text or JSON is never mistaken for a reloading HTML page.
         ({**OURS, "Content-Type": "text/plain"}, '<meta http-equiv="refresh" content="5">'),
     ],
 )
 def test_a_normal_start_page_is_ready_at_once(wait, headers, body):
     messages = []
-    assert wait((200, headers, body), tell=messages.append) == [request_value("s3cret")]
+    assert wait((200, headers, body), timeout=0.4, tell=messages.append) == [
+        request_value("s3cret")
+    ]
     assert messages == []
 
 

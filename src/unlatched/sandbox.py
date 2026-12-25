@@ -665,17 +665,13 @@ def _peek_html(response: httpx.Response) -> str | None:
 def _reloads_itself(value: str) -> bool:
     """Tell if a Refresh value reloads `/` instead of sending the browser somewhere else."""
     match = re.fullmatch(
-        r"\s*(\d+(?:\.\d+)?)\s*(?:;\s*(?:url\s*=\s*)?['\"]?([^'\";\s]*)['\"]?)?\s*",
-        value,
-        re.I,
+        r"\s*\d+(?:\.\d+)?\s*(?:;\s*(?:url\s*=\s*)?['\"]?([^'\";\s]*)['\"]?)?\s*", value, re.I
     )
-    if not match:
-        return False
-    return (match[2] or "") in ("", "/", ".", "./")
+    return bool(match and (match[1] or "") in ("", "/", ".", "./"))
 
 
 def _is_reloading_page(body: str, refresh_header: str = "") -> bool:
-    """Tell if this page only reloads itself, with no form and no link."""
+    """Tell if this page only reloads itself (Refresh header or meta tag), with no form or link."""
     cleaned = re.sub(r"<!--.*?-->", "", body, flags=re.S)
     if re.search(r"<(?:form|input|a\b[^<>]*\bhref\s*=)", cleaned, re.I):
         return False
@@ -686,13 +682,6 @@ def _is_reloading_page(body: str, refresh_header: str = "") -> bool:
             content = re.search(r"""\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", tag, re.I)
             if content and _reloads_itself(content[1] or content[2] or content[3]):
                 return True
-    if not re.search(r"<script\b[^<>]*\bsrc\s*=", cleaned, re.I):
-        # A tiny boot page without external scripts can also reload itself in JavaScript.
-        scripts = " ".join(re.findall(r"<script\b[^<>]*>(.*?)</script>", cleaned, re.I | re.S))
-        if re.search(r"\b(?:setTimeout|setInterval)\b", scripts) and re.search(
-            r"\blocation\.reload\s*\(", scripts
-        ):
-            return True
     return False
 
 
