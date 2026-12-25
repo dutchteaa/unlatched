@@ -170,7 +170,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         logins = [
             # The sandbox version also has the test values from --env-file.
             *automatic.logins_from_compose(built.compose),
-            *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
+            *automatic.find_logins(run_id, entry[0]),
         ]
         project_name = parsed.project.get("name") or ""
         images = {
@@ -1141,9 +1141,15 @@ def _explain_failure(
     logs = sandbox.app_logs(run_id, only=only)
     person.show(f"\nThe last messages from the app:\n{logs}")
     blank = list(blank_variables)
-    # Match whole variable names only, so `PORT` does not match `IMPORT` or `DB` match `DBG`.
-    named = [name for name in blank if re.search(rf"\b{re.escape(name)}\b", logs)]
-    if named:
+    # Names such as DEBUG and HOST are normal words in a log, so the line has to say what is wrong.
+    wrong = re.compile(
+        r"missing|empty|undefined|unset|required|not (set|defined)|must|no value", re.I
+    )
+    lines = [line for line in logs.splitlines() if wrong.search(line)]
+    # Match whole variable names only, so `PORT` does not match `IMPORT` or `DB` match `DBG`. And
+    # `[DEBUG]` is the kind of message.
+    named = [n for n in blank if re.search(rf"(?<!\[)\b{re.escape(n)}\b", "\n".join(lines))]
+    if named and not sandbox.causes_in_log(logs, changes):
         person.show(
             f"\nLikely cause: variables without a value ({', '.join(named)}). "
             "Pass test values with --env-file."

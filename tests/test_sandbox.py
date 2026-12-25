@@ -509,6 +509,8 @@ class Listener:
                 more = len(listener.answers) > 1
                 answer = listener.answers.pop(0) if more else listener.answers[0]
                 status, headers = answer[:2]
+                if status is None:  # say nothing at all, and hang up
+                    return
                 body = answer[2] if len(answer) > 2 else b""
                 if isinstance(body, str):
                     body = body.encode()
@@ -581,6 +583,19 @@ def test_an_app_that_always_gives_500_on_start_still_goes_on(wait, monkeypatch):
 def test_an_app_that_stops_answering_after_500_is_not_ready(wait):
     with pytest.raises(SandboxError, match="did not answer"):
         wait((500, OURS), NOT_YET, timeout=1)
+
+
+@pytest.mark.parametrize("first", [(500, OURS), (200, "reloads")])
+def test_an_app_that_is_too_slow_at_the_last_try_is_still_tested(wait, first):
+    # It works, so one lost answer may not stop the run. An app that is gone gives a 502.
+    if first[1] == "reloads":
+        first = 200, HTML, '<meta http-equiv="refresh" content="5"><p>...</p>'
+    assert len(wait(first, (None, {}), timeout=1)) > 1
+
+
+def test_an_app_that_never_says_anything_is_not_ready(wait):
+    with pytest.raises(SandboxError, match="did not answer"):
+        wait((None, {}), timeout=1)
 
 
 HTML = {**OURS, "Content-Type": "text/html; charset=utf-8"}

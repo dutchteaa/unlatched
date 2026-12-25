@@ -302,7 +302,8 @@ def build_report(
     elif logout.still_open:
         after = "the old session still works"
     else:
-        after = f"the old session stopped working ({logout.tested} pages tested)"
+        pages = "page" if logout.tested == 1 else "pages"
+        after = f"the old session stopped working ({logout.tested} {pages} tested)"
     report = Report(
         app=app,
         created=f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
@@ -709,11 +710,16 @@ def _details(report: Report) -> list[str]:
         report.verdicts[verdict]
         for verdict in (Verdict.PROTECTED, Verdict.REVIEW, Verdict.CONFIRMED)
     )
-    mostly_live = report.skipped[LIVE] > 0 and private <= 4
-    if report.skipped[CHANGES] + report.skipped[LIVE] > report.tested or mostly_live:
+    if report.skipped[CHANGES] + report.skipped[LIVE] > report.tested:
         lines.append(
             "Careful: this app mostly uses live connections or requests that can change something, "
             "and we don't repeat those. So this run only tested a small part of the app"
+        )
+    # The number of live requests only tells how long the run took, so it doesn't count here.
+    elif report.skipped[LIVE] and private <= 2:
+        lines.append(
+            "Careful: this app uses live connections, which we don't test, and we found at most 2 "
+            "private pages. So maybe this run only tested a small part of the app"
         )
     if report.too_little:
         advice = (
