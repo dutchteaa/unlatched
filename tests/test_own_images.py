@@ -151,7 +151,7 @@ def test_top_level_project_name_is_used_for_the_image_name(tmp_path, monkeypatch
     assert ["docker", "image", "inspect", "customname-web"] in calls
 
 
-def test_build_together_with_image_stays_as_before(tmp_path, monkeypatch):
+def test_build_together_with_image_warns_without_refusing(tmp_path, monkeypatch):
     path = compose_file(tmp_path, "myapp")
     project = {
         "name": "myapp",
@@ -172,8 +172,18 @@ def test_build_together_with_image_stays_as_before(tmp_path, monkeypatch):
         built=parsed.built,
     )
     assert built.compose["services"]["web"]["image"] == "example/web:1"
+    assert "build" not in built.compose["services"]["web"]
     [build_change] = [c for c in built.changes if c.key == "build"]
-    assert build_change.what == "removed"
+    assert build_change.warning
+    assert "`example/web:1`" in build_change.what
+    assert "docker compose build" in build_change.what
+    # The user sees this under the behavior warnings before confirming.
+    person = FakePerson(agree=False)
+    with pytest.raises(KeyboardInterrupt):
+        run_app(path, person)
+    assert "Can change how the app behaves:" in person.screen
+    assert "`example/web:1`" in person.screen
+    assert "someone else's image" in person.screen
 
 
 def test_several_services_of_which_one_is_built(tmp_path, monkeypatch):

@@ -65,7 +65,7 @@ COPIED_KEYS = (
     "ulimits",
 )
 # These get their own handling below, so they are not reported as "any other key".
-HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file")
+HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file", "build")
 HOST_POWER_KEYS = ("privileged", "cap_add", "devices", "device_cgroup_rules", "use_api_socket")
 HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
 
@@ -409,21 +409,33 @@ def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> 
         changes.append(Change(name, "container_name", "kept as a hostname only"))
     if set(service.get("networks") or {}) - {"default"}:
         changes.append(Change(name, "networks", "replaced by one isolated network"))
-    if built is not None and service.get("build"):
-        when = f" on {built.date}" if built.date else ""
-        changes.append(
-            Change(
-                name,
-                "build",
-                f"uses the image `{built.name}` that you built{when}. Everything that your "
-                "Dockerfile copied or set is in it, so maybe also your .env. Build it again if "
-                "you changed something",
+    if service.get("build"):
+        if built is not None:
+            when = f" on {built.date}" if built.date else ""
+            changes.append(
+                Change(
+                    name,
+                    "build",
+                    f"uses the image `{built.name}` that you built{when}. Everything that your "
+                    "Dockerfile copied or set is in it, so maybe also your .env. Build it again "
+                    "if you changed something",
+                )
             )
-        )
+        else:
+            # Many projects publish their image and also keep `build:` in the same file, so we
+            # don't refuse. Warn clearly in case the name is only meant for a local build.
+            changes.append(
+                Change(
+                    name,
+                    "build",
+                    f"not built; downloads `{service['image']}` if it is not on this computer "
+                    "yet. If you build it yourself, run `docker compose build` first so Docker "
+                    "doesn't download someone else's image with that name",
+                    warning=True,
+                )
+            )
     for key, value in service.items():
         if key in COPIED_KEYS or key in HANDLED_KEYS or not value:
-            continue
-        if key == "build" and built is not None:
             continue
         changes.append(Change(name, key, "removed", host_power=_gives_power(key, value)))
     return changes

@@ -403,10 +403,18 @@ def test_build_without_image_stops(build):
         build({"image": None, "build": {"context": "."}})
 
 
-def test_build_next_to_an_image_is_dropped(build):
+def test_build_next_to_an_image_warns_about_downloading(build):
     sandbox = build({"build": {"context": "."}})
     assert "build" not in web(sandbox)
-    assert change(sandbox, "build").what == "removed"
+    found = change(sandbox, "build")
+    assert found.warning
+    assert not found.host_power
+    assert "`app:1`" in found.what
+    assert "docker compose build" in found.what
+    assert "someone else's image" in found.what
+    # Without `build:`, a normal image does not get this warning.
+    plain = build()
+    assert not any(c.key == "build" or c.warning for c in plain.changes)
 
 
 def test_a_built_image_lists_its_date_and_env_warning(folder, tmp_path):
