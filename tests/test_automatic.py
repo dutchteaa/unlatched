@@ -1234,17 +1234,37 @@ def test_captcha_is_detected_and_normal_forms_are_not(fields, widget, expected):
     assert visitor.has_captcha() is expected
 
 
-def test_sign_up_stops_without_submitting_when_a_captcha_is_present():
+def test_fill_leaves_captcha_field_empty():
+    filled = {}
+    visitor = object.__new__(browser.Visitor)
+    visitor.setup_code, visitor.password, visitor.user, visitor.taken = "", "p", "me", set()
+
+    def control(name):
+        return SimpleNamespace(fill=lambda value, timeout: filled.update({name: value}))
+
+    infos = field("user"), field("password", "password"), field("What is 4 + 3? captcha")
+    visitor.fields = lambda root: [(info, control(info["name"])) for info in infos]
+    visitor.fill(None, "text")
+    assert filled == {"user": "me", "password": "p"}
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_sign_up_still_sends_form_with_captcha_and_uses_it_only_as_reason(accepted):
     submitted = []
     visitor = object.__new__(browser.Visitor)
     visitor.base = "http://127.0.0.1:1"
-    visitor.page = SimpleNamespace(url="http://127.0.0.1:1/register", evaluate=lambda _: False)
+    visitor.page = SimpleNamespace(
+        url="http://127.0.0.1:1/register", evaluate=lambda _: False, locator=lambda _: "body"
+    )
     visitor.go_to_sign_up = lambda: True
     visitor.fields = lambda root=None: [(field("What is 4 + 3? captcha"), None)]
+    visitor.look = lambda page: ("/register", "Sign up")
+    visitor.lines = lambda: ["Sign up"]
     visitor.fill_and_send = lambda root: submitted.append(root)
-    assert visitor.sign_up() is False
+    visitor.got_in = lambda: accepted
+    assert visitor.sign_up() is accepted
     assert visitor.saw_captcha is True
-    assert submitted == []
+    assert submitted == ["body"]
 
 
 def test_open_tracks_whether_the_app_only_answered_with_errors():

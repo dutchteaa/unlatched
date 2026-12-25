@@ -746,7 +746,7 @@ class Visitor:
             first = None
         for info, field in fields:
             kind, name = info["kind"], info["name"].lower()
-            if not info["visible"] or info["search"]:
+            if not info["visible"] or info["search"] or CAPTCHA_FIELD.search(name):
                 continue
             with suppress(Exception):
                 if info is first:
@@ -1271,13 +1271,13 @@ class Visitor:
         if self.sign_up():
             return "created an account"
         # That can have been a setup page, which leads to the sign-up page.
-        if self.tried_sign_up and not self.saw_captcha and not self.wants_email_verification:
+        if self.tried_sign_up and not self.wants_email_verification:
             self.wait_for_restart()
             if self.sign_up():
                 return "created an account"
         for user in dict.fromkeys([*self.names, self.user, self.email]):
             # Some apps ask to log in after signing up. Without a sign-up this can't work.
-            if self.tried_sign_up and not self.saw_captcha and self.log_in(user, self.password):
+            if self.tried_sign_up and self.log_in(user, self.password):
                 return "created an account and logged in"
         return None
 
@@ -1447,8 +1447,9 @@ class Visitor:
         self.sign_up_page = self.here()
         for _ in range(8):  # some apps have a setup with several pages
             if self.has_captcha():
+                # Never solve a captcha, and leave its field empty. Still send the form, because
+                # a captcha badge or optional field may not block sign-up in the sandbox.
                 self.saw_captcha = True
-                return False
             before = self.look(self.page), self.page.url
             before_lines = self.lines()
             root = self.form_with_password() if self.passwords() else self.page.locator("body")
