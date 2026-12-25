@@ -554,6 +554,12 @@ def _conclusion(report: Report) -> str:
             f"Nothing found in the {report.tested} requests we tested, but the test is not "
             f"complete: {why}."
         )
+    if other := [*report.well_known_only_ports, *report.untested_ports]:
+        what = "another port was" if len(other) == 1 else "other ports were"
+        return (
+            f"Nothing found in the {report.tested} requests we tested, but {what} not tested: "
+            f"{_first(other)}."
+        )
     return f"Nothing found in the {report.tested} requests we tested."
 
 
@@ -790,7 +796,7 @@ def _wrap(text: str, indent: str = "") -> str:
 def to_markdown(report: Report) -> str:
     report = _change_texts(report, lambda text, _: one_line(text))
     lines = [f"# unlatched report: {_code(report.app)}", "", f"{report.created}", ""]
-    lines += [f"**{_conclusion(report)}**", ""]
+    lines += [f"**{_plain(_conclusion(report))}**", ""]
     if report.comparison:
         lines += [_plain(f"{_comparison(report.comparison)}. {_app_version(report.comparison)}.")]
         lines += [""]

@@ -616,6 +616,49 @@ def test_ports_that_only_got_a_quick_look_are_not_called_tested(write):
     assert "also opens b on port 2, and we did not test that" in text
 
 
+@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
+def test_other_ports_are_named_in_the_result_line(write):
+    for option, port in (
+        ("untested_ports", "proxy on port 443"),
+        ("well_known_only_ports", "monitor on port 9090"),
+    ):
+        built = report([FINE], **{option: [port]})
+        expected = (
+            f"Nothing found in the 1 requests we tested, but another port was not tested: {port}."
+        )
+        assert expected in " ".join(write(built).split())
+        assert not built.incomplete
+        assert json.loads(to_json(built))["conclusion"] == expected
+
+    many = report(
+        [FINE],
+        well_known_only_ports=["monitor on port 9090"],
+        untested_ports=["admin on port 8081", "db on port 5432", "extra on port 8082"],
+    )
+    expected = (
+        "Nothing found in the 1 requests we tested, but other ports were not tested: "
+        "monitor on port 9090, admin on port 8081, db on port 5432 and 1 more."
+    )
+    assert expected in " ".join(write(many).split())
+    assert not many.incomplete
+
+    # A normal run without other ports, or with a finding, does not change.
+    assert json.loads(to_json(report([FINE])))["conclusion"] == (
+        "Nothing found in the 1 requests we tested."
+    )
+    assert json.loads(to_json(report([LEAK], untested_ports=["proxy on port 443"])))[
+        "conclusion"
+    ] == ("1 confirmed and 0 to review, in the 1 requests we tested.")
+    assert (
+        "not complete: the time was up."
+        in json.loads(
+            to_json(
+                report([FINE], not_complete=["the time was up"], untested_ports=["a on port 1"])
+            )
+        )["conclusion"]
+    )
+
+
 def test_a_canary_that_was_never_saved_is_mentioned():
     assert "test text could not be saved" in to_text(report([FINE], canary_seen=False))
     assert "test text" not in to_text(report([FINE]))
