@@ -1687,6 +1687,25 @@ def test_a_two_step_login_submits_both_steps_and_stops_if_step_two_never_appears
     assert stuck.known_as() == []
 
 
+def test_a_name_without_a_password_is_never_a_login():
+    # The app asks for a name, and then for a code from an email. That page is only for us.
+    visitor, cleared = FakePages(form("user")), []
+    visitor.context = SimpleNamespace(clear_cookies=lambda: cleared.append("cookies"))
+    visitor.page.evaluate = cleared.append
+
+    def got_in():
+        visitor.home = "/login/check"
+        return True
+
+    visitor.got_in = got_in
+    assert not visitor.log_in("admin", "admin")
+    assert visitor.unclear  # so it isn't called refused either
+    assert visitor.known_as() == []
+    # Otherwise a later look at the start page would still say that we are in.
+    assert visitor.home == "/"
+    assert cleared[0] == "cookies" and "localStorage" in cleared[1]
+
+
 def test_login_form_in_own_iframe_is_found_and_foreign_frames_are_ignored():
     class FakeScope:
         def __init__(self, url, forms=(), loose_fields=()):

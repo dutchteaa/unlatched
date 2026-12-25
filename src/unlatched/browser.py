@@ -1300,9 +1300,12 @@ class Visitor:
             self.send(root)
             if not self.passwords():
                 self.check_verify_email(before_url, before_lines)
-                before, self.account = self.account, user
+                before, home, self.account = self.account, self.home, user
                 if self.got_in():
-                    return True
+                    # Without a password, this proves nothing. A page that asks for the code from
+                    # an email is also only for us, and later it would still look like a login.
+                    self.unclear, self.home = True, home
+                    self.forget()
                 self.account = before
                 return False
             root = self.form_with_password()
@@ -1320,6 +1323,12 @@ class Visitor:
             self.account = before
             return False
         return True
+
+    def forget(self):
+        """Forget what the app knows about us, so that we are a visitor again."""
+        with suppress(Exception):
+            self.context.clear_cookies()
+            self.page.evaluate("localStorage.clear(), sessionStorage.clear()")
 
     def password_fields(self, root=None, in_frames: bool = False) -> list:
         found = [(i, f) for i, f in self.fields(root) if i["kind"] == "password" and i["visible"]]
