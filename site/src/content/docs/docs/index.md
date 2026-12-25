@@ -8,7 +8,7 @@ You need the `docker-compose.yml` of an app. unlatched starts a copy of that app
 ## What you need
 
 - **Linux**, with Python 3.12 or newer (`uv` downloads Python 3.12 for you if your system has an older one).
-- **A recent [Docker Engine](https://docs.docker.com/engine/install/)** with Docker Compose, and permission for your user to run `docker` (usually through the `docker` group). The version from your Linux distribution can be too old. unlatched checks this and tells you. Docker Desktop and rootless Docker don't work, because unlatched can't check there if the app is isolated.
+- **A recent [Docker Engine](https://docs.docker.com/engine/install/)** with Docker Compose, and permission for your user to run `docker` (usually through the `docker` group). The version from your Linux distribution can be too old. unlatched checks this and tells you. Docker Desktop and rootless Docker don't work, and neither does Docker on another computer, because unlatched can't check there if the app is isolated. It says so before it downloads anything.
 - **About 4 GB of disk space**, plus the app itself. Most of that is the automatic browser, which is downloaded once.
 
 :::caution[Don't trust the app?]
@@ -39,7 +39,7 @@ unlatched docker-compose.yml
 
 You first see what will be different from your compose file. Nothing starts until you say yes.
 
-Then you can sit back. unlatched signs up, saves some test data, uploads files, clicks around and logs out again. This usually takes one to five minutes, and longer the first time.
+Then you can sit back. unlatched signs up, saves some test data, uploads files, clicks around and logs out again. The automatic browser can also read Dutch, German, French and Spanish pages. This usually takes one to five minutes, and longer the first time.
 
 ### Try it on our test app first
 
@@ -57,7 +57,7 @@ unlatched unlatched/tests/apps/leaky/docker-compose.yml
 
 ### If the browser can't get in
 
-Some apps have a sign-up page that is too unusual for the automatic browser. unlatched then asks you to do that part in your own browser, and tells you what to click. It also saves `unlatched-help.md` so you can share where the browser got stuck; see [Questions](questions/#the-browser-cant-log-in-what-now).
+Some apps ask to verify an email address (no email can arrive in the sandbox), show a captcha that asks for an answer, a picture or a sum, or have a sign-up page that is too unusual for the automatic browser. unlatched tells you why it stopped and what to do next, and saves `unlatched-help.md` so you can share where the browser got stuck; see [Questions](questions/#the-browser-cant-log-in-what-now).
 
 Does the app have a fixed login, such as `admin` with a password you know? Then give it to unlatched:
 
@@ -71,6 +71,6 @@ Some apps ask for a secret or a code in their setup, which they saved in a file 
 
 ## 3. Read the report
 
-The report is on your screen, and saved as `unlatched-report.md` and `unlatched-report.json`. After that, unlatched removes the copy of the app.
+The report is on your screen, and saved as `unlatched-report.md` and `unlatched-report.json`. Re-running in the same folder replaces them; use [`--output`](options/#--output) to keep separate runs. After that, unlatched removes the copy of the app.
 
 **Not every finding is a mistake.** Some things are public on purpose. [Read the report](report/) explains how to tell the difference.

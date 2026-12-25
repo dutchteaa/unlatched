@@ -21,7 +21,13 @@ Usually one to five minutes. The first time is longer, because Docker has to dow
 
 ## The browser can't log in. What now?
 
-You can still test the app yourself: give unlatched a login with `--user` and `--password`, or log in and click around in your own browser with `--manual`. See [Options](../options/#getting-in).
+The automatic browser can also read Dutch, German, French and Spanish pages, and handles two-step login pages, login forms inside a frame, and buttons that only show an icon.
+
+When it still can't get in, unlatched tells you why and what to do next:
+
+- **Email verification or a sign-in link:** no email can arrive in the sandbox, also not in your own browser. Turn off email verification or set a login in `--env-file`.
+- **A captcha:** an ordinary checkbox "I am not a robot" gets ticked, as before. Everything that asks for an answer, a picture or a sum is left alone, so sign up yourself in your own browser with `--manual`.
+- **Anything else:** give unlatched a login with `--user` and `--password`, or log in and click around in your own browser with `--manual`. See [Options](../options/#getting-in).
 
 When the automatic browser can't get in, unlatched also saves a file called `unlatched-help.md` in your current folder (or the folder from `--output`), readable only by you. Nothing is ever sent anywhere by itself.
 
@@ -41,11 +47,17 @@ Yes, also with a self-signed certificate. The sandbox speaks HTTPS to the app, a
 
 ## Can I use it on a server over SSH?
 
-Yes, just run unlatched there. With `--manual`, it prints the command that makes the app open on your own computer.
+Yes, just run unlatched there. With `--manual`, it prints the command that makes the app open on your own computer. If the server's address in that command doesn't connect, replace it with the address you use for SSH.
 
 ## Does it work on Windows or macOS?
 
-Not directly. It needs Linux and Docker Engine. A virtual machine with Linux works. Docker Desktop doesn't, also not on Linux.
+Not directly. It needs Linux and the normal Docker Engine. A virtual machine with Linux works. If you start it in Windows itself, it only tells you this.
+
+Docker Desktop, rootless Docker and Docker on another computer don't work either, because unlatched can't check there if the app is isolated. If you also have the normal Docker Engine on the same machine, start unlatched like this:
+
+```bash
+DOCKER_HOST= DOCKER_CONTEXT=default unlatched docker-compose.yml
+```
 
 ## Does it send anything to the internet?
 

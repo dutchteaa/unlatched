@@ -12,7 +12,7 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 | `image` | Shown in the list before starting. An image from an IP address, this computer, or a private name in `/etc/hosts` (such as `localhost:5000/app` or a server on your network) is not downloaded automatically; run `docker pull` yourself first if you trust it. As with every `docker pull`, a registry can send Docker to another address to log in |
 | `ports` | Not published. You can only open the app on your own computer, on `127.0.0.1` |
 | Volumes | New and empty |
-| A small file next to the compose file, such as a config file | Mounted from a copy. You see which files first |
+| A small file next to the compose file, such as a config file | Mounted from a copy. You see which files first, with a reminder to check that they hold no passwords or keys |
 | Any other folder or file of yours | A new, empty volume |
 | `.env`, `env_file` and similar files (`.envrc`, `.env-prod`, `.env_live`, `env`, also with capitals) | Not read and not copied |
 | `docker.sock`, `privileged`, `cap_add`, `devices`, `security_opt` that turns protection off, host network and similar settings | Removed. The report mentions that the app asks for them |
@@ -37,6 +37,8 @@ With [`--manual`](../options/#--manual), your own browser can still reach the in
 
 Every container also gets wide limits for memory, processes and logs, to limit what one container can use (an app with many parts can still use a lot). Starting the containers stops after 15 minutes, and testing stops after one hour (time waiting for you in your own browser doesn't count).
 
+While waiting for the app to start, unlatched waits up to 45 seconds if the app answers with a `500` error (for example while a database is still starting) or with a start page that keeps reloading itself, and tells you while it waits.
+
 ## What is removed afterwards
 
 Everything unlatched made: containers, volumes, networks and recordings. This also happens after Ctrl+C. Things that unlatched didn't make are never removed. If `unlatched clean` finds something with its label that it can't be sure about, it only tells you the name.
@@ -51,7 +53,7 @@ Containers are not a perfect wall. Use a virtual machine for an app that you don
 
 Some apps can't work with these limits. unlatched then shows the last messages of the app and the most likely cause. These are the usual ones:
 
-**A value is missing.** Make a file with made-up values, and pass it with `--env-file test.env`.
+**A value is missing.** Make a file with made-up values, and pass it with `--env-file test.env`. If a variable in the compose file has no value, unlatched lists it before starting and mentions it if the app fails to start.
 
 **The app needs the internet**, for example to download something at the first start. That can't work in the sandbox, and there is no option to allow it.
 
