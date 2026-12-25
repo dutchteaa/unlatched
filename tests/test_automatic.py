@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -40,7 +41,7 @@ from unlatched.classify import Result, Verdict
 from unlatched.compare import compare, load_report
 from unlatched.compose import LABEL, container_ports, local_places
 from unlatched.record import Contacted, load_lookups, load_recording
-from unlatched.replay import Replayer, TimeLimit, check_well_known
+from unlatched.replay import PROXY_STOPPED, Replayer, TimeLimit, check_well_known
 from unlatched.report import to_json, to_markdown, to_text
 from unlatched.run import ByBrowser, CannotEnter, Options, Parts, _Test, run_app
 from unlatched.sandbox import SandboxError
@@ -207,6 +208,25 @@ def test_what_the_pages_load_from_our_own_https_address_is_remembered():
     assert visitor.not_loaded == {"https://127.0.0.1:4000/app.js", "wss://127.0.0.1:4000/live"}
     assert visitor.missing == {"https://127.0.0.1:4001"}
     assert visitor.contacted == {"127.0.0.1.example.com"}
+
+
+@pytest.mark.parametrize("asks_for_https", [True, False])
+def test_a_page_that_asks_for_https_itself_still_loads_everything(asks_for_https):
+    # Our proxy only changes a header, and this can also be in the page.
+    options = []
+    page = SimpleNamespace(evaluate=lambda script: asks_for_https)
+    context = MagicMock(new_page=lambda: page)
+    chromium = SimpleNamespace(new_context=lambda **given: options.append(given) or context)
+    config = {"address": "a", "places": [], "container_ports": {}, "canary": "c", "password": "p"}
+    config |= {"given_logins": [], "common_logins": [], "only_given": False}
+    visitor = browser.Visitor(chromium, {**config, "network": "172.20.0.0/16"})
+    visitor.open = lambda address: visitor.not_loaded.add("https://a/after/a/redirect")
+    assert visitor.first_look()["ok"]
+    visitor.start_over(None, "", [])
+    visitor.someone_else()
+    assert [given["bypass_csp"] for given in options] == [False, asks_for_https, asks_for_https]
+    # It loads from now on. If something really needs https://, we see that again.
+    assert bool(visitor.not_loaded) != asks_for_https
 
 
 def test_an_https_address_that_does_not_load_is_named_when_nobody_gets_in(monkeypatch):
@@ -744,6 +764,59 @@ def test_the_steps_are_kept_if_the_browser_stops():
     assert outside.answers.get() == ""
 
 
+@pytest.fixture
+def outside(monkeypatch):
+    """The side of the browser that runs here. A test decides what it answers, and when."""
+    outside = object.__new__(AutomaticBrowser)
+    outside.run_id, outside.limit, outside.broken = "0123456789ab", TimeLimit(), ""
+    outside.sent, outside.answers, outside.removed = [], queue.Queue(), []
+    stdin = SimpleNamespace(write=outside.sent.append, flush=lambda: None)
+    outside.process = SimpleNamespace(stdin=stdin)
+    outside.remove = lambda: outside.removed.append(True)
+    monkeypatch.setattr(automatic, "LOOK_AT_PROXY", 0.01)
+    monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: True)
+    return outside
+
+
+def test_nobody_waits_for_the_browser_if_our_proxy_stopped(outside, monkeypatch):
+    # No page loads anymore, and the browser would keep trying for minutes.
+    monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: False)
+    started = time.monotonic()
+    answer = outside._send({"do": "use"}, timeout=30)
+    assert time.monotonic() - started < 5
+    assert answer == {"ok": False, "why": PROXY_STOPPED, "broken": True}
+    assert outside.limit.not_complete == [PROXY_STOPPED]
+    assert outside.removed
+
+
+@pytest.mark.parametrize("docker_works", [True, False])
+def test_a_slow_browser_gets_its_time(outside, monkeypatch, docker_works):
+    looks = []
+
+    def proxy_runs(run_id):
+        looks.append(run_id)
+        if len(looks) == 3:
+            outside.answers.put('{"ok": true}')
+        if not docker_works:
+            raise SandboxError("Docker is busy")
+        return True
+
+    monkeypatch.setattr(sandbox, "proxy_runs", proxy_runs)
+    assert outside._send({"do": "use"}, timeout=30) == {"ok": True}
+    assert len(looks) == 3
+    assert not outside.removed
+
+
+def test_a_browser_that_is_gone_gets_no_more_commands(outside):
+    assert not outside._send({"do": "use"}, timeout=0.05)["ok"]
+    assert outside.removed
+    # A late answer would look like the one to the next command.
+    outside.answers.put('{"ok": true}')
+    answer = outside._send({"do": "leave"}, timeout=0.05)
+    assert answer["broken"] and "it took too long" in answer["why"]
+    assert len(outside.sent) == 1
+
+
 def test_a_setup_code_that_we_do_not_have_is_explained():
     visitor = object.__new__(browser.Visitor)
     visitor.given_logins, visitor.common_logins, visitor.only_given = [], [], False
@@ -1095,6 +1168,22 @@ def test_running_out_of_time_is_not_a_result():
     slow = other()
     slow.time_left = lambda: False
     assert visitor_with(slow).stranger()["no_login"] == "not tested: it took too long"
+
+
+def test_what_a_stranger_comes_across_is_in_the_report_too(monkeypatch):
+    # The browser only tells what the first visitor knows.
+    looks_up(monkeypatch, {"notes": "172.20.0.3"})
+    monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))
+    config = {"address": "localhost:3000", "canary": "c", "password": "ours", "only_given": False}
+    config |= {"places": [], "container_ports": {}, "network": "172.20.0.0/16"}
+    first = browser.Visitor(None, {**config, "given_logins": [], "common_logins": []})
+    guest = first.someone_else()
+    guest.on_answer = lambda request: None
+    for asked in ("http://notes:8000/a", "https://localhost:3000/b", "https://cdn.example.org/c"):
+        guest.on_failure(request_to(asked))
+    assert first.not_reached == {"http://notes:8000/a"}
+    assert first.not_loaded == {"https://localhost:3000/b"}
+    assert first.contacted == {"cdn.example.org"}
 
 
 def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
@@ -1642,6 +1731,7 @@ def test_the_app_never_sees_how_we_hide_a_visit(run_id, tmp_path):
 # A page that tries to go around our proxy, by every name and address of its own container.
 AROUND = """
 import socket
+from threading import Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 NAME = socket.gethostname()
@@ -1656,6 +1746,10 @@ for (const host of HOSTS) {
   new WebSocket(at.replace("http", "ws") + "socket");
   const code = `fetch("${at}worker", {mode: "no-cors"}).catch(() => 0)`;
   new Worker(URL.createObjectURL(new Blob([code])));
+  // A video call goes to an address in numbers, and with UDP.
+  const call = new RTCPeerConnection({iceServers: [{urls: `stun:${host}:9000`}]});
+  call.createDataChannel("x");
+  call.createOffer().then(offer => call.setLocalDescription(offer));
 }
 fetch("/normal");
 </script>'''.replace("HOSTS", str(HOSTS))
@@ -1671,6 +1765,13 @@ class Around(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+def listen():
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("", 9000))
+    while server.recv(4096):
+        print("GOT /around/call", flush=True)
+
+Thread(target=listen, daemon=True).start()
 print("HOSTS", *HOSTS, flush=True)
 ThreadingHTTPServer(("", 8000), Around).serve_forever()
 """

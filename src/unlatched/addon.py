@@ -26,6 +26,8 @@ MAX_RECORDING = 100 * 1024 * 1024  # bytes. A normal run needs about 1 MB
 # What a browser sends as `Host` if it is on this computer. The port can be any, because people
 # choose their own with `ssh -L`. A website can make its own name lead here too, but not these.
 OUR_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?", re.IGNORECASE)
+# What Docker calls the automatic browser: its name, and then the network of the app in this run.
+OUR_BROWSER = re.compile(r"(unlatched-[0-9a-f]{12})-browser\.\1_app")
 
 BLOCKED_PAGE = """<!doctype html>
 <title>Blocked by unlatched</title>
@@ -250,6 +252,23 @@ class Unlatched:
         self.checked[addresses[0]] = container[0]
         return addresses[0]
 
+    async def client_connected(self, client):
+        """Refuse the containers of the app, which can also find us.
+
+        Everything that comes in goes in the recording. The app could ask for a private page itself
+        before the login, and then we would take that page for a public one.
+        """
+        address = client.peername[0]
+        found = ipaddress.ip_address(address)
+        if found.version == 4 and found not in self.network:
+            return  # someone's own browser, or our own requests. Those never come with IPv6
+        name = ""
+        with suppress(OSError):  # Docker doesn't know this address
+            loop = asyncio.get_running_loop()
+            name = (await loop.run_in_executor(None, socket.gethostbyaddr, address))[0]
+        if not OUR_BROWSER.fullmatch(name):
+            client.error = "unlatched only answers browsers"
+
     async def requestheaders(self, flow):
         # Remember replays, but don't let the app see that this is one.
         sent = flow.request.headers.pop(REPLAY_HEADER, "")
@@ -288,12 +307,9 @@ class Unlatched:
             flow.request.scheme = "https"
         # Compressed responses would hide the canary from us.
         flow.request.headers["Accept-Encoding"] = "identity"
-
-    def request(self, flow):
-        if flow.metadata["ours"]:
-            self.serve_our_file(flow)
-            return
-        body = flow.request.get_content(strict=False) or b""
+        if ours:
+            return  # `request` answers these, so they never go to the app
+        # Not in `request`, because an upload is already on its way to the app by then.
         self.record(
             flow,
             started=flow.request.timestamp_start,
@@ -301,7 +317,7 @@ class Unlatched:
             # In full for another part of the app, because both can have the same path.
             path=flow.metadata["part"] + flow.request.path,
             request_headers=list(flow.request.headers.items(multi=True)),
-            canary_sent=self.canary in flow.request.path or self.canary.encode() in body,
+            canary_sent=self.canary in flow.request.path,
         )
         if flow.metadata["https"]:
             # The app thinks it is on https:// and may refuse forms from http://. Rewrite after
@@ -314,6 +330,18 @@ class Unlatched:
                     flow.request.headers[name] = _rewrite_scheme(
                         flow.request.headers[name], "http", "https", hosts
                     )
+        # Without this, mitmproxy keeps a whole upload in its memory, and a very large one stops it.
+        # A packed one can only be searched in one piece.
+        if "Content-Encoding" not in flow.request.headers:
+            flow.request.stream = self.search(flow, "canary_sent", Scanner(self.canary))
+
+    def request(self, flow):
+        if flow.metadata["ours"]:
+            self.serve_our_file(flow)
+            return
+        # Only the ones that we didn't pass on in parts are still here.
+        if self.canary.encode() in (flow.request.get_content(strict=False) or b""):
+            self.record(flow, canary_sent=True)
 
     def serve_our_file(self, flow):
         from mitmproxy import http  # only exists inside the proxy container
@@ -395,13 +423,17 @@ class Unlatched:
             return
         # Without this, mitmproxy waits for the whole response and live updates never arrive.
         scanner = flow.metadata["scanner"] = Scanner(self.canary)
+        flow.response.stream = self.search(flow, "canary_received", scanner)
+
+    def search(self, flow, name, scanner):
+        """Return what mitmproxy has to do with each part: pass it on, and look for the canary."""
 
         def pass_on(chunk):
             if scanner.found_in(chunk):
-                self.record(flow, canary_received=True)
+                self.record(flow, **{name: True})
             return chunk
 
-        flow.response.stream = pass_on
+        return pass_on
 
     def replace(self, flow, status, page, **headers):
         """Send this page and not the one of the app. That one can be endless, so never keep it."""
