@@ -4,6 +4,7 @@ import base64
 import gzip
 import re
 import socket
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,6 +57,13 @@ def get(path, *headers, status=200, started=11.0, **fields):
     )
 
 
+class QuietServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # Some tests hang up early on purpose. A traceback of that looks as if something is wrong.
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(request, client_address)
+
+
 class App:
     """Answers with `pages[path]`: a text, or a function that gets the request."""
 
@@ -85,7 +93,7 @@ class App:
             def log_message(self, *args):
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = QuietServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
@@ -99,6 +107,22 @@ def web():
     yield app
     app.server.shutdown()
     app.server.server_close()
+
+
+def test_the_test_server_only_reports_real_mistakes(web, capsys):
+    def fail(error):
+        def page(request):
+            raise error
+
+        return page
+
+    web.pages = {"/gone": fail(BrokenPipeError()), "/mistake": fail(KeyError("a mistake"))}
+    for path in web.pages:
+        with pytest.raises(httpx.TransportError):
+            httpx.get(web.url + path, trust_env=False)
+    printed = capsys.readouterr().err
+    assert "BrokenPipeError" not in printed
+    assert "a mistake" in printed
 
 
 def private(text):
