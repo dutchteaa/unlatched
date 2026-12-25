@@ -154,6 +154,16 @@ def test_the_part_that_we_open_is_never_left_out(containers):
     assert find_logins("r", "mail") == [("admin", SECRET)]
 
 
+@pytest.mark.parametrize("log", ["Mail password: {}", "mailadmin password: {}", "Mail pass: {}"])
+def test_a_mail_app_can_call_its_own_login_a_mail_login(containers, log):
+    both = f"{log.format(SECRET)}\nDB_PASSWORD=dbsecret1\nSMTP_PASS=smtpsecret1"
+    containers({"mailbox": both})
+    assert find_logins("r", "mailbox") == [("admin", SECRET)]
+    # In another app, this is the login of its mail server.
+    containers({"web": both})
+    assert find_logins("r", "web") == []
+
+
 def test_a_strange_log_is_not_slow():
     started = time.perf_counter()
     for line in ("---" + " " * 900 + "x", "user" + " " * 1900, "_db" * 330, "password:" * 200):
