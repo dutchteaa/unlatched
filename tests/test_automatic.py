@@ -1662,6 +1662,7 @@ def test_the_app_never_sees_how_we_hide_a_visit(run_id, tmp_path):
 # A page that tries to go around our proxy, by every name and address of its own container.
 AROUND = """
 import socket
+from threading import Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 NAME = socket.gethostname()
@@ -1676,6 +1677,10 @@ for (const host of HOSTS) {
   new WebSocket(at.replace("http", "ws") + "socket");
   const code = `fetch("${at}worker", {mode: "no-cors"}).catch(() => 0)`;
   new Worker(URL.createObjectURL(new Blob([code])));
+  // A video call goes to an address in numbers, and with UDP.
+  const call = new RTCPeerConnection({iceServers: [{urls: `stun:${host}:9000`}]});
+  call.createDataChannel("x");
+  call.createOffer().then(offer => call.setLocalDescription(offer));
 }
 fetch("/normal");
 </script>'''.replace("HOSTS", str(HOSTS))
@@ -1691,6 +1696,13 @@ class Around(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+def listen():
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("", 9000))
+    while server.recv(4096):
+        print("GOT /around/call", flush=True)
+
+Thread(target=listen, daemon=True).start()
 print("HOSTS", *HOSTS, flush=True)
 ThreadingHTTPServer(("", 8000), Around).serve_forever()
 """

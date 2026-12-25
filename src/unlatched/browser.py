@@ -146,7 +146,12 @@ READ_POLICY = """() => [
 # This container is on the network of the app, but a page may not use that. The browser of the user
 # can't do that either, and what goes around our proxy is not in the recording.
 ONLY_LOCALHOST = "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
-ARGUMENTS = ["--disable-dev-shm-usage", f"--host-resolver-rules={ONLY_LOCALHOST}"]
+ARGUMENTS = [
+    "--disable-dev-shm-usage",
+    f"--host-resolver-rules={ONLY_LOCALHOST}",
+    # The rules above are only about names. A video call can go straight to an address in numbers.
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+]
 
 
 def on_http(address: str) -> str:
