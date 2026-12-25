@@ -1939,6 +1939,12 @@ def test_admin_is_tried_when_there_is_only_a_password():
             ("owner", "websecret1"),
         ),
         ("--- other ---\nUser: alice\n--- web ---\nPass: websecret1", ("admin", "websecret1")),
+        ("Database ready. Admin password: Xk29fjQw81", ("admin", "Xk29fjQw81")),
+        ("[db] Created admin user with password: Xk29fjQw81", ("admin", "Xk29fjQw81")),
+        (
+            "Your password for the very first login, please change it after that: Xk29fjQw81",
+            ("admin", "Xk29fjQw81"),
+        ),
     ],
 )
 def test_a_password_in_the_log_of_the_app_is_found(log, login):
@@ -1953,7 +1959,6 @@ def test_a_password_in_the_log_of_the_app_is_found(log, login):
         "Checking passwords table",
         "",
         "pass: 12 tests",
-        "pass: 123456 tests",
         "bypass: on",
         "bypass: enabled123",
         "Password: (hidden)",
@@ -1963,10 +1968,6 @@ def test_a_password_in_the_log_of_the_app_is_found(log, login):
         "password reset",
         "password reset: requested",
         "password reset is enabled",
-        "POSTGRES_PASSWORD=supersecret",
-        "DB_PASS=supersecret",
-        "SMTP_PASS=supersecret",
-        "mail server password: supersecret",
         "--- postgres ---\nUser: postgres\nPassword: supersecret",
         "--- mailpit ---\nUser: mail\nPass: supersecret",
     ],

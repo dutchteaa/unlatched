@@ -136,91 +136,35 @@ def logins_from_compose(project: dict) -> list[tuple[str, str]]:
 
 def logins_from_logs(logs: str) -> list[tuple[str, str]]:
     """Find the password that some apps make up at the first start and print in their log."""
-    # Never take a login from a database or mail container, or from lines about those services.
-    other_service = re.compile(
-        r"(?:^|[^a-z])(db|database|mysql|mariadb|postgres(?:ql)?|pg|mongo(?:db)?|redis|valkey"
-        r"|smtp|imap|mail(?:er|hog|pit|server|box)?|rabbit(?:mq)?|s3|minio|ldap)(?:[^a-z]|$)",
+    other = (
+        r"(^|[^a-z])(db|database|mysql|mariadb|postgres\w*|mongo\w*|redis|smtp|mail\w*)([^a-z]|$)"
+    )
+    not_user = r"password|name|with|is|created|initialized|account|login|email"
+    not_secret = r"\([^)]*\)|<[^>]*>|\[[^\]]*\]|(.)\1{5,}|hidden|redacted|masked|none|null|empty"
+    user_re = re.compile(
+        r"(?<![a-z])(?:user(?:name)?\W+(?:is\W+)?|(?:email|login)\s*[:=]\s*[\"'`]?)([\w.@-]+)",
         re.I,
     )
-    other_line = re.compile(
-        r"(?:^|[^a-z])(db|database|mysql|mariadb|postgres(?:ql)?|mongo(?:db)?|redis|valkey"
-        r"|smtp|imap|mail(?:er|hog|pit|server|box)|rabbit(?:mq)?|minio|ldap)(?:[^a-z]|$)"
-        r"|(?<![@\w])mail(?![.@\w])|(?:^|_)mail_",
-        re.I,
-    )
-    not_a_login = re.compile(
-        r"\bpassword\s+(?:reset|policy|length|hash|check|expired|failed|mismatch|invalid|error"
-        r"|required|updated|changed)\b",
-        re.I,
-    )
-    placeholder = re.compile(
-        r"^(\([^)]*\)|<[^>]*>|\[[^\]]*\])$"
-        r"|^(.)\2{5,}$"
-        r"|^(hidden|redacted|masked|secret|none|null|empty|unset|changed|disabled|enabled"
-        r"|required|invalid|missing|provided|generated|default|password|true|false)$",
-        re.I,
-    )
-    user_pattern = re.compile(
-        r"(?<![a-z])(?:user(?:name)?\W+(?:is\W+)?|(?:email|login)\s*(?:[:=]|\bis\b)\s*[\"'`]?)"
-        r"([\w.@-]+)",
-        re.I,
-    )
-    not_a_user = re.compile(
-        r"password|name|login|email|address|reset|created|initialized|account|not|found|exists"
-        r"|failed|disabled|enabled|required|invalid",
-        re.I,
-    )
-    secret_patterns = (
-        re.compile(r"(?<![a-z])password\b[^:=\n]{0,40}[:=]\s*[\"'`]?([^\s\"'`]{6,})", re.I),
-        re.compile(r"(?<![a-z])password\b[^:=\n]{0,40}\bis\b\s*[\"'`]?([^\s\"'`]{6,})", re.I),
-        re.compile(r"(?<![a-z])(?:pass|pwd)\s*[:=]\s*[\"'`]?([^\s\"'`]{6,})", re.I),
-    )
-
-    def find_user(text: str) -> str | None:
-        if named := user_pattern.search(text):
-            if not not_a_user.fullmatch(named[1]):
-                return named[1]
-        return None
-
-    def find_secret(text: str) -> str | None:
-        if not_a_login.search(text):
-            return None
-        for index, pattern in enumerate(secret_patterns):
-            if match := pattern.search(text):
-                value = match[1]
-                # Reject test-count lines like "pass: 123456 tests".
-                after = text[match.end() :]
-                if index == 2 and value.isdigit() and re.match(r"\s+tests?\b", after, re.I):
-                    continue
-                if not placeholder.fullmatch(value):
-                    return value
-        return None
-
+    keys = (r"password\b.*?[:=]", r"password\b.*?\bis\b", r"(?:pass|pwd)\s*[:=]")
+    secret_res = [re.compile(rf"(?<![a-z])(?:{k})\s*[\"'`]?([^\s\"'`]{{6,}})", re.I) for k in keys]
     lines = [line[:1000] for line in logs.splitlines()]
-    logins, user, user_seen, skip_service = [], "admin", False, False
+    logins, user, seen_user, skip = [], "admin", False, False
     for index, line in enumerate(lines):
         if section := re.fullmatch(r"---\s*(.+?)\s*---", line.strip()):
-            user, user_seen = "admin", False
-            skip_service = bool(other_service.search(section[1]))
+            user, seen_user, skip = "admin", False, bool(re.search(other, section[1], re.I))
             continue
-        if skip_service or other_line.search(line):
+        if skip or re.search(r"\bpassword\s+reset\b", line, re.I):
             continue
-        if named := find_user(line):
-            user, user_seen = named, True
-        if secret := find_secret(line):
+        if (named := user_re.search(line)) and not re.fullmatch(not_user, named[1], re.I):
+            user, seen_user = named[1], True
+        secret = next((m[1] for p in secret_res if (m := p.search(line))), None)
+        if secret and not re.fullmatch(not_secret, secret, re.I):
             account = user
-            # Some apps print the password on the line before the user name.
-            if not user_seen and index + 1 < len(lines):
-                next_line = lines[index + 1]
-                next_is_section = bool(re.fullmatch(r"---\s*(.+?)\s*---", next_line.strip()))
-                has_later_secret = index + 2 < len(lines) and bool(find_secret(lines[index + 2]))
-                if (
-                    not next_is_section
-                    and not has_later_secret
-                    and not other_line.search(next_line)
-                ):
-                    if next_user := find_user(next_line):
-                        account = next_user
+            if not seen_user and index + 1 < len(lines):
+                nxt = lines[index + 1]
+                if not re.fullmatch(r"---\s*.+\s*---", nxt.strip()) and (m := user_re.search(nxt)):
+                    if not re.fullmatch(not_user, m[1], re.I):
+                        account = m[1]
             logins.append((account, secret))
     return logins[-4:]
 
