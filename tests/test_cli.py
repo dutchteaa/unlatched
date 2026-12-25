@@ -258,8 +258,10 @@ def test_people_can_see_their_version():
 @pytest.mark.parametrize("args", [[], ["--help"]])
 def test_help_gives_an_example_and_points_to_all_options(args):
     result = CliRunner().invoke(app, args)
-    assert "unlatched docker-compose.yml" in result.output
-    assert "unlatched run --help" in result.output
+    # On GitHub Actions, Rich colours the option inside `unlatched run --help`.
+    output = re.sub(r"\x1b\[[;?0-9]*[a-zA-Z]", "", result.output)
+    assert "unlatched docker-compose.yml" in output
+    assert "unlatched run --help" in output
 
 
 def test_clean_says_what_it_does_not_remove(monkeypatch, state_dir):
