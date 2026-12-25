@@ -253,10 +253,87 @@ def test_our_own_files_need_no_app(proxy, dns):
     assert request.host == "web"
 
 
+RUN = "0123456789ab"
+BROWSER = f"unlatched-{RUN}-browser.unlatched-{RUN}_app"
+
+
+@pytest.mark.parametrize(
+    ("address", "name", "welcome"),
+    [
+        ("172.30.0.7", BROWSER, True),
+        ("172.31.0.1", None, True),  # the browser of the user comes from the other network
+        ("172.30.0.3", f"unlatched-{RUN}-web-1.unlatched-{RUN}_app", False),
+        ("172.30.0.3", None, False),
+        # IPv6 is off in the sandbox, but don't depend on that.
+        ("fe80::3", None, False),
+        ("::ffff:172.30.0.3", None, False),
+        # What the app can call its own services.
+        ("172.30.0.3", f"unlatched-{RUN}-browser-1.unlatched-{RUN}_app", False),
+        ("172.30.0.3", f"{BROWSER}-1.unlatched-{RUN}_app", False),
+        ("172.30.0.3", f"unlatched-ba9876543210-browser.unlatched-{RUN}_app", False),
+    ],
+)
+def test_the_app_itself_can_not_use_our_proxy(proxy, monkeypatch, address, name, welcome):
+    def gethostbyaddr(asked):
+        if asked != address or not name:
+            raise socket.herror("no such address")
+        return name, [], [asked]
+
+    monkeypatch.setattr(socket, "gethostbyaddr", gethostbyaddr)
+    client = SimpleNamespace(peername=(address, 40000), error=None)
+    asyncio.run(proxy.client_connected(client))
+    assert (client.error is None) == welcome
+
+
 def test_without_the_network_of_the_app_there_is_no_proxy(proxy, monkeypatch):
     monkeypatch.delenv("UNLATCHED_NETWORK")
     with pytest.raises(KeyError):
         Unlatched()
+
+
+# --- What the browser sends -------------------------------------------------
+
+
+def upload(proxy, *parts, path="/files", **headers):
+    """Send this in parts, like mitmproxy. Return what the app gets, and what we record."""
+    flow, _ = ask(proxy, HOST, "POST", path=path, **headers)
+    passed_on = [flow.request.stream(part) for part in [*parts, b""]]
+    lines = [json.loads(line) for line in Path(proxy.recording.name).read_text().splitlines()]
+    known = {}
+    for line in lines:
+        known.update(line)
+    return b"".join(passed_on), known
+
+
+def test_an_upload_is_passed_on_in_parts(proxy):
+    half = len(CANARY) // 2
+    parts = b"a" * 1000, CANARY[:half].encode(), CANARY[half:].encode(), b"b" * 1000
+    received, known = upload(proxy, *parts)
+    assert received == b"".join(parts)
+    assert known["canary_sent"]
+    assert (known["method"], known["path"], known["started"]) == ("POST", "/files", 1.0)
+
+
+def test_an_upload_without_the_canary_is_nothing_special(proxy):
+    assert not upload(proxy, b"abc", CANARY[:-1].encode())[1]["canary_sent"]
+    assert upload(proxy, b"abc", path=f"/files/{CANARY}")[1]["canary_sent"]
+
+
+def test_an_upload_that_is_packed_is_looked_at_too(proxy):
+    # We can only unpack it in one piece, so mitmproxy keeps this one.
+    flow, _ = ask(proxy, HOST, "POST", **{"Content-Encoding": "gzip"})
+    assert not getattr(flow.request, "stream", None)
+    flow.request.get_content = lambda strict: f"text={CANARY}".encode()
+    proxy.request(flow)
+    assert json.loads(Path(proxy.recording.name).read_text().splitlines()[-1])["canary_sent"]
+
+
+@pytest.mark.parametrize(("host", "path"), [("evil.example", "/"), (HOST, "/__unlatched__/x")])
+def test_what_is_not_for_the_app_never_starts_to_leave(proxy, host, path):
+    flow, recorded = ask(proxy, host, "POST", path=path)
+    assert not getattr(flow.request, "stream", None)
+    assert flow.response.status_code in (403, 404)
+    assert recorded == []
 
 
 # --- HTTPS containers -------------------------------------------------------

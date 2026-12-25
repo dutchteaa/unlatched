@@ -10,11 +10,15 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
+from unlatched.automatic import COMMON_LOGINS
 from unlatched.browser import shape
 from unlatched.classify import Verdict
 from unlatched.record import split_address
+from unlatched.replay import APP_REFUSES, APP_SILENT, UNREADABLE
 
 FORMAT = 2  # of the JSON report. Raise it when older reports can't be read the same way anymore
+# Reports from 0.3.0 used this text before `UNREADABLE` replaced it.
+OLD_PACKED = "some private pages are packed twice, so we can't look for our text in them"
 
 
 class Check(StrEnum):
@@ -64,7 +68,7 @@ class OldReport:
     findings: list[OldFinding]
     pages: list[Page]
     images: list[dict[str, str]]
-    tried_headers: bool  # False for a report from before that check was there
+    not_done: set[Check]  # checks that the earlier run did not finish
 
 
 @dataclass(frozen=True)
@@ -77,6 +81,8 @@ class Comparison:
     unknown: set[str] = field(default_factory=set)  # new addresses the earlier run did not test
     updated: list[str] = field(default_factory=list)  # services with another image
     not_done: set[Check] = field(default_factory=set)  # checks that the earlier run did not do
+    added: list[str] = field(default_factory=list)  # services not in the earlier report
+    removed: list[str] = field(default_factory=list)  # services not in this run
 
 
 # --- Reading the earlier report ---------------------------------------------
@@ -122,12 +128,59 @@ def load_report(path: Path) -> OldReport:
                 {key: str(image[key]) for key in ("service", "image", "digest")}
                 for image in data["images"]
             ],
-            # Not if it only tried `admin`, because it did not know the name of the account.
-            tried_headers=str(data.get("login_by_header")).startswith("works with")
-            or data.get("login_by_header") == "not accepted",
+            not_done=_not_done(data),
         )
     except (KeyError, TypeError, ValueError):
         raise wrong from None
+
+
+def _not_done(data: dict) -> set[Check]:
+    """List the whole-app checks that the earlier run did not finish."""
+    not_complete = set(data.get("not_complete") or ())
+    if not_complete & {APP_SILENT, APP_REFUSES}:
+        # If the app stopped answering or started refusing everything, any check can look closed.
+        return set(WHOLE_APP)
+    logout = str(data.get("after_logout") or "")
+    logins = str(data.get("well_known_logins") or "")
+    sign_up = str(data.get("sign_up") or "")
+    others = str(data.get("other_accounts") or "")
+    headers = str(data.get("login_by_header") or "")
+    crashed = bool(data.get("crashed"))
+    packed = bool(not_complete & {UNREADABLE, OLD_PACKED})
+    tried_user = headers == "not accepted" or (
+        headers.startswith("works with")
+        and (
+            data.get("opened_by") == "the automatic browser"
+            or any(finding.get("check") == Check.LOGIN_HEADER for finding in data["findings"])
+        )
+    )
+    done = {
+        # If a part of the app crashed or the session ended, pages could stop working for that.
+        Check.LOGOUT: logout == "the old session still works"
+        or (
+            logout.startswith("the old session stopped working")
+            and not data.get("session_ended")
+            and not crashed
+        ),
+        Check.LOGIN: _tried_logins(logins),
+        Check.SIGN_UP: bool(sign_up) and not sign_up.startswith("not tested"),
+        # Checks that look for our test text can miss pages when they are packed twice or crashed.
+        Check.SHARING: others.startswith("could ") and not packed and not crashed,
+        # Not if it only tried `admin`, because it did not know the name of the account.
+        Check.LOGIN_HEADER: tried_user and not packed and not crashed,
+        Check.LOCAL_HEADER: headers.startswith(("works with", "not accepted"))
+        and not packed
+        and not crashed,
+    }
+    return {check for check, finished in done.items() if not finished}
+
+
+def _tried_logins(text: str) -> bool:
+    if text.startswith("not tested"):
+        return False
+    if match := re.fullmatch(r"none of the (\d+) we tried works", text):
+        return int(match[1]) >= len(COMMON_LOGINS)
+    return text.endswith(" works") and text != "every name and password works"
 
 
 # --- The same address in two runs -------------------------------------------
@@ -194,6 +247,7 @@ def compare(
 
     new = _only(findings, lambda f, path: not known(f, path))
     missing = _only(old.findings, lambda f, path: _key(f, path) not in now)
+    updated, added, removed = _image_changes(old.images, images)
     return Comparison(
         since=old.created,
         new=new,
@@ -206,8 +260,10 @@ def compare(
             for path in finding.paths
             if finding.check not in WHOLE_APP and _key(finding, path) not in asked_before
         },
-        updated=_updated(old.images, images),
-        not_done=set() if old.tried_headers else BY_HEADER,
+        updated=updated,
+        not_done=set(old.not_done),
+        added=added,
+        removed=removed,
     )
 
 
@@ -231,7 +287,10 @@ def _only(findings: Iterable, wanted) -> list:
     return [finding for finding in kept if finding.paths]
 
 
-def _updated(old: list[dict[str, str]], new: list[dict[str, str]]) -> list[str]:
+def _image_changes(
+    old: list[dict[str, str]], new: list[dict[str, str]]
+) -> tuple[list[str], list[str], list[str]]:
     before = {image["service"]: image for image in old}
     now = {image["service"]: image for image in new}
-    return sorted(name for name in before.keys() | now.keys() if before.get(name) != now.get(name))
+    updated = sorted(name for name in before.keys() & now.keys() if before[name] != now[name])
+    return updated, sorted(now.keys() - before.keys()), sorted(before.keys() - now.keys())

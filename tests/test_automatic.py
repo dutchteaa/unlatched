@@ -19,6 +19,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
+from unittest.mock import MagicMock
+from urllib.parse import urljoin
 
 import httpx
 import pytest
@@ -40,7 +42,7 @@ from unlatched.classify import Result, Verdict
 from unlatched.compare import compare, load_report
 from unlatched.compose import LABEL, container_ports, local_places
 from unlatched.record import Contacted, load_lookups, load_recording
-from unlatched.replay import Replayer, TimeLimit, check_well_known
+from unlatched.replay import PROXY_STOPPED, Replayer, TimeLimit, check_well_known
 from unlatched.report import to_json, to_markdown, to_text
 from unlatched.run import ByBrowser, CannotEnter, Options, Parts, _Test, run_app
 from unlatched.sandbox import SandboxError
@@ -95,6 +97,11 @@ def test_pages_that_are_all_alike_have_the_same_shape():
 
 def request_to(address, failure="", page=False):
     return SimpleNamespace(url=address, failure=failure, is_navigation_request=lambda: page)
+
+
+def answer_to(method, status, headers=None, page=False):
+    request = SimpleNamespace(method=method, is_navigation_request=lambda: page)
+    return SimpleNamespace(url="http://a/", status=status, headers=headers or {}, request=request)
 
 
 @pytest.mark.parametrize(
@@ -153,7 +160,7 @@ def test_what_the_pages_load_straight_from_a_container_is_remembered(monkeypatch
         visitor.on_failure(request_to(url, "net::ERR_NAME_NOT_RESOLVED"))
     visitor.remember_server("ws://0a1b2c3d4e5f:8000/live")
     for url in ("http://notes:8000/moved", "https://live.example.org/", "http://["):
-        visitor.on_response(SimpleNamespace(headers={"x-unlatched-blocked": url}))
+        visitor.on_response(answer_to("GET", 403, headers={"x-unlatched-blocked": url}))
     assert visitor.not_reached == {
         "http://notes:8000/open/notes",
         "http://172.20.0.3:8000/a.png",
@@ -209,6 +216,25 @@ def test_what_the_pages_load_from_our_own_https_address_is_remembered():
     assert visitor.contacted == {"127.0.0.1.example.com"}
 
 
+@pytest.mark.parametrize("asks_for_https", [True, False])
+def test_a_page_that_asks_for_https_itself_still_loads_everything(asks_for_https):
+    # Our proxy only changes a header, and this can also be in the page.
+    options = []
+    page = SimpleNamespace(evaluate=lambda script: asks_for_https)
+    context = MagicMock(new_page=lambda: page)
+    chromium = SimpleNamespace(new_context=lambda **given: options.append(given) or context)
+    config = {"address": "a", "places": [], "container_ports": {}, "canary": "c", "password": "p"}
+    config |= {"given_logins": [], "common_logins": [], "only_given": False}
+    visitor = browser.Visitor(chromium, {**config, "network": "172.20.0.0/16"})
+    visitor.open = lambda address: visitor.not_loaded.add("https://a/after/a/redirect")
+    assert visitor.first_look()["ok"]
+    visitor.start_over(None, "", [])
+    visitor.someone_else()
+    assert [given["bypass_csp"] for given in options] == [False, asks_for_https, asks_for_https]
+    # It loads from now on. If something really needs https://, we see that again.
+    assert bool(visitor.not_loaded) != asks_for_https
+
+
 def test_an_https_address_that_does_not_load_is_named_when_nobody_gets_in(monkeypatch):
     visitor = object.__new__(browser.Visitor)
     visitor.missing, visitor.not_loaded = set(), {"https://127.0.0.1:4000/app.js"}
@@ -240,7 +266,7 @@ def sent_to(address, ports, blocked):
     visitor.is_container = lambda name: False
     visitor.on_answer = lambda request: None
     if blocked:  # the proxy stops most of these
-        visitor.on_response(SimpleNamespace(headers={"x-unlatched-blocked": address}))
+        visitor.on_response(answer_to("GET", 403, headers={"x-unlatched-blocked": address}))
     else:
         visitor.on_failure(request_to(address, page=True))
     return visitor
@@ -315,7 +341,7 @@ def test_a_login_is_only_advised_if_it_can_help(monkeypatch, other_port):
     monkeypatch.setattr("unlatched.run.AutomaticBrowser", Browser)
     monkeypatch.setattr(_Test, "explain_crashes", lambda self: [])
     parts = SimpleNamespace(own=None, places={}, container_ports={})
-    parts.replayer = SimpleNamespace(limit=TimeLimit())
+    parts.replayer = SimpleNamespace(limit=TimeLimit(), check_proxy=lambda: None)
     person = FakePerson(interactive=False)
     test = _Test(person, "0123456789ab", 4000, CANARY, Options(), [], [], {}, parts)
     with contextlib.ExitStack() as stack, pytest.raises(SandboxError) as error:
@@ -744,6 +770,59 @@ def test_the_steps_are_kept_if_the_browser_stops():
     assert outside.answers.get() == ""
 
 
+@pytest.fixture
+def outside(monkeypatch):
+    """The side of the browser that runs here. A test decides what it answers, and when."""
+    outside = object.__new__(AutomaticBrowser)
+    outside.run_id, outside.limit, outside.broken = "0123456789ab", TimeLimit(), ""
+    outside.sent, outside.answers, outside.removed = [], queue.Queue(), []
+    stdin = SimpleNamespace(write=outside.sent.append, flush=lambda: None)
+    outside.process = SimpleNamespace(stdin=stdin)
+    outside.remove = lambda: outside.removed.append(True)
+    monkeypatch.setattr(automatic, "LOOK_AT_PROXY", 0.01)
+    monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: True)
+    return outside
+
+
+def test_nobody_waits_for_the_browser_if_our_proxy_stopped(outside, monkeypatch):
+    # No page loads anymore, and the browser would keep trying for minutes.
+    monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: False)
+    started = time.monotonic()
+    answer = outside._send({"do": "use"}, timeout=30)
+    assert time.monotonic() - started < 5
+    assert answer == {"ok": False, "why": PROXY_STOPPED, "broken": True}
+    assert outside.limit.not_complete == [PROXY_STOPPED]
+    assert outside.removed
+
+
+@pytest.mark.parametrize("docker_works", [True, False])
+def test_a_slow_browser_gets_its_time(outside, monkeypatch, docker_works):
+    looks = []
+
+    def proxy_runs(run_id):
+        looks.append(run_id)
+        if len(looks) == 3:
+            outside.answers.put('{"ok": true}')
+        if not docker_works:
+            raise SandboxError("Docker is busy")
+        return True
+
+    monkeypatch.setattr(sandbox, "proxy_runs", proxy_runs)
+    assert outside._send({"do": "use"}, timeout=30) == {"ok": True}
+    assert len(looks) == 3
+    assert not outside.removed
+
+
+def test_a_browser_that_is_gone_gets_no_more_commands(outside):
+    assert not outside._send({"do": "use"}, timeout=0.05)["ok"]
+    assert outside.removed
+    # A late answer would look like the one to the next command.
+    outside.answers.put('{"ok": true}')
+    answer = outside._send({"do": "leave"}, timeout=0.05)
+    assert answer["broken"] and "it took too long" in answer["why"]
+    assert len(outside.sent) == 1
+
+
 def test_a_setup_code_that_we_do_not_have_is_explained():
     visitor = object.__new__(browser.Visitor)
     visitor.given_logins, visitor.common_logins, visitor.only_given = [], [], False
@@ -920,8 +999,12 @@ class Compared(browser.Visitor):
 
     def __init__(self, landed, pages):
         self.pages = {"/": ("Sign in", "Sign in"), **pages}
-        self.base, self.page = "http://127.0.0.1:1", SimpleNamespace(url="", number=0)
+        self.base = "http://127.0.0.1:1"
+        self.page = SimpleNamespace(number=0, wait_for_timeout=lambda _: None)
         self.open(landed)
+
+    def click(self, control, sends=False):
+        return False
 
     def new_context(self, **_):
         page = SimpleNamespace(url="", number=1)
@@ -941,6 +1024,553 @@ class Compared(browser.Visitor):
 
     def find(self, pattern, page=None, visible=True):
         return pattern.search(self.look(page or self.page)[1])
+
+    def logins(self, page):
+        words = re.split(r"[.,] *", self.look(page)[1])
+        return [label for label in words if browser.LOG_IN.search(label)]
+
+    to_click, deadline = 9, float("inf")  # links and buttons on every page
+    user, email, names = "me", "me@example.com", ()
+
+    def controls(self, page=None):
+        info = {"visible": True, "label": "Rooms", "menu": False, "href": None}
+        return [(info, None)] * self.to_click
+
+    def fields(self, page=None):
+        return []
+
+
+class Unsteady(Compared):
+    """The same, but the app doesn't always answer. `ours` and `theirs` list what comes first."""
+
+    def __init__(self, pages, ours=(), theirs=()):
+        self.first, self.waited = (list(ours), list(theirs)), 0
+        super().__init__("/", pages)
+        self.first[0][:] = ours  # opening it here doesn't count
+
+    def open(self, address, page=None):
+        super().open(address, page)
+        page = page or self.page
+        page.wait_for_timeout = self.wait
+        first = self.first[page.number]
+        self.status = page.status = first.pop(0) if first else 200
+        return bool(self.status)
+
+    def wait(self, milliseconds):
+        self.waited += milliseconds
+
+    def look(self, page):
+        address, words = super().look(page)
+        return address, words if page.status == 200 else ""
+
+
+LOGIN_PAGE, PRIVATE_PAGE = ("password", "password"), ("My rooms", "password")
+
+
+@pytest.mark.parametrize("status", [0, 429, 500, 502, 504])
+@pytest.mark.parametrize("times", [1, 2, 3, 99])
+@pytest.mark.parametrize("whose", ["ours", "theirs"])
+def test_an_app_that_fails_never_shows_that_we_are_in(status, times, whose):
+    visitor = Unsteady({"/": LOGIN_PAGE}, **{whose: [status] * times})
+    assert not visitor.logged_in()
+    # The visitor has a login page without a password field: only a button to log in.
+    visitor = Unsteady({"/": ("Sign in", "Sign in")}, **{whose: [status] * times})
+    assert not visitor.logged_in()
+
+
+@pytest.mark.parametrize("status", [0, 429, 500])
+@pytest.mark.parametrize("whose", ["ours", "theirs"])
+def test_after_a_bad_moment_we_look_again(status, whose):
+    visitor = Unsteady({"/": PRIVATE_PAGE}, **{whose: [status] * 2})
+    assert visitor.logged_in() is True
+    assert visitor.waited
+    assert Unsteady({"/": PRIVATE_PAGE}, **{whose: [status] * 99}).logged_in() is None
+
+
+def test_after_a_bad_moment_the_app_did_look_at_the_login():
+    visitor = Unsteady({"/": LOGIN_PAGE}, ours=[500])
+    opened = visitor.open
+
+    def open_and_notice(*where):
+        opened(*where)
+        visitor.app_failed |= visitor.status != 200
+
+    visitor.open = open_and_notice
+    assert visitor.logged_in() is False
+    assert not visitor.app_failed
+    visitor.first[0][:] = [500] * 99
+    assert visitor.logged_in() is None
+    assert visitor.app_failed
+
+
+@pytest.mark.parametrize(
+    ("ours", "to_click", "answer"),
+    [
+        ("", 0, None),
+        ("Loading", 0, None),
+        ("Account locked. Try again later.", 0, None),
+        ("Account locked. Try again later.", 1, None),
+        ("Wrong login. Back", 1, None),
+        ("Invalid credentials", 1, None),
+        ("Too many attempts", 2, None),
+        ("Something went wrong. Retry", 1, None),
+        ("Unknown user", 1, None),
+        ("Your account is disabled", 1, None),
+        ("Login failed", 1, None),
+        # No list of words is complete, so what it says doesn't matter.
+        ("You are blocked. Home", 1, None),
+        ("Banned", 2, None),
+        ("Incorrect", 1, None),
+        ("Not authorized", 1, None),
+        ("Je bent geblokkeerd", 3, None),
+        ("My rooms", 3, None),
+        # On a page where you can do things, it is about something else.
+        ("My rooms", 4, True),
+        ("Queries blocked, accounts locked", 9, True),
+        ("A long story. " * 30, 0, True),
+        # Where you can log out, you are logged in.
+        ("Too many notes. Log out", 1, True),
+    ],
+)
+def test_a_page_that_only_says_something_is_no_proof(ours, to_click, answer):
+    visitor = Unsteady({"/": (ours, "password")})
+    visitor.to_click = to_click
+    visitor.logins = lambda page: []  # these are words, and not a button
+    assert visitor.logged_in() is answer
+
+
+@pytest.mark.parametrize(
+    ("ours", "ours_status", "theirs_status", "answer"),
+    [
+        ("Sorry", 403, 200, None),  # it only refuses us
+        ("Sorry, Sign in", 403, 200, None),  # and then we don't know if the login was right
+        ("My rooms", 403, 403, True),  # some apps make every page in the browser
+        ("Not found", 404, 200, True),  # a visitor has to log in before the app says that
+        ("My rooms, log out", 403, 200, True),
+    ],
+)
+def test_a_page_that_is_refused_is_no_proof(ours, ours_status, theirs_status, answer):
+    pages = {"/": (ours, "password, Sign in")}
+    visitor = Unsteady(pages, [ours_status] * 9, [theirs_status] * 9)
+    visitor.look = lambda page: Compared.look(visitor, page)
+    assert visitor.logged_in() is answer
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs"),
+    [("Welcome", "Welcome"), ("Sign in. Tip: cats", "Sign in. Tip: dogs")],
+)
+def test_a_login_page_can_have_a_new_address_every_time(ours, theirs):
+    visitor = Compared("/", {"/": (ours, theirs)})
+    look = visitor.look
+    visitor.look = lambda page: (f"/flow/{page.number}", look(page)[1])
+    assert not visitor.logged_in()
+
+
+def test_a_slow_page_gets_its_time():
+    visitor = Unsteady({"/": ("Loading", "password")})
+    visitor.to_click = 0
+    wait = visitor.wait
+
+    def answer_after_8_seconds(milliseconds):
+        wait(milliseconds)
+        if visitor.waited >= 8000:
+            visitor.pages["/"], visitor.to_click = PRIVATE_PAGE, 9
+
+    visitor.wait = answer_after_8_seconds
+    assert visitor.logged_in() is True
+    # But not for ever, and not for a message with a button.
+    visitor = Unsteady({"/": ("Loading", "password")})
+    visitor.to_click = 0
+    assert visitor.logged_in() is None
+    assert 10_000 <= visitor.waited < 30_000
+    visitor = Unsteady({"/": ("Account locked", "password")})
+    visitor.to_click = 1
+    assert visitor.logged_in() is None
+    assert visitor.waited < 5000
+
+
+class Answers:
+    """A page of the browser that gets these answers, one after another."""
+
+    def __init__(self, *answers):
+        self.answers, self.waits = list(answers), []
+
+    def goto(self, address, wait_until):
+        status, after = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if not status:
+            raise OSError("net::ERR_EMPTY_RESPONSE")
+        return SimpleNamespace(status=status, headers={"retry-after": after} if after else {})
+
+    def wait_for_timeout(self, milliseconds):
+        self.waits.append(milliseconds / 1000)
+
+
+@pytest.mark.parametrize(
+    ("answers", "waits", "status"),
+    [
+        ([(200, "")], [], 200),
+        ([(404, "")], [], 404),
+        ([(0, "")], [], 0),
+        ([(429, ""), (503, ""), (200, "")], [1, 1], 200),
+        ([(429, "7"), (200, "")], [7], 200),
+        ([(429, "0"), (200, "")], [1], 200),
+        ([(429, "Wed, 21 Oct 2026 07:28:00 GMT"), (200, "")], [1], 200),
+        # Waiting for a part of the time is of no use.
+        ([(429, "3600"), (200, "")], [], 429),
+        ([(429, "40")], [40], 429),
+        ([(429, "")], [1] * 60, 429),
+    ],
+)
+def test_waiting_until_the_app_wants_to_answer(answers, waits, status):
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.patience, visitor.page = "http://127.0.0.1:1", 60, Answers(*answers)
+    visitor.settle = lambda page: None
+    assert visitor.open("/") == bool(status)
+    assert visitor.page.waits == waits
+    assert visitor.status == status
+
+
+class WithMenu(Unsteady):
+    """The page is only a message, but has a button that opens a menu. `menus` is ours, theirs."""
+
+    def __init__(self, menus):
+        super().__init__({"/": ("Too many notes", "password")})
+        self.menus, self.opened, self.deadline = menus, set(), time.monotonic() + 60
+
+    def controls(self, page=None):
+        number = (page or self.page).number
+        info = {"visible": True, "label": "Menu", "menu": True, "href": None}
+        return [(info, number)]
+
+    def click(self, control, sends=False):
+        self.opened.add(control)
+        return True
+
+    def find(self, pattern, page=None, visible=True):
+        page = page or self.page
+        if page.number in self.opened and pattern.search(self.menus[page.number]):
+            return {}, None
+        return super().find(pattern, page, visible)
+
+
+@pytest.mark.parametrize(
+    ("menus", "answer"),
+    [
+        (("Log out", "Help"), True),
+        (("Help", "Help"), None),
+        (("Log out", "Log out"), None),  # it is there for everyone
+    ],
+)
+def test_a_small_page_can_have_its_logout_in_a_menu(menus, answer):
+    visitor = WithMenu(menus)
+    visitor.new_context = lambda: SimpleNamespace(
+        new_page=lambda: SimpleNamespace(url="", number=1, keyboard=MagicMock()),
+        close=lambda: None,
+        route=lambda *_: None,
+    )
+    visitor.page.keyboard = MagicMock()
+    assert visitor.logged_in() is answer
+
+
+class WithLinks(Unsteady):
+    """A very small page with these links. The other pages are ours, theirs."""
+
+    def __init__(self, links, pages, ours="Rooms", **answers):
+        self.places = {"http://127.0.0.1:1"}
+        self.links, self.opened = links, []
+        super().__init__({"/": (ours, "password"), **pages}, **answers)
+
+    def controls(self, page=None):
+        info = {"visible": True, "menu": False}
+        return [
+            ({**info, "label": label, "href": urljoin(self.base, address)}, None)
+            for label, address in self.links.items()
+        ]
+
+    def open(self, address, page=None):
+        address = address.removeprefix(self.base)
+        self.opened.append(address)
+        return super().open(address, page)
+
+
+@pytest.mark.parametrize(
+    ("page", "answer"),
+    [
+        (("Kitchen", "password"), True),
+        (("Kitchen", "Sign in"), True),
+        # Everyone sees this, or a login page, or we get the same message on every page.
+        (("Help", "Help"), None),
+        (("password", "password"), None),
+        (("Rooms", "password"), None),
+        # We still have to log in there, and only the words around that button are different.
+        (("Unknown name, Log in", "Welcome, Log in"), None),
+        # This page is different for a visitor, but doesn't ask to log in.
+        (("Welcome back", "Welcome"), None),
+        # Nothing is loaded.
+        (("", "password"), None),
+    ],
+)
+def test_a_link_to_a_private_page_proves_that_we_are_in(page, answer):
+    visitor = WithLinks({"Kitchen": "/kitchen"}, {"/kitchen": page})
+    assert visitor.logged_in() is answer
+    if answer:  # the next step starts where it always did
+        assert visitor.page.url == "http://127.0.0.1:1/"
+
+
+@pytest.mark.parametrize("status", [0, 403, 404, 429, 500])
+def test_a_link_that_does_not_work_proves_nothing(status):
+    visitor = WithLinks({"Kitchen": "/kitchen"}, {"/kitchen": ("Kitchen", "password")})
+    opened = visitor.open
+
+    def open_and_fail(address, page=None):
+        opened(address, page)
+        if visitor.opened[-1] == "/kitchen" and not page:
+            visitor.status = status
+        return True
+
+    visitor.open = open_and_fail
+    assert visitor.logged_in() is None
+
+
+@pytest.mark.parametrize(
+    ("theirs", "ours", "answer"),
+    [
+        (401, "Kitchen", True),
+        (403, "Kitchen", True),
+        # The app blocks us, and says so on every page. Only a new visitor gets an error there.
+        (401, "Rooms", None),
+        (403, "Rooms", None),
+        # These don't say that you have to log in.
+        (0, "Kitchen", None),
+        (200, "Kitchen", None),
+        (404, "Kitchen", None),
+        (429, "Kitchen", None),
+        (500, "Kitchen", None),
+    ],
+)
+def test_a_visitor_can_be_refused_without_a_login_page(theirs, ours, answer):
+    visitor = WithLinks({"Kitchen": "/kitchen"}, {"/kitchen": (ours, "Unauthorized")})
+    opened = visitor.open
+
+    def open_and_refuse(address, page=None):
+        opened(address, page)
+        if visitor.opened[-1] == "/kitchen" and page:
+            visitor.status = theirs
+        return True
+
+    visitor.open = open_and_refuse
+    visitor.to_click = 1
+    assert visitor.logged_in() is answer
+
+
+@pytest.mark.parametrize(
+    ("label", "address", "followed"),
+    [
+        ("Kitchen", "/a", True),
+        ("Delete", "/a", False),
+        ("Gone", "/delete/1", False),
+        ("Bye", "/logout", False),
+        ("Elsewhere", "https://app.example.com/a", False),
+    ],
+)
+def test_we_never_follow_a_link_that_does_something(label, address, followed):
+    visitor = WithLinks({label: address}, {address: ("Kitchen", "password")})
+    assert visitor.logged_in() is (followed or None)
+    assert (address in visitor.opened) is followed
+
+
+def test_only_the_logout_itself_tries_buttons_without_a_name():
+    visitor = WithMenu(("Log out", "Help"))
+    visitor.page.keyboard = MagicMock()
+    info = {"visible": True, "label": "", "menu": False, "href": None}
+    visitor.controls = lambda page=None: [(info, 0)]
+    assert not visitor.find_log_out()
+    assert not visitor.opened
+    assert visitor.find_log_out(nameless=True)
+
+
+ABOUT_LOGINS = [
+    "Sign in history",
+    "Login settings",
+    "Sign-in & security",
+    "Login page",
+    "Last login: today",
+    "Log in as another user",
+]
+
+
+@pytest.mark.parametrize("label", ABOUT_LOGINS)
+@pytest.mark.parametrize("landed", [None, "/"])
+def test_a_link_about_logins_does_not_mean_that_we_are_out(label, landed):
+    # This is a normal page, with enough to click on. A link proves that we are in.
+    links = {name: "/kitchen" for name in ("Kitchen", "Garden", "Attic", "Hall", label)}
+    pages = {"/": (f"Rooms, {label}", "Welcome, Log in")}
+    # The menu with that link can be on every page.
+    private = {"/kitchen": (f"Kitchen, {label}", "password, Log in")}
+    assert WithLinks(links, pages | private).logged_in(landed) is True
+    # Without any proof, we don't know. And that is not a "no".
+    public = {"/kitchen": ("Kitchen", "Kitchen")}
+    assert WithLinks(links, pages | public).logged_in(landed) is None
+
+
+@pytest.mark.parametrize("landed", [None, "/"])
+@pytest.mark.parametrize("to_click", [2, 9])
+@pytest.mark.parametrize("ours", ["Welcome, Wrong password, Log in", "Welcome admin, Log in"])
+def test_who_still_gets_the_same_login_button_is_out(ours, to_click, landed):
+    visitor = Unsteady({"/": (ours, "Welcome, Log in")})
+    visitor.to_click = to_click
+    assert visitor.logged_in(landed) is False
+
+
+@pytest.mark.parametrize("landed", [None, "/"])
+def test_a_login_link_for_everyone_does_not_mean_that_we_are_out(landed):
+    # "Login help" is at the bottom of every page. Only a visitor also gets "Log in".
+    links = dict.fromkeys(("Kitchen", "Garden", "Attic", "Hall", "Login help"), "/kitchen")
+    private = {"/kitchen": ("Kitchen, Login help", "password, Log in, Login help")}
+    start = {"/": ("Rooms, Login help", "Welcome, Log in, Login help")}
+    assert WithLinks(links, start | private).logged_in(landed) is True
+    # After a refused login, we still get both.
+    start = {"/": ("Unknown name, Log in, Login help", "Welcome, Log in, Login help")}
+    assert WithLinks(links, start | private).logged_in(landed) is False
+
+
+def test_a_refused_login_costs_no_extra_visits():
+    # Most logins that we try are refused, and an app can block who asks too much.
+    links = dict.fromkeys(("Kitchen", "Garden", "Attic", "Hall", "Log in"), "/kitchen")
+    visitor = WithLinks(links, {"/": ("Welcome admin, Log in", "Welcome, Log in")})
+    assert visitor.logged_in() is False
+    assert visitor.opened == ["/", "/", "/"]  # the first one is of this stand-in
+
+
+def test_who_can_only_log_in_is_out():
+    visitor = Unsteady({"/sorry": ("That did not work, Log in again", "password, Sign in")})
+    visitor.to_click = 1
+    assert visitor.logged_in("/sorry") is False
+    visitor.to_click = 2  # there is something else, and we don't know what that means
+    assert visitor.logged_in("/sorry") is None
+
+
+@pytest.mark.parametrize(
+    ("name", "theirs", "answer"),
+    [
+        ("title", "password", True),  # a small setup page after the first login
+        ("setup token", "password", None),  # we have to prove something first
+        ("name", "name", None),  # the login form, in another language
+    ],
+)
+def test_a_message_has_nothing_new_to_fill_in(name, theirs, answer):
+    visitor = Unsteady({"/": ("Almost done", "password")})
+    visitor.to_click = 1
+    visitor.fields = lambda page=None: [
+        ({"visible": True, "kind": "text", "name": theirs if page and page.number else name}, None)
+    ]
+    assert visitor.logged_in() is answer
+
+
+def test_a_start_page_that_changes_is_not_a_no():
+    # Nothing on it tells who we are. After the login we came back here, without the form.
+    visitor = Unsteady({"/": ("Tip: cats", "Tip: dogs")})
+    assert visitor.got_in() is False
+    assert visitor.unclear
+    # But if we got the login form again, then the login was refused.
+    visitor = Unsteady({"/": ("Tip: cats", "Tip: dogs"), "/login": LOGIN_PAGE})
+    visitor.page.url = visitor.base + "/login"
+    assert visitor.got_in() is False
+    assert not visitor.unclear
+
+
+def test_an_error_page_of_the_browser_is_not_where_we_ended_up():
+    # The connection was lost right after the login, but the start page shows the login form.
+    lost = "chrome-error://chromewebdata/"
+    visitor = Compared("/", {"/": LOGIN_PAGE, lost: ("This site can't be reached", "")})
+    visitor.page.url = lost
+    visitor.logged_in = lambda landed=None: None if landed else False
+    assert visitor.got_in() is False
+    assert not visitor.unclear
+
+
+def test_an_app_that_keeps_failing_is_not_called_unclear():
+    # Then there is a better reason to give.
+    visitor = Compared("/", {"/": LOGIN_PAGE})
+    visitor.app_failed, visitor.logged_in = True, lambda: None
+    assert visitor.got_in() is False
+    assert not visitor.unclear
+
+
+def test_a_menu_that_leads_to_another_page_proves_nothing():
+    visitor = WithMenu(("Log out", "Help"))
+    visitor.pages["/other"] = ("Log out", "Log out")
+    visitor.new_context = lambda: SimpleNamespace(
+        new_page=lambda: SimpleNamespace(url="", number=1, keyboard=MagicMock()),
+        close=lambda: None,
+        route=lambda *_: None,
+    )
+
+    def leave_the_page(control, sends=False):
+        if not control:
+            visitor.page.url = visitor.base + "/other"
+        return True
+
+    visitor.click = leave_the_page
+    visitor.page.keyboard = MagicMock()
+    assert visitor.logged_in() is None
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_the_name_of_a_login_can_be_on_its_menu(works):
+    visitor = FakePages(form("user", "password"))
+    seen = []
+
+    def got_in():
+        seen.append(visitor.known_as())
+        return works
+
+    visitor.got_in = got_in
+    assert visitor.log_in("admin", "admin") is works
+    assert seen == [["admin"]]
+    assert visitor.known_as() == (["admin"] if works else [])
+
+
+@pytest.mark.parametrize(
+    ("landed", "home", "there", "answer", "unclear"),
+    [
+        ("/desk", False, True, True, False),
+        ("/desk", None, True, True, False),
+        ("/desk", False, None, False, True),
+        ("/desk", None, False, False, True),
+        ("/desk", False, False, False, False),
+        ("/", None, None, False, True),
+        ("/", False, None, False, True),
+        ("/", False, False, False, False),
+        ("/", True, None, True, False),
+    ],
+)
+def test_getting_in_remembers_that_we_could_not_tell(landed, home, there, answer, unclear):
+    visitor = Compared(landed, {"/desk": ("My rooms", "")})
+    visitor.logged_in = lambda landed=None: there if landed else home
+    assert visitor.got_in() is answer
+    assert visitor.unclear is unclear
+
+
+@pytest.mark.parametrize(
+    ("logged_in", "why"),
+    [
+        (False, None),
+        (True, "the app still showed private pages after the logout button"),
+        (None, "the app gave no normal page after the logout button"),
+    ],
+)
+def test_a_logout_that_we_can_not_see_is_not_tested(logged_in, why):
+    visitor = object.__new__(browser.Visitor)
+    visitor.open = visitor.click = lambda *_: True
+    visitor.clear_the_way = lambda: None
+    visitor.page = SimpleNamespace(locator=lambda _: "dialog")
+    visitor.user, visitor.email, visitor.names = "me", "me@example.com", []
+    visitor.find = lambda pattern, root=None: None if root == "dialog" else ({}, None)
+    visitor.logged_in = lambda: logged_in
+    answer = visitor.leave()
+    assert (answer["ok"], answer.get("why")) == (not why, why)
 
 
 @pytest.mark.parametrize(
@@ -1019,6 +1649,8 @@ def other(how=None, sign_up_page="/signup", login_page="/login", logins=(), acce
         sign_up_page=sign_up_page,
         login_page=login_page,
         create_account=lambda: how,
+        app_failed=False,
+        unclear=False,
         go_to_login=lambda: bool(login_page),
         log_in=lambda user, password: accepts_all or (user, password) in logins,
         look_around=lambda: looked.append(sign_up_page),
@@ -1073,6 +1705,21 @@ def test_a_stranger_with_a_well_known_login():
     assert "sign_up" not in answer
 
 
+def test_a_made_up_login_gets_a_second_try_if_the_app_failed():
+    everyone = other(accepts_all=True)
+    log_in, tries = everyone.log_in, []
+
+    def fail_once(*login):
+        tries.append(login)
+        everyone.app_failed = len(tries) == 1
+        return not everyone.app_failed and log_in(*login)
+
+    everyone.log_in = fail_once
+    answer = visitor_with(other(accepts_all=True), everyone).stranger()
+    assert not answer["login"]
+    assert answer["no_login"] == "every name and password works"
+
+
 def test_an_app_that_accepts_every_login_has_no_well_known_one():
     # Some apps make an account for every new name. Then `admin` is nothing special.
     everyone = [other(accepts_all=True) for _ in range(2)]
@@ -1091,10 +1738,141 @@ def test_a_missing_page_is_not_the_same_as_being_refused():
     assert answer["tried"] == 0
 
 
+UNCLEAR = "the app did not show if"
+
+
+def unclear(guest, *answers):
+    """Let nobody tell if a login or sign-up worked. True: it was unclear this time."""
+    answers = list(answers)
+
+    def look(*_):
+        guest.unclear = answers.pop(0) or guest.unclear
+
+    guest.log_in = guest.create_account = look
+    return guest
+
+
+def test_a_login_that_we_can_not_judge_is_not_refused():
+    answer = visitor_with(unclear(other(), True, False)).stranger()
+    assert answer["no_login"] == f"not tested: {UNCLEAR} admin / admin works"
+    assert answer["tried"] == 1
+    answer = visitor_with(unclear(other(), False, True)).stranger()
+    assert answer["no_login"] == f"not tested: {UNCLEAR} admin / changeme works"
+    answer = visitor_with(unclear(other(), True, True)).stranger()
+    assert answer["no_login"] == f"not tested: {UNCLEAR} admin / admin works"
+    assert answer["tried"] == 0
+    # The other side: it did show that.
+    answer = visitor_with(unclear(other(), False, False)).stranger()
+    assert (answer["tried"], answer["no_login"]) == (2, "")
+
+
+def test_a_later_login_that_works_is_still_found():
+    guest = unclear(other(), True)
+    first = guest.log_in
+    guest.log_in = lambda user, password: password == "changeme" or first()
+    answer = visitor_with(guest, other()).stranger()
+    assert (answer["login"], answer["no_login"]) == ("admin / changeme", "")
+
+
+def test_a_second_account_that_we_can_not_judge_is_not_refused():
+    answer = visitor_with(unclear(other(), True)).second_account()
+    assert answer["no_sign_up"] == f"not tested: {UNCLEAR} it made a second account"
+    answer = visitor_with(unclear(other(), False)).second_account()
+    assert answer["no_sign_up"] == "could not create a second account"
+
+
+def test_a_made_up_login_that_we_can_not_judge_did_not_get_in():
+    known = other(logins=[("admin", "admin")])
+    answer = visitor_with(known, unclear(other(), True, True)).stranger()
+    # This login did work, whatever the made-up one does.
+    assert answer["login"] == "admin / admin"
+    assert "sign_up" not in answer
+
+
+@pytest.mark.parametrize(
+    ("flag", "why"),
+    [
+        ("", "the app did not accept this --user and --password"),
+        ("unclear", f"{UNCLEAR} this --user and --password works"),
+        ("app_failed", f"{UNCLEAR} this --user and --password works"),
+    ],
+)
+def test_our_own_login_that_we_can_not_judge_is_not_refused(flag, why):
+    visitor = object.__new__(browser.Visitor)
+    visitor.given_logins, visitor.only_given = [("me", "mine")], True
+
+    def log_in(*_):
+        setattr(visitor, flag or "nothing", True)
+
+    visitor.log_in = log_in
+    assert visitor.find_a_way_in() == {"ok": False, "why": why}
+
+
+def failing(guest, *answers):
+    """Let the app fail on some logins and sign-ups. True: it failed this time."""
+    answers = list(answers)
+
+    def fail(*_):
+        guest.app_failed = answers.pop(0) or guest.app_failed
+
+    guest.log_in = guest.create_account = fail
+    return guest
+
+
+def test_an_app_that_fails_did_not_refuse_a_login():
+    answer = visitor_with(failing(other(), True, True)).stranger()
+    assert answer["tried"] == 0
+    assert answer["no_login"] == "not tested: the app answered with an error"
+    # Only the ones that it looked at count, also after an error.
+    answer = visitor_with(failing(other(), True, False)).stranger()
+    assert (answer["tried"], answer["no_login"]) == (1, "")
+
+
+def test_an_app_that_fails_did_not_refuse_a_second_account():
+    answer = visitor_with(failing(other(), True)).second_account()
+    assert answer["no_sign_up"] == "not tested: the app answered with an error"
+    answer = visitor_with(failing(other(), False)).second_account()
+    assert answer["no_sign_up"] == "could not create a second account"
+
+
+@pytest.mark.parametrize(
+    ("method", "page", "status", "failed"),
+    [
+        ("POST", False, 500, True),
+        ("POST", False, 429, True),
+        ("GET", True, 503, True),  # then there is no form to send
+        ("POST", False, 401, False),
+        ("POST", False, 200, False),
+        ("GET", True, 404, False),
+        ("GET", False, 500, False),  # a picture, for example
+    ],
+)
+def test_noticing_that_the_app_failed(method, page, status, failed):
+    visitor = object.__new__(browser.Visitor)
+    visitor.on_response(answer_to(method, status, page=page))
+    assert visitor.app_failed == failed
+
+
 def test_running_out_of_time_is_not_a_result():
     slow = other()
     slow.time_left = lambda: False
     assert visitor_with(slow).stranger()["no_login"] == "not tested: it took too long"
+
+
+def test_what_a_stranger_comes_across_is_in_the_report_too(monkeypatch):
+    # The browser only tells what the first visitor knows.
+    looks_up(monkeypatch, {"notes": "172.20.0.3"})
+    monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))
+    config = {"address": "localhost:3000", "canary": "c", "password": "ours", "only_given": False}
+    config |= {"places": [], "container_ports": {}, "network": "172.20.0.0/16"}
+    first = browser.Visitor(None, {**config, "given_logins": [], "common_logins": []})
+    guest = first.someone_else()
+    guest.on_answer = lambda request: None
+    for asked in ("http://notes:8000/a", "https://localhost:3000/b", "https://cdn.example.org/c"):
+        guest.on_failure(request_to(asked))
+    assert first.not_reached == {"http://notes:8000/a"}
+    assert first.not_loaded == {"https://localhost:3000/b"}
+    assert first.contacted == {"cdn.example.org"}
 
 
 def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
@@ -1435,6 +2213,83 @@ def test_a_setup_that_asks_for_a_code_from_a_file_is_tested_completely(monkeypat
         assert code not in text
 
 
+# After each wrong login and each refused sign-up, the app is too busy for the next two pages.
+BUSY = """
+left = []
+
+
+class Handler(Handler):
+    def do_GET(self):
+        if not left:
+            return super().do_GET()
+        left.pop()
+        self.send_response(429)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_POST(self):
+        if self.path == "/login" or (self.path == "/signup" and USERS):
+            left[:] = [1, 1]
+        super().do_POST()
+
+    def log_in(self, name):
+        left.clear()
+        super().log_in(name)
+
+
+server = ThreadingHTTPServer("""
+
+
+@pytest.mark.docker
+def test_an_app_that_is_busy_does_not_let_strangers_in(tmp_path):
+    before, start_server, after = (
+        (TIGHT.parent / "server.py").read_text().partition("server = ThreadingHTTPServer(")
+    )
+    assert start_server
+    (tmp_path / "server.py").write_text(before + BUSY + after)
+    (tmp_path / "docker-compose.yml").write_text(TIGHT.read_text())
+    report = run_app(tmp_path / "docker-compose.yml", FakePerson(interactive=False))
+    assert report.findings == []
+    assert "every name" not in report.logins
+
+
+# Everyone can sign up and `admin` / `admin` works, but those accounts get a very small page. Its
+# menu is only made when you open it.
+SMALL = """
+USERS["admin"] = "admin"
+SMALL_PAGE = '''<p>No backups yet. Status: unknown. Too many rules. Try again later.</p>
+<button onclick="menu.innerHTML = '<a href=/logout>Log out</a>'">Menu</button><p id=menu></p>'''
+
+
+class Handler(Handler):
+    def do_GET(self):
+        # The sign-up page suggests the name "owner", so that is the first account.
+        if self.path != "/logout" and self.user() not in (None, "owner"):
+            self.answer(SMALL_PAGE)
+        else:
+            super().do_GET()
+
+
+server = ThreadingHTTPServer("""
+
+
+@pytest.mark.docker
+def test_a_stranger_with_a_very_small_page_is_noticed(tmp_path):
+    server = (TIGHT.parent / "server.py").read_text()
+    before, start_server, after = server.partition("server = ThreadingHTTPServer(")
+    assert start_server
+    (tmp_path / "server.py").write_text(before + SMALL + after)
+    # The first account can be made, although `admin` is there already.
+    settings = (TIGHT.parent / "open-sign-up.yml").read_text()
+    (tmp_path / "docker-compose.yml").write_text(settings)
+    report = run_app(tmp_path / "docker-compose.yml", FakePerson(interactive=False))
+    assert report.canary_seen
+    assert {(f.title, f.verdict.name) for f in report.findings} == {
+        ("Anyone can log in with a well-known name and password", "CONFIRMED"),
+        ("Strangers can create an account", "REVIEW"),
+    }
+
+
 @pytest.mark.docker
 def test_an_app_that_hides_if_you_are_logged_in_is_tested_completely():
     person = FakePerson(interactive=False)
@@ -1642,6 +2497,7 @@ def test_the_app_never_sees_how_we_hide_a_visit(run_id, tmp_path):
 # A page that tries to go around our proxy, by every name and address of its own container.
 AROUND = """
 import socket
+from threading import Thread
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 NAME = socket.gethostname()
@@ -1656,6 +2512,10 @@ for (const host of HOSTS) {
   new WebSocket(at.replace("http", "ws") + "socket");
   const code = `fetch("${at}worker", {mode: "no-cors"}).catch(() => 0)`;
   new Worker(URL.createObjectURL(new Blob([code])));
+  // A video call goes to an address in numbers, and with UDP.
+  const call = new RTCPeerConnection({iceServers: [{urls: `stun:${host}:9000`}]});
+  call.createDataChannel("x");
+  call.createOffer().then(offer => call.setLocalDescription(offer));
 }
 fetch("/normal");
 </script>'''.replace("HOSTS", str(HOSTS))
@@ -1671,6 +2531,13 @@ class Around(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+def listen():
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("", 9000))
+    while server.recv(4096):
+        print("GOT /around/call", flush=True)
+
+Thread(target=listen, daemon=True).start()
 print("HOSTS", *HOSTS, flush=True)
 ThreadingHTTPServer(("", 8000), Around).serve_forever()
 """

@@ -27,7 +27,7 @@ Other programs on your computer can see a password in a command. Set `UNLATCHED_
 
 Use the app yourself, in your own browser. unlatched tells you what to do in three steps, and asks you to press Enter after each one. Use a private window, so cookies from your other apps stay out of the sandbox.
 
-Unlike the automatic browser, your own browser can still reach the internet and other servers on your network. unlatched blocks redirects that lead out of the sandbox, but a page can still send your browser elsewhere through a script or a link, so use `--manual` only for an app you would also open normally. Don't upload very large files, such as a video, because the proxy keeps a whole upload in its memory (2 GB at most) and that can stop the test.
+Unlike the automatic browser, your own browser can still reach the internet and other servers on your network. unlatched blocks redirects that lead out of the sandbox, but a page can still send your browser elsewhere through a script or a link, so use `--manual` only for an app you would also open normally.
 
 ```bash
 unlatched docker-compose.yml --manual
@@ -69,7 +69,7 @@ unlatched docker-compose.yml --yes
 
 ### `--keep`
 
-Leave the app running after the report, so you can try the `curl` commands. Remove it with `unlatched clean`.
+Leave the app running after the report, so you can try the `curl` commands. Remove it with `unlatched clean`. If the proxy of the sandbox stopped during the test, the app can't be opened anymore and is still removed.
 
 ```bash
 unlatched docker-compose.yml --keep

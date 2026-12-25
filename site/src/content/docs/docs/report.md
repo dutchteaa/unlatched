@@ -111,12 +111,16 @@ Does it say **The app speaks HTTPS itself**? That is only information. The sandb
 Does it say **the test is not complete**? Something stopped part of the test from running, and the exit code is `2` unless something was found (anything found before that is still in the report). The report names the reason:
 
 - **The time was up, or the browser stopped:** the app was too slow or too big, or the browser ran into a problem. Use [`--manual`](../options/#--manual) and open the pages you care about yourself.
-- **The proxy stopped, or the app got too many requests:** the recording grew too large, or an upload was too big. Run again without very large uploads, or open fewer pages with `--manual`.
+- **The proxy stopped, or the recording grew too large:** open fewer pages with [`--manual`](../options/#--manual), or test again.
+- **The app stopped answering, or started to refuse everything:** the app quit, kept answering with errors, or blocked the test (for example after the wrong logins). Try again, or use [`--manual`](../options/#--manual).
+- **Some pages are packed in a way that unlatched can't open:** unlatched can't read those answers to see what is in them.
 - **Pages tried to load a full `https://` address of the app, or the address of a container:** the report names up to three addresses. Look in the app's settings to see if it should use another address (pages normally can't reach a container by its internal name in your own browser either).
 
 Does it say **the automatic browser stopped clicking around**? It ran out of time before opening every page of a big app. That doesn't change the exit code; use [`--manual`](../options/#--manual) if you want to open more pages yourself.
 
-If more was skipped than tested, the report warns you. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses, and which were not tested at all. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
+If more was skipped than tested, the report warns you. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses (right in the result line when nothing was found), and which were not tested at all. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
+
+Does it say **the app did not show if admin / admin works**? After that login, the app showed nothing that proves if it worked or not. So it isn't a finding, but you can't rule it out either: try that login yourself. The report can say the same about a second account. When nothing was found, this is right in the result line too, and it doesn't change the exit code.
 
 ## Compare with an earlier report
 

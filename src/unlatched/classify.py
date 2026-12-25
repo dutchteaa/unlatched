@@ -30,6 +30,7 @@ class Answer:
     status: int
     headers: list[tuple[str, str]]
     body: bytes
+    unreadable: bool = False  # `body` is still packed, so we can't look for our text in it
 
     def header(self, name: str) -> str:
         return next((v for n, v in self.headers if n.lower() == name.lower()), "")
@@ -40,11 +41,6 @@ class Answer:
         # latin-1 gives every byte a character, so this also works for images.
         body = self.body.decode("latin-1")
         return "\n".join([self.header("Location"), self.header("Content-Disposition"), body])
-
-    @property
-    def packed_twice(self) -> bool:
-        """Then `body` is not unpacked, so we can't read it."""
-        return "," in self.header("Content-Encoding")
 
     @property
     def ok(self) -> bool:
@@ -65,13 +61,14 @@ def classify(
     started: float,
     public_before: bool,
     known_pages: list[list[Answer]],
-    echoes: list[Answer],
+    echoes: list[Answer] | None,
 ) -> Classified:
     """Compare the answer with a login (`control`) and without one. The first match wins.
 
     `known_pages` holds samples of the login page and of pages that don't exist, each requested
     twice. `echoes` holds answers for the same address with a made-up name instead of the canary.
-    `started` is when the run began.
+    It is None if we needed those and did not get them: then the canary in this answer can be just
+    the address again, so it proves nothing. `started` is when the run began.
     """
     if control is None or control.status >= 400:
         return Classified(Verdict.SKIPPED, "did not work with your login either")
@@ -79,17 +76,20 @@ def classify(
         return Classified(Verdict.SKIPPED, "no answer without a login")
     if anonymous.status == 429:
         return Classified(Verdict.SKIPPED, "the app said there were too many requests")
-    if contains(anonymous, canary) and not (
-        echoes and same_page(anonymous, echoes, also_ignore=[canary])
-    ):
-        return Classified(Verdict.CONFIRMED, f"the answer contains {canary}")
-    if anonymous.status in REFUSALS or anonymous.status in REDIRECTS:
+    if contains(anonymous, canary) and echoes is not None:
+        if not (echoes and same_page(anonymous, echoes, also_ignore=[canary])):
+            return Classified(Verdict.CONFIRMED, f"the answer contains {canary}")
+    refused = anonymous.status in REFUSALS or anonymous.status in REDIRECTS
+    not_sure = echoes is None and contains(anonymous, canary)
+    if refused and not not_sure:
         return Classified(Verdict.PROTECTED)
     # Some apps show their login page on every address, also before login. So look at this before
     # calling a page public, but don't compare a page with itself.
     others = [samples for samples in known_pages if samples[0].path != anonymous.path]
     if any(same_page(anonymous, samples) for samples in others):
         return Classified(Verdict.PROTECTED)
+    if refused:
+        return Classified(Verdict.SKIPPED, "could not see if it only repeats the address")
     if public_before:
         return Classified(Verdict.PUBLIC)
     if anonymous.ok and came_with_the_app(anonymous, started):
@@ -99,6 +99,14 @@ def classify(
     if anonymous.body == control.body:
         return Classified(Verdict.REVIEW, "gives the same answer as with your login")
     return Classified(Verdict.REVIEW, "gives a different answer than with your login")
+
+
+def says_nothing(answer: Answer | None) -> bool:
+    """Tell if this is no answer about the page: none at all, too many requests or a broken app.
+
+    So the page is not closed. An error can still show private data, so look for our text first.
+    """
+    return answer is None or answer.status == 429 or answer.status >= 500
 
 
 def contains(answer: Answer, canary: str) -> bool:

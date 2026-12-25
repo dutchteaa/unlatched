@@ -93,6 +93,23 @@ def test_the_package_is_made_where_nothing_else_ran():
     assert set(jobs["publish"]["needs"]) == {"build", "test"}
 
 
+def test_publish_downloads_the_exact_artifact_from_build():
+    # Every job in a run shares artifact names, so `test` could replace `package` by name.
+    jobs = WORKFLOWS["release.yml"]
+    [upload] = [s for s in jobs["build"]["steps"] if "upload-artifact" in s.get("uses", "")]
+    [download] = [s for s in jobs["publish"]["steps"] if "download-artifact" in s.get("uses", "")]
+    assert upload.get("id")
+    outputs = jobs["build"].get("outputs") or {}
+    expected_output = f"${{{{ steps.{upload['id']}.outputs.artifact-id }}}}"
+    names = [name for name, value in outputs.items() if value == expected_output]
+    assert len(names) == 1
+    options = download.get("with") or {}
+    assert "name" not in options
+    assert options.get("artifact-ids") == f"${{{{ needs.build.outputs.{names[0]} }}}}"
+    assert options.get("digest-mismatch", "error") == "error"
+    assert options.get("path") == "dist/"
+
+
 def test_the_checks_that_github_waits_for_still_have_the_same_names():
     # With another name, nothing can be merged anymore.
     names = set()

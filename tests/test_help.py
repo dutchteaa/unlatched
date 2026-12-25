@@ -322,7 +322,7 @@ def try_to_get_in(monkeypatch, tmp_path):
         options = Options(login=("heron", "Walrus-9"), output=output)
         images = images or {"web": ("giraffe-home-web", "sha256:123")}
         parts = SimpleNamespace(own=None, places={}, container_ports={}, way_out=lambda: None)
-        parts.replayer = SimpleNamespace(limit=TimeLimit())
+        parts.replayer = SimpleNamespace(limit=TimeLimit(), check_proxy=lambda: None)
         private = [*private_values(COMPOSE), ("folder", "giraffe-home")]
         test = _Test(
             *(person, "0123456789ab", 4000, CANARY, options, [], [], images, parts),

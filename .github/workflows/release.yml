@@ -30,6 +30,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +60,8 @@ jobs:
           # Not in this folder, because then the list would be in the package.
           uv export --locked --only-group build --no-emit-project --output-file "$RUNNER_TEMP/tools.txt"
           uv build --build-constraints "$RUNNER_TEMP/tools.txt" --require-hashes
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
           path: dist/
@@ -81,8 +84,10 @@ jobs:
           version: "0.13.12"
           require-checksums: true
           enable-cache: false
+      # Download by id, not by name: every job in a run shares artifact names, so `test` could
+      # replace `package`, while an id belongs only to the immutable upload from `build`.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: package
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: dist/
       - run: uv publish --trusted-publishing always

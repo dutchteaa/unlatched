@@ -11,7 +11,7 @@ import re
 import socket
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
-from ipaddress import IPv4Interface
+from ipaddress import IPv4Interface, IPv6Address
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -65,7 +65,7 @@ COPIED_KEYS = (
     "ulimits",
 )
 # These get their own handling below, so they are not reported as "any other key".
-HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file")
+HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file", "build")
 HOST_POWER_KEYS = ("privileged", "cap_add", "devices", "device_cgroup_rules", "use_api_socket")
 HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
 
@@ -346,12 +346,21 @@ def _gives_power(key: str, value) -> bool:
 
 
 def is_an_address(name: str) -> bool:
-    """Tell if Linux reads this name as an address, such as `127.1` or `2886795265`."""
-    if "localhost" in name.lower().split("."):  # also `localhost.localdomain`
+    """Tell if Linux reads this name as an address, such as `127.1`, `2886795265` or `[::1]`."""
+    host = name.rstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if "localhost" in host.lower().split("."):  # also `localhost.localdomain`
         return True
     try:
-        socket.inet_aton(name)
+        socket.inet_aton(host)
+        return True
     except OSError:
+        pass
+    try:
+        # IPv6 addresses can carry a zone id after `%`, such as `fe80::1%25eth0`.
+        IPv6Address(host.partition("%")[0])
+    except ValueError:
         return False
     return True
 
@@ -362,7 +371,8 @@ def only_docker_knows(address: str) -> bool:
     A name with a dot can also be a public one that is in the compose file as an alias. At home,
     the browser then goes to that place, as with every other server on the internet.
     """
-    name = urlsplit(address).hostname or ""
+    # A trailing dot (`notes.`) is the DNS root, not a public domain.
+    name = (urlsplit(address).hostname or "").strip(".")
     return "." not in name or is_an_address(name)
 
 
@@ -399,21 +409,33 @@ def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> 
         changes.append(Change(name, "container_name", "kept as a hostname only"))
     if set(service.get("networks") or {}) - {"default"}:
         changes.append(Change(name, "networks", "replaced by one isolated network"))
-    if built is not None and service.get("build"):
-        when = f" on {built.date}" if built.date else ""
-        changes.append(
-            Change(
-                name,
-                "build",
-                f"uses the image `{built.name}` that you built{when}. Everything that your "
-                "Dockerfile copied or set is in it, so maybe also your .env. Build it again if "
-                "you changed something",
+    if service.get("build"):
+        if built is not None:
+            when = f" on {built.date}" if built.date else ""
+            changes.append(
+                Change(
+                    name,
+                    "build",
+                    f"uses the image `{built.name}` that you built{when}. Everything that your "
+                    "Dockerfile copied or set is in it, so maybe also your .env. Build it again "
+                    "if you changed something",
+                )
             )
-        )
+        else:
+            # Many projects publish their image and also keep `build:` in the same file, so we
+            # don't refuse. Warn clearly in case the name is only meant for a local build.
+            changes.append(
+                Change(
+                    name,
+                    "build",
+                    f"not built; downloads `{service['image']}` if it is not on this computer "
+                    "yet. If you build it yourself, run `docker compose build` first so Docker "
+                    "doesn't download someone else's image with that name",
+                    warning=True,
+                )
+            )
     for key, value in service.items():
         if key in COPIED_KEYS or key in HANDLED_KEYS or not value:
-            continue
-        if key == "build" and built is not None:
             continue
         changes.append(Change(name, key, "removed", host_power=_gives_power(key, value)))
     return changes
@@ -855,7 +877,7 @@ def add_limits(compose: dict, memory: int) -> dict:
     for name, service in compose["services"].items():
         services[name] = {
             **service,
-            # The proxy keeps an upload in its memory. Without a limit, an app could fill it.
+            # A request can still make the proxy use a lot of memory, for example a packed upload.
             "mem_limit": min(PROXY_MEMORY, most) if name == PROXY_SERVICE else most,
             "pids_limit": 8192,  # programs and threads together
             "logging": {"driver": "json-file", "options": {"max-size": "50m"}},

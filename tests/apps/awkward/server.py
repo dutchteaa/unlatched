@@ -3,7 +3,8 @@
 Everything happens in one page. It has an unreachable skip link, a login form behind a button, a
 hidden button to log out that is always there, a sign-up form behind another button, a button that
 is only enabled after leaving a field, icons with their name as text, a dialog that is not a form, a
-menu that covers another one, a menu with only your name on it and a file field without a form.
+menu that covers another one, a menu with only your name on it and a file field without a form. The
+page asks for https://, and your name comes after a redirect.
 """
 
 import json
@@ -15,6 +16,7 @@ from urllib.parse import unquote
 USERS, SESSIONS, BOXES, FILES = {}, {}, [], {}
 
 PAGE = """<!doctype html><title>Boxes</title>
+<meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests">
 <style>.skip { position: absolute; top: -99px } .cover { position: fixed; inset: 0; background: #eee }</style>
 <a class="skip" href="#main">Skip to content</a><div id="main"></div>
 <div hidden><button>Log out</button></div>
@@ -60,7 +62,7 @@ async function home() {
     <button id="add" title="New box"><i>create_new_box</i></button>
     <input type="file" id="file" hidden><ul id="list"></ul><div id="extra"></div>`);
   on("now", () => { extra.innerHTML = '<div class="cover">Nothing is open</div>' });
-  who.textContent = await (await fetch("/api/me")).text();
+  who.textContent = await (await fetch("/api/name")).text();
   on("who", () => {
     extra.innerHTML = '<button id="out"><i>exit_to_app</i>Log out</button>';
     on("out", async () => { await post("/api/logout", {}); location.reload() });
@@ -98,6 +100,8 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(PAGE, kind="text/html")
         elif self.session() not in SESSIONS:
             self.answer("log in first", 401)
+        elif self.path == "/api/name":
+            self.answer("", 302, to="/api/me")
         elif self.path == "/api/me":
             self.answer(SESSIONS[self.session()])
         elif self.path == "/api/boxes":
@@ -132,13 +136,15 @@ class Handler(BaseHTTPRequestHandler):
                 cookie = f"session={session}; Path=/; HttpOnly"
         self.answer("ok", cookie=cookie)
 
-    def answer(self, content, status=200, kind="text/plain", cookie=None):
+    def answer(self, content, status=200, kind="text/plain", cookie=None, to=None):
         data = content if isinstance(content, bytes) else content.encode()
         self.send_response(status)
         self.send_header("Content-Type", f"{kind}; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         if cookie:
             self.send_header("Set-Cookie", cookie)
+        if to:
+            self.send_header("Location", to)
         self.end_headers()
         self.wfile.write(data)
 

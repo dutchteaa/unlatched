@@ -26,6 +26,7 @@ from unlatched.compose import (
     entry_candidates,
     env_file_paths,
     find_real_addresses,
+    is_an_address,
     local_address,
     local_places,
     only_docker_knows,
@@ -402,10 +403,18 @@ def test_build_without_image_stops(build):
         build({"image": None, "build": {"context": "."}})
 
 
-def test_build_next_to_an_image_is_dropped(build):
+def test_build_next_to_an_image_warns_about_downloading(build):
     sandbox = build({"build": {"context": "."}})
     assert "build" not in web(sandbox)
-    assert change(sandbox, "build").what == "removed"
+    found = change(sandbox, "build")
+    assert found.warning
+    assert not found.host_power
+    assert "`app:1`" in found.what
+    assert "docker compose build" in found.what
+    assert "someone else's image" in found.what
+    # Without `build:`, a normal image does not get this warning.
+    plain = build()
+    assert not any(c.key == "build" or c.warning for c in plain.changes)
 
 
 def test_a_built_image_lists_its_date_and_env_warning(folder, tmp_path):
@@ -854,14 +863,52 @@ def test_a_container_that_only_has_https_is_another_part():
     [
         *(
             ("http://notes:8000/a", True),
+            ("http://notes./a", True),
+            ("http://notes.:8000/a", True),
+            ("http://notes../a", True),
+            ("http://.notes/a", True),
             ("http://172.18.0.3/a", True),
+            ("http://172.18.0.3./a", True),
+            ("http://127.1./a", True),
             ("http://[fd00::3]/a", True),
+            ("http://[::ffff:172.18.0.3]/a", True),
+            ("http://[::ffff:172.18.0.3]:8000/a", True),
+            ("http://[64:ff9b::172.18.0.3]/a", True),
+            ("http://[fe80::1%25eth0.1]/a", True),
+            ("http://localhost./a", True),
+            ("http://api.localhost./a", True),
         ),
-        *(("https://cloud.example.com/a", False), ("http://cloud.example.com:8000/a", False)),
+        *(
+            ("https://cloud.example.com/a", False),
+            ("https://cloud.example.com./a", False),
+            ("http://cloud.example.com:8000/a", False),
+        ),
     ],
 )
 def test_a_name_with_a_dot_can_be_public(address, expected):
     assert only_docker_knows(address) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("::1", True),
+        ("[::1]", True),
+        ("fd00::3", True),
+        ("[::ffff:172.18.0.3]", True),
+        ("::ffff:172.18.0.3", True),
+        ("fe80::1%25eth0.1", True),
+        ("172.18.0.3.", True),
+        ("127.1.", True),
+        ("localhost.", True),
+        ("notes.", False),
+        ("cloud.example.com.", False),
+        ("", False),
+        (".", False),
+    ],
+)
+def test_ipv6_and_trailing_dots_in_addresses(name, expected):
+    assert is_an_address(name) == expected
 
 
 def test_an_app_on_https_is_not_passed_over_for_the_page_of_another_service():
@@ -1158,8 +1205,9 @@ def test_the_proxy_knows_the_network_of_the_app(build, tmp_path):
 @pytest.mark.parametrize(
     "name",
     [
-        *("172.17.0.1", "127.1", "2886795265", "0xac110001", "0254.021.0.1", "10.1.2", "1"),
-        *("localhost", "LocalHost", "app.localhost"),
+        *("172.17.0.1", "172.17.0.1.", "127.1", "127.1.", "2886795265", "0xac110001"),
+        *("0254.021.0.1", "10.1.2", "1"),
+        *("localhost", "localhost.", "LocalHost", "app.localhost", "app.localhost."),
     ],
 )
 def test_a_service_that_is_named_after_an_address_is_refused(build, name):

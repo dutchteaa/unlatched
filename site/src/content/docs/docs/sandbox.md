@@ -9,7 +9,7 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 
 | In your file | In the sandbox |
 | --- | --- |
-| `image` | Shown in the list before starting. An image from an IP address or this computer (such as `localhost:5000/app`) is not downloaded automatically; run `docker pull` yourself first if you trust it. As with every `docker pull`, a registry can send Docker to another address to log in |
+| `image` | Shown in the list before starting. An image from an IP address, this computer, or a private name in `/etc/hosts` (such as `localhost:5000/app` or a server on your network) is not downloaded automatically; run `docker pull` yourself first if you trust it. As with every `docker pull`, a registry can send Docker to another address to log in |
 | `ports` | Not published. You can only open the app on your own computer, on `127.0.0.1` |
 | Volumes | New and empty |
 | A small file next to the compose file, such as a config file | Mounted from a copy. You see which files first |
@@ -59,9 +59,9 @@ Some apps can't work with these limits. unlatched then shows the last messages o
 
 **The app needs files of yours.** Folders are empty in the sandbox. Small config files next to the compose file are copied.
 
-**The compose file uses `build`.** Run `docker compose build` first, and then run unlatched again. unlatched never builds apps itself, because a build runs the app's code with internet access, outside the sandbox. Before starting, unlatched names the local image and the date it was built: check that name, because two folders with the same name produce the same image name. Everything your Dockerfile copied is inside that image, so maybe also a real `.env`; unlatched warns you instead of stopping, and you can put `.env` in `.dockerignore` and build again. If your image has another name than Compose normally gives it (such as `myapp_web` with `COMPOSE_COMPATIBILITY`), add an `image:` line with that name to the compose file.
+**The compose file uses `build`.** Run `docker compose build` first, and then run unlatched again. unlatched never builds apps itself, because a build runs the app's code with internet access, outside the sandbox. Before starting, unlatched names the local image and the date it was built: check that name, because two folders with the same name produce the same image name. Everything your Dockerfile copied is inside that image, so maybe also a real `.env`; unlatched warns you instead of stopping, and you can put `.env` in `.dockerignore` and build again. If your image has another name than Compose normally gives it (such as `myapp_web` with `COMPOSE_COMPATIBILITY`), add an `image:` line with that name to the compose file. If a service has both `build:` and `image:`, unlatched warns before starting and downloads that image if it is not on this computer yet; run `docker compose build` first if you build it yourself.
 
-**The image comes from an IP address or this computer**, such as `localhost:5000/app`. unlatched won't download from an address that could be on your own network. If you trust that registry, run `docker pull` yourself first.
+**The image comes from an IP address, this computer, or a private name**, such as `localhost:5000/app` or a name in `/etc/hosts` for a server on your network. unlatched won't download from an address that could be on your own network. If you trust that registry, run `docker pull` yourself first.
 
 **A service is named after an address**, such as `192.168.1.10` or `localhost`. unlatched refuses this, because that name can lead to a real app. Give the service another name.
 

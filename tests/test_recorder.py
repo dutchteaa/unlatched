@@ -94,6 +94,20 @@ def test_the_canary_is_noticed_in_both_directions(tiny):
     assert (received.canary_sent, received.canary_received) == (False, True)
 
 
+def test_an_upload_can_be_larger_than_the_memory_of_our_proxy(run_id):
+    from conftest import start
+
+    url, proxy = start(run_id), container(run_id, "unlatched-proxy")
+    docker("update", "--memory", "256m", "--memory-swap", "256m", proxy)
+    mb = 1024 * 1024
+    parts = (b"x" * mb if number else CANARY.encode().ljust(mb) for number in reversed(range(400)))
+    length = {"Content-Length": str(400 * mb)}
+    answer = httpx.post(f"{url}/logout", content=parts, headers=length, timeout=60)
+    assert answer.status_code == 303
+    assert recorded(run_id, "/logout").canary_sent
+    assert sandbox.proxy_runs(run_id)
+
+
 def test_live_updates_are_not_held_back(tiny):
     run_id, url = tiny
     httpx.post(f"{url}/note", content=CANARY)
@@ -146,6 +160,32 @@ def test_our_own_addresses_never_reach_the_app_or_the_recording(tiny):
     httpx.get(f"{url}/marker2")
     assert recorded(run_id, "/marker2")
     assert "__unlatched__" not in sandbox.recording_file(run_id).read_text()
+
+
+# Like the page of the app would ask for it, but from its container.
+FROM_THE_APP = """
+import http.client
+for host in ("unlatched-proxy", "127.0.0.1"):
+    page = http.client.HTTPConnection(host, 8080 if host == "unlatched-proxy" else 8000, timeout=5)
+    try:
+        page.request("GET", "/from-the-app", headers={"Host": "127.0.0.1"})
+        print(host, page.getresponse().status, end=" ")
+    except OSError:
+        print(host, "nothing", end=" ")
+"""
+
+
+def test_the_app_can_not_write_in_our_recording(tiny):
+    # Otherwise it could ask for its private pages before the login, and then they count as public.
+    run_id, url = tiny
+    app = container(run_id, "web")
+    # The app does answer on this address, only not through our proxy.
+    assert docker("exec", app, "python3", "-c", FROM_THE_APP) == (
+        "unlatched-proxy nothing 127.0.0.1 200"
+    )
+    httpx.get(f"{url}/marker3")
+    assert recorded(run_id, "/marker3")
+    assert recorded(run_id, "/from-the-app") is None
 
 
 def test_a_proxy_that_can_not_record_is_an_error(run_id, monkeypatch):
