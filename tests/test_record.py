@@ -9,6 +9,7 @@ from unlatched.record import (
     LOGGED_IN,
     Exchange,
     Phase,
+    load_lookups,
     load_recording,
     split_by_phase,
     what_is_missing,
@@ -117,3 +118,17 @@ def test_a_canary_that_was_never_used_is_noticed_while_logged_in():
     for direction in ("canary_sent", "canary_received"):
         used = [exchange(), exchange(**{direction: True})]
         assert what_is_missing(LOGGED_IN, used, "unlatched-1") is None
+
+
+def test_only_the_automatic_browser_itself_is_left_out_of_the_lookups(tmp_path):
+    # A service can have a name that starts in the same way.
+    names = {"browser": "cdn.example.org", "browser.x-1": "a.example.org"}
+    path = write(
+        tmp_path,
+        *(
+            {"name": name, "who": f"unlatched-0123456789ab-{who}.unlatched-0123456789ab_app"}
+            for who, name in names.items()
+        ),
+    )
+    found = load_lookups(path, "0123456789ab", own_names=set())
+    assert found == {"browser.x": ["a.example.org"]}
