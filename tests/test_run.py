@@ -641,6 +641,26 @@ def test_wait_for_other_parts_passes_tell(monkeypatch):
     assert seen == [person.show]
 
 
+def test_every_login_advice_reason_matches_browser():
+    import ast
+    from pathlib import Path
+
+    from unlatched import browser
+
+    assert run.VERIFY_EMAIL is browser.VERIFY_EMAIL
+    assert run.CAPTCHA is browser.CAPTCHA
+    assert run.ONLY_ERRORS is browser.ONLY_ERRORS
+
+    tree = ast.parse(Path(browser.__file__).read_text(encoding="utf-8"))
+    strings = {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    for reason in run.LOGIN_ADVICE:
+        assert reason in strings, f"Not found in browser.py: {reason!r}"
+
+
 @pytest.mark.parametrize(
     ("counts", "expected"),
     [

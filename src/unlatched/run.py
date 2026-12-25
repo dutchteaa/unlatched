@@ -15,6 +15,7 @@ from typing import Protocol
 from unlatched import automatic, sandbox
 from unlatched.addon import HTTPS_HEADER
 from unlatched.automatic import AutomaticBrowser, SetupCode, StrangerCheck, find_setup_code
+from unlatched.browser import CAPTCHA, ONLY_ERRORS, VERIFY_EMAIL
 from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
 from unlatched.compose import (
@@ -1051,9 +1052,6 @@ def _sent_sign_up(steps: Iterable[dict]) -> bool:
     return False
 
 
-VERIFY_EMAIL = "the app wants to verify your email address, and no email can arrive in the sandbox"
-CAPTCHA = "the sign-up page has a captcha"
-ONLY_ERRORS = "the app only answered with errors"
 NO_LOGIN = "found no login or sign-up page"
 NEED_CODE = "found no login page, but a field for a secret or code that we don't have"
 NO_START = "the start page did not open"
