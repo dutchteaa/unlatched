@@ -880,6 +880,20 @@ def test_a_canary_that_was_never_saved_is_mentioned(write):
     assert "test text" not in write(report([FINE]))
 
 
+@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
+def test_a_canary_that_was_never_saved_is_in_the_result_line(write):
+    not_saved = "Nothing found in the 1 requests we tested, but our test text could not be saved"
+    built = report([FINE], canary_seen=False)
+    assert f"{not_saved} in the app." in " ".join(write(built).split())
+    assert not built.incomplete and not built.found
+    both = report([FINE], canary_seen=False, well_known_only_ports=["monitor on port 9090"])
+    line = f"{not_saved} in the app, and we only took a quick look at monitor on port 9090."
+    assert line in " ".join(write(both).split())
+    # With a finding, the first line has something more important to say.
+    found = json.loads(to_json(report([LEAK], canary_seen=False)))["conclusion"]
+    assert "test text" not in found
+
+
 def test_the_report_is_saved_for_the_user_only(tmp_path):
     paths = save_report(report([LEAK]), tmp_path / "new")
     assert [p.name for p in paths] == ["unlatched-report.md", "unlatched-report.json"]

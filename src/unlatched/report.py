@@ -606,6 +606,9 @@ def _conclusion(report: Report) -> str:
             f"complete: {why}."
         )
     but = []
+    # Without it, we can't recognise a leak. Often a form was too unusual for the browser.
+    if not report.canary_seen:
+        but.append("our test text could not be saved in the app")
     if report.well_known_only_ports:
         but.append(f"we only took a quick look at {_first(report.well_known_only_ports)}")
     # Someone who only reads this line would miss that a login may work.
