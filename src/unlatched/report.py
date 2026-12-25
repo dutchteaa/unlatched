@@ -15,7 +15,7 @@ from pathlib import Path
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED
 from unlatched.classify import Result, Verdict
-from unlatched.compare import FORMAT, Check, Comparison, Page
+from unlatched.compare import FORMAT, Check, Comparison, Page, is_made_up
 from unlatched.compose import Change, one_line, only_docker_knows
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
@@ -27,7 +27,6 @@ from unlatched.replay import (
     LogoutCheck,
     OtherAccountCheck,
     WellKnownCheck,
-    private_passwords,
     without_credentials,
 )
 from unlatched.well_known import KINDS, Kind
@@ -244,7 +243,7 @@ def build_report(
 ) -> Report:
     names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
     # An app chooses its own code, also one that looks like an address.
-    codes = {s: n for s, n in names.items() if s and not s.lower().startswith(("/", "http"))}
+    codes = {s: n for s, n in names.items() if s and not _is_address(s)}
     stranger = _hide(stranger, codes)
     login = _other_login(others.credential)
     by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
@@ -328,6 +327,19 @@ ADDRESSES = {"path", "paths", "sign_up_page", "login_page", "not_loaded", "not_r
 ALWAYS_OURS = {"title", "why"}
 
 
+def _is_address(text: str) -> bool:
+    """Tell if a text looks like a URL or a normal path such as `/login`, not a random code."""
+    if text.lower().startswith("http"):
+        return True
+    if not text.startswith("/"):
+        return False
+    # Normal paths only use path characters and ordinary words. A random password or base64 code
+    # has other symbols (such as `!`, `+` or `=`) or a made-up word with mixed letters and digits.
+    if not re.fullmatch(r"[/\w.~-]+(?:\?[\w.~&=%+-]+)?(?:#[/\w.~-]+)?", text):
+        return False
+    return not any(len(part) >= 8 and is_made_up(part) for part in re.findall(r"[\w-]+", text))
+
+
 def _hide(value, secrets: dict[str, str]):
     """Take out the secrets, which can be anywhere in an address.
 
@@ -336,7 +348,7 @@ def _hide(value, secrets: dict[str, str]):
     """
     patterns = {s: (_written(s), name) for s, name in secrets.items()}
     ours = [(OUR_PASSWORD, "<your-password>")]
-    clear = private_passwords(("", s) for s in secrets)
+    clear = {s for s in secrets if len(s) >= (12 if s.isalpha() else 6)}
 
     def change(text: str, field: str) -> str:
         if field in ALWAYS_OURS:
