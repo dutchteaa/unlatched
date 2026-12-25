@@ -146,8 +146,10 @@ def test_keep_does_not_tell_the_user_to_pass_keep(write):
     text = write(report([LEAK], kept=True))
     assert "while the sandbox runs." in text
     assert "--keep" not in text
-    # Without --keep, the report still mentions it.
-    assert "Use --keep to leave it on." in write(report([LEAK]))
+    # Without --keep, the report mentions it before the first command, not at the bottom.
+    without = write(report([LEAK]))
+    assert "Use --keep to leave it on." in without
+    assert without.index("while the sandbox runs") < without.index("curl ")
     assert "while the sandbox runs" not in write(report([FINE], kept=True))
     # If every finding tells you to start the app yourself, the sandbox is not used at all.
     stranger = StrangerCheck(login="admin / admin", login_page="/login", tried=1)

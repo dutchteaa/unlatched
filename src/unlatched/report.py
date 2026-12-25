@@ -784,7 +784,7 @@ PRIVATELY = (
     "please report it privately to the makers of the app. Look for a security policy in their "
     "repository. A public issue would tell everyone before it is fixed."
 )
-KEEP = "You can only try these while the sandbox runs."
+KEEP = "The steps below only work while the sandbox runs."
 USE_KEEP = f"{KEEP} Use --keep to leave it on."
 NOTHING_FOUND_WHY = (
     "That does not mean there are no bugs: pages we did not open, actions that change data, "
@@ -822,7 +822,10 @@ def to_text(report: Report) -> str:
         lines.append(_wrap(NOTHING_FOUND_WHY))
     if comparison:
         lines += [_wrap(_comparison(comparison)), _wrap(_app_version(comparison))]
-    for finding in comparison.new if comparison else report.findings:
+    shown = comparison.new if comparison else report.findings
+    if _uses_sandbox(shown):  # before the first command, so nobody tries a closed port
+        lines += ["", _wrap(KEEP if report.kept else USE_KEEP)]
+    for finding in shown:
         label = f"NEW, {finding.verdict.name}" if comparison else finding.verdict.name
         lines += ["", f"{label}: {finding.title}", _wrap(finding.why, "  "), ""]
         if comparison and finding.check in comparison.not_done:
@@ -843,9 +846,6 @@ def to_text(report: Report) -> str:
     lines += ["", *(_wrap(line) for line in _details(report))]
     lines += ["", f"{CONTACTED}:", *(_wrap(line, "  ") for line in _contacted(report, SHOWN))]
     lines.append(_wrap(CONTACTED_WHY))
-    shown = comparison.new if comparison else report.findings
-    if _uses_sandbox(shown):  # otherwise there is no command for the sandbox on the screen
-        lines += ["", KEEP if report.kept else USE_KEEP]
     if report.confirmed:
         lines += ["", _wrap(PRIVATELY)]
     return "\n".join(lines)
@@ -886,6 +886,8 @@ def to_markdown(report: Report) -> str:
         ]:
             if findings:
                 lines += [f"{title}:", "", *(f"- {_code(line)}" for line in findings), ""]
+    if _uses_sandbox(report.findings):
+        lines += [KEEP if report.kept else USE_KEEP, ""]
     for finding in report.findings:
         heading = f"## {finding.verdict.value.capitalize()}: {_plain(finding.title)}"
         lines += [heading, "", _plain(finding.why), ""]
@@ -906,8 +908,6 @@ def to_markdown(report: Report) -> str:
     lines += ["## Details", "", *(f"- {_plain(line)}" for line in _details(report)), ""]
     lines += [f"## {CONTACTED}", "", *(f"- {_plain(line)}" for line in _contacted(report)), ""]
     lines += [CONTACTED_WHY, ""]
-    if _uses_sandbox(report.findings):
-        lines += [KEEP if report.kept else USE_KEEP, ""]
     if report.confirmed:
         lines += [PRIVATELY, ""]
     return "\n".join(lines)
