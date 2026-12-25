@@ -350,6 +350,24 @@ def test_an_app_that_was_mostly_skipped_is_not_a_clean_result():
     assert "small part" not in to_text(report([FINE, CHECK], skipped=Counter({"other": 30})))
 
 
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_an_app_that_uses_websockets_for_most_things_gets_a_warning(write):
+    ws = lambda n: Counter({"live connection (WebSocket)": n})  # noqa: E731
+    # 4 WebSocket connections next to 4 private pages, or 1 WebSocket in a static-heavy SPA.
+    assert "only tested a small part" in " ".join(write(report([FINE] * 4, skipped=ws(4))).split())
+    shipped = [result(f"/{i}.js", Verdict.SHIPPED) for i in range(10)]
+    assert "only tested a small part" in " ".join(
+        write(report([FINE, *shipped], skipped=ws(1))).split()
+    )
+    # A normal app that merely has a live-update WebSocket next to many tested pages does not warn.
+    assert "small part" not in write(report([FINE] * 5, skipped=ws(1)))
+    # Writing requests below tested count (like leaky, tight, or a normal SPA) still do not warn.
+    assert "small part" not in write(
+        report([FINE] * 3, skipped=Counter({"can change something": 2}))
+    )
+    assert "small part" not in write(report([]))
+
+
 def test_confirmed_findings_are_reported_privately():
     assert "privately" in to_text(report([LEAK]))
     assert "privately" not in to_text(report([CHECK]))
@@ -759,9 +777,18 @@ def test_other_ports_are_named_in_the_result_line(write):
     )
 
 
-def test_a_canary_that_was_never_saved_is_mentioned():
-    assert "test text could not be saved" in to_text(report([FINE], canary_seen=False))
-    assert "test text" not in to_text(report([FINE]))
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_canary_that_was_never_saved_is_mentioned(write):
+    text = " ".join(write(report([FINE], canary_seen=False)).split())
+    assert "test text could not be saved" in text
+    assert "With --manual, you can save it yourself" in text
+    # Someone who already used --manual is not told to try --manual.
+    manual = " ".join(
+        write(report([FINE], canary_seen=False, opened_by="you, in your own browser")).split()
+    )
+    assert "test text could not be saved" in manual
+    assert "--manual" not in manual
+    assert "test text" not in write(report([FINE]))
 
 
 def test_the_report_is_saved_for_the_user_only(tmp_path):

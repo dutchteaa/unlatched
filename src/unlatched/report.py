@@ -669,7 +669,12 @@ def _details(report: Report) -> list[str]:
         lines.append(
             "Careful: the session ended during the test, so some pages may not be tested well"
         )
-    if report.skipped[CHANGES] + report.skipped[LIVE] > report.tested:
+    private = sum(
+        report.verdicts[verdict]
+        for verdict in (Verdict.PROTECTED, Verdict.REVIEW, Verdict.CONFIRMED)
+    )
+    mostly_live = report.skipped[LIVE] > 0 and report.skipped[LIVE] >= private
+    if report.skipped[CHANGES] + report.skipped[LIVE] > report.tested or mostly_live:
         lines.append(
             "Careful: this app mostly uses live connections or requests that can change something, "
             "and we don't repeat those. So this run only tested a small part of the app"
@@ -682,9 +687,14 @@ def _details(report: Report) -> list[str]:
         )
         lines.append(f"Careful: nothing behind the start page of the app was tested.{advice}")
     if not report.canary_seen:
+        advice = (
+            " With --manual, you can save it yourself"
+            if report.opened_by == "the automatic browser"
+            else ""
+        )
         lines.append(
             "Careful: our test text could not be saved in the app, so a leak can only show up as "
-            "something to review"
+            f"something to review.{advice}"
         )
     if report.host_power:
         lines.append(
