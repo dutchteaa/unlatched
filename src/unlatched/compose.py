@@ -486,6 +486,8 @@ class _Mounts:
             return "it is an env file and can hold real secrets"
         if not real.exists():
             return "it does not exist"
+        if real.is_dir():
+            return "it is a folder"
         if not real.is_file():
             return "it is not a regular file"
         if real.stat().st_size > MAX_FILE_SIZE:

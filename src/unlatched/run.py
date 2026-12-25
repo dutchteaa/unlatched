@@ -3,6 +3,7 @@
 import contextlib
 import getpass
 import os
+import re
 import shlex
 import signal
 import time
@@ -163,7 +164,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             sandbox.start(run_id, compose, built.copies)
             sandbox.wait_until_ready(run_id, f"http://{public}", entry[0])
         except SandboxError:
-            _explain_failure(person, run_id, built.changes)
+            _explain_failure(person, run_id, built.changes, blank_variables=parsed.blank_variables)
             raise
         logins = [
             # The sandbox version also has the test values from --env-file.
@@ -189,6 +190,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             copies=built.copies,
             self_built={n for n, s in parsed.project["services"].items() if s.get("build")},
             test_values=parsed.test_env.values(),
+            blank_variables=parsed.blank_variables,
         )
         report = test.run(compose_file, preview, started)
         finished = True
@@ -384,6 +386,7 @@ class _Test:
         copies=(),
         self_built=(),
         test_values=(),
+        blank_variables=(),
     ):
         self.person = person
         self.run_id = run_id
@@ -397,6 +400,7 @@ class _Test:
         self.private = private  # what must not be in the help file, with a name for each value
         self.self_built = self_built  # services with `build:` in the compose file
         self.test_values = test_values  # from --env-file
+        self.blank_variables = list(blank_variables)  # variables without a value in the file
         self.copies = copies  # the user's own files that the app can see
         self.changes: list[Change] = []  # what is different from the compose file
         self.explained: list[str] = []  # parts that stopped, and the user knows it
@@ -557,7 +561,7 @@ class _Test:
         if new := [name for name in crashed if name not in self.explained]:
             self.person.show(f"\nCareful: {', '.join(new)} stopped with an error.")
             changes = [c for c in self.changes if c.service in new]
-            _explain_failure(self.person, self.run_id, changes, new)
+            _explain_failure(self.person, self.run_id, changes, new, self.blank_variables)
             self.explained += new
         return crashed
 
@@ -587,18 +591,20 @@ class _Test:
                     raise self.parts.replayer.limit.error from None
                 self.save_help(str(problem), browser, visitor.setup_code.code)
                 if not self.person.interactive:
-                    advice = " Pass a login with --user and --password, or use --manual."
-                    if self.options.login:
-                        advice = " Use --manual to do it in your own browser."
+                    advice = _cannot_enter_advice(
+                        str(problem),
+                        other_port=problem.other_port,
+                        has_login=bool(self.options.login),
+                    )
                     raise SandboxError(
                         f"The automatic browser could not get in: {problem}. Nothing was tested."
-                        + ("" if problem.other_port else advice)
+                        + advice
                     ) from None
                 # An open page can keep sending requests, and those are not the user's.
                 browser.close()
-                self.person.show(f"\nThe automatic browser could not get in: {problem}.")
-                self.person.show("Please do it yourself, in your own browser. If your account")
-                self.person.show(f"already exists, try {browser.user} with {browser.password}")
+                _show_cannot_enter(
+                    self.person, problem, browser, has_login=bool(self.options.login)
+                )
                 self.recording.phases.clear()
                 setup_code = visitor.setup_code
         way_out = self.parts.way_out()
@@ -646,7 +652,9 @@ class _Test:
             self.person.show(f"\nCould not save {NAME}.")
             return
         self.person.show(f"\nSaved as {path}, to ask for help. Read it before you share it.")
-        self.person.show("See https://unlatched.dev/docs/questions/")
+        self.person.show(
+            "See https://unlatched.dev/docs/questions/#the-browser-cant-log-in-what-now"
+        )
 
 
 NOT_TESTED = "not tested: "
@@ -725,8 +733,8 @@ class ByBrowser:
         self.uploads_failed = bool(done["failed_uploads"] and not done["uploads"])
         self.pages_left = done["pages_left"]
         self.person.show(
-            f"  opened {done['pages']} pages, sent {done['made']} forms, "
-            f"uploaded {done['uploads']} files"
+            f"  opened {_count(done['pages'], 'page')}, sent {_count(done['made'], 'form')}, "
+            f"uploaded {_count(done['uploads'], 'file')}"
         )
 
     def follow_the_pages(self) -> bool:
@@ -901,24 +909,47 @@ class ByHand:
 
 
 def _show_changes(person: Person, preview: Sandbox, parsed: Parsed, options: Options) -> None:
-    person.show("unlatched starts a copy of this app with empty data. Your own files, volumes and")
-    person.show("settings are not used. This is different from your compose file:")
+    if preview.copies:
+        person.show(
+            "unlatched starts a copy of this app with empty data. Your volumes and settings"
+        )
+        person.show("are not used. Small files listed below are copied — check that they hold no")
+        person.show("passwords or keys. This is different from your compose file:")
+    else:
+        person.show(
+            "unlatched starts a copy of this app with empty data. Your own files, volumes and"
+        )
+        person.show("settings are not used. This is different from your compose file:")
     groups = (
         ("Removed, because it gives the app power over this machine:", lambda c: c.host_power),
         ("Can change how the app behaves:", lambda c: c.warning and not c.host_power),
         ("Also different:", lambda c: not c.warning and not c.host_power),
     )
+    shown_group = False
     for title, belongs in groups:
         changes = [c for c in preview.changes if belongs(c)]
         if changes:
-            person.show(f"\n{title}")
+            # Only say "Also different:" when an earlier group was shown above it.
+            if title != "Also different:" or shown_group:
+                person.show(f"\n{title}")
+            else:
+                person.show()
+            shown_group = True
             for change in changes:
                 person.show(f"  {change.service}  {change.key}: {change.what}")
+    if options.env_file:
+        person.show(f"\nUsing test values from: {one_line(str(options.env_file))}")
     if parsed.blank_variables:
         person.show(f"\nVariables without a value: {', '.join(parsed.blank_variables)}")
+    missing = []
     if not options.env_file and any(c.key == "env_file" for c in preview.changes):
-        person.show("\nIf the app needs the settings from its env_file, stop here and pass test")
-        person.show("values with --env-file.")
+        missing.append("the values of its env_file")
+    if parsed.blank_variables:
+        missing.append("these variables")
+    if missing:
+        what = " or ".join(missing)
+        person.show(f"\nIf the app needs {what}, stop here and pass test values with")
+        person.show("--env-file (never your real .env).")
     person.show()
 
 
@@ -976,9 +1007,7 @@ def _get_ready(person: Person, compose: dict, options: Options) -> None:
     images = [service["image"] for service in compose["services"].values()]
     if not options.manual:
         if not sandbox.has_image(automatic.IMAGE):
-            person.show(
-                "Downloading the automatic browser. It needs about 2.5 GB on disk, and this"
-            )
+            person.show("Downloading the automatic browser. It needs about 4 GB on disk, and this")
             person.show("only happens once. With --manual you use your own browser instead.")
         images.append(automatic.IMAGE)
     sandbox.pull_images(images)
@@ -989,23 +1018,134 @@ def _get_ready(person: Person, compose: dict, options: Options) -> None:
 # --- Messages ---------------------------------------------------------------
 
 
+def _count(number: int, word: str) -> str:
+    return f"{number} {word}" if number == 1 else f"{number} {word}s"
+
+
+def _sent_sign_up(steps: Iterable[dict]) -> bool:
+    """Tell if the browser sent a sign-up form, so an account may already exist."""
+    signing_up = False
+    for step in steps:
+        if "tries" in step:
+            signing_up = step["tries"] == "signing up"
+        elif signing_up and step.get("sent"):
+            return True
+    return False
+
+
+VERIFY_EMAIL = "the app wants to verify your email address, and no email can arrive in the sandbox"
+CAPTCHA = "the sign-up page has a captcha"
+ONLY_ERRORS = "the app only answered with errors"
+NO_LOGIN = "found no login or sign-up page"
+NEED_CODE = "found no login page, but a field for a secret or code that we don't have"
+NO_START = "the start page did not open"
+BAD_LOGIN = "the app did not accept this --user and --password"
+
+# Reason -> (non-interactive advice, interactive lines before manual takeover).
+LOGIN_ADVICE: dict[str, tuple[str, tuple[str, ...]]] = {
+    VERIFY_EMAIL: (
+        " Turn off email verification or set a login in --env-file.",
+        (
+            "No email can arrive in your own browser either. Press Ctrl+C and turn off",
+            "email verification or set a login in --env-file.",
+        ),
+    ),
+    CAPTCHA: (
+        " Use --manual to sign up in your own browser.",
+        ("Please sign up yourself, in your own browser.",),
+    ),
+    ONLY_ERRORS: (
+        " Try again, or use --manual if the app needs more time to start.",
+        ("The app may still be starting. Try it in your own browser below, or Ctrl+C.",),
+    ),
+    NO_LOGIN: (
+        " Use --manual to open it in your own browser.",
+        ("Please open it yourself, in your own browser.",),
+    ),
+    NEED_CODE: (
+        " Use --manual to open it in your own browser.",
+        ("Please open it yourself, in your own browser.",),
+    ),
+    NO_START: (
+        " Use --manual to open it in your own browser.",
+        ("Please open it yourself, in your own browser.",),
+    ),
+    BAD_LOGIN: (
+        " Use --manual to do it in your own browser.",
+        ("Please do it yourself, in your own browser, or Ctrl+C and check --user.",),
+    ),
+}
+DEFAULT_ADVICE = (
+    " Pass a login with --user and --password, or use --manual.",
+    (
+        "If you know a login, press Ctrl+C and run again with --user and --password.",
+        "Or do it yourself, in your own browser below.",
+    ),
+)
+
+
+def _advice_for(why: str, *, other_port: bool = False, has_login: bool = False):
+    """Look up both non-interactive and interactive advice from one table."""
+    if other_port:
+        return "", ()
+    for reason, advice in LOGIN_ADVICE.items():
+        if why == reason or why.startswith(f"{reason}."):
+            return advice
+    return LOGIN_ADVICE[BAD_LOGIN] if has_login else DEFAULT_ADVICE
+
+
+def _cannot_enter_advice(why: str, *, other_port: bool, has_login: bool) -> str:
+    return _advice_for(why, other_port=other_port, has_login=has_login)[0]
+
+
+def _show_cannot_enter(
+    person: Person, problem: CannotEnter, browser: AutomaticBrowser, *, has_login: bool
+) -> None:
+    """Explain why the browser stopped and what to do next, before manual takeover."""
+    why = str(problem)
+    person.show(f"\nThe automatic browser could not get in: {why}.")
+    for line in _advice_for(why, other_port=problem.other_port, has_login=has_login)[1]:
+        person.show(line)
+    if _sent_sign_up(getattr(browser, "steps", ())):
+        person.show(f"If your account already exists, try {browser.user} with {browser.password}")
+
+
 def _show_other_place(person: Person, own: str) -> None:
     person.show(f"Careful: this app can send your browser to {own}. That is not")
     person.show("the sandbox, and it can be your real app.")
 
 
 def _explain_failure(
-    person: Person, run_id: str, changes: list[Change], only: list[str] | None = None
+    person: Person,
+    run_id: str,
+    changes: list[Change],
+    only: list[str] | None = None,
+    blank_variables: Iterable[str] = (),
 ) -> None:
     logs = sandbox.app_logs(run_id, only=only)
     person.show(f"\nThe last messages from the app:\n{logs}")
-    if cause := sandbox.likely_cause(logs, changes):
+    blank = list(blank_variables)
+    # Match whole variable names only, so `PORT` does not match `IMPORT` or `DB` match `DBG`.
+    named = [name for name in blank if re.search(rf"\b{re.escape(name)}\b", logs)]
+    if named:
+        person.show(
+            f"\nLikely cause: variables without a value ({', '.join(named)}). "
+            "Pass test values with --env-file."
+        )
+    elif cause := sandbox.likely_cause(logs, changes):
         person.show(f"\nLikely cause: {cause.service}  {cause.key}: {cause.what}")
+    elif blank:
+        person.show(
+            f"\nThese variables have no value: {', '.join(blank)}. "
+            "If the app needs them, pass test values with --env-file."
+        )
 
 
 def _show_tunnel(person: Person, port: int) -> None:
-    command = tunnel_command(os.environ.get("SSH_CONNECTION", ""), getpass.getuser(), port)
+    connection = os.environ.get("SSH_CONNECTION", "")
+    command = tunnel_command(connection, getpass.getuser(), port)
     if command:
+        server = connection.split()[2]
         person.show(
             "\nYou are connected over SSH, so this address only works on the server. To open"
         )
@@ -1013,6 +1153,7 @@ def _show_tunnel(person: Person, port: int) -> None:
             "it on your own computer, run this there in a second terminal and leave it open:"
         )
         person.show(f"\n  {command}\n")
+        person.show(f"If {server} doesn't connect, replace it with the address you use for SSH.\n")
 
 
 def tunnel_command(ssh_connection: str, user: str, port: int) -> str | None:
