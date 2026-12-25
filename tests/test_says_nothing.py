@@ -18,6 +18,7 @@ from unlatched.record import SIGNING_IN, Exchange, Phase
 from unlatched.replay import (
     APP_REFUSES,
     APP_SILENT,
+    NO_USE,
     UNREADABLE,
     Replayer,
     check_after_logout,
@@ -125,7 +126,7 @@ def test_a_broken_app_did_not_end_the_session(web, answer):
     web.pages = {"/": answer, "/notes/1": answer}
     logout = check_after_logout(replayer, first, [LOGOUT])
     assert (logout.tested, logout.unanswered) == (0, 2)
-    assert logout.not_tested == "the private pages did not answer"
+    assert logout.not_tested == NO_USE
     web.pages["/"] = REFUSED
     logout = check_after_logout(replayer, first, [LOGOUT])
     assert (logout.tested, logout.unanswered, logout.not_tested) == (1, 1, None)
@@ -145,7 +146,7 @@ def test_a_broken_page_is_not_closed_for_another_account(web, answer):
     web.pages["/notes/1"] = page(f"note {CANARY}", answer)
     result = as_bob(*first_check(web, "/", "/notes/1"))
     assert (result.tested, result.unanswered, result.closed) == (0, 1, [])
-    assert result.not_tested == "the private pages did not answer"
+    assert result.not_tested == NO_USE
 
 
 @pytest.mark.parametrize("answer", NOTHING)
@@ -173,7 +174,7 @@ def test_a_page_that_stopped_working_for_its_own_account_says_so(web, answer):
     web.pages["/notes/1"] = answer
     result = as_bob(replayer, first)
     assert (result.tested, result.unanswered) == (0, 1)
-    assert result.not_tested == "the private pages did not answer"
+    assert result.not_tested == NO_USE
 
 
 def test_too_many_requests_is_never_a_finding(web):
@@ -488,8 +489,15 @@ def test_an_old_session_stays_a_finding_if_strangers_get_no_answer(web, answer):
 # --- A login that ends by itself --------------------------------------------
 
 
-@pytest.mark.parametrize("login_page", [REFUSED, (200, {}, "<h1>Log in</h1>")])
-def test_a_login_that_already_ended_says_nothing_about_the_logout(web, login_page):
+@pytest.mark.parametrize(
+    ("login_page", "why"),
+    [
+        (REFUSED, "the login already stopped working before the logout"),
+        # This can also be a page that everyone may see.
+        ((200, {}, "<h1>Log in</h1>"), "without a login, the pages look the same now"),
+    ],
+)
+def test_a_login_that_already_ended_says_nothing_about_the_logout(web, login_page, why):
     # Some tokens only work for a few minutes, and only the page itself can get a new one.
     web.pages |= {path: page(f"mine {path}", stranger=login_page) for path in ("/a", "/c", "/b")}
     web.default = login_page
@@ -501,8 +509,7 @@ def test_a_login_that_already_ended_says_nothing_about_the_logout(web, login_pag
     web.pages["/b"] = login_page
     look_again(replayer, first)
     logout = check_after_logout(replayer, first, [LOGOUT])
-    assert (logout.tested, logout.still_open) == (0, [])
-    assert logout.not_tested == "the login already stopped working before the logout"
+    assert (logout.tested, logout.still_open, logout.not_tested) == (0, [], why)
 
 
 def test_a_login_that_works_until_the_logout_is_tested(web):

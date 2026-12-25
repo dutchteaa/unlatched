@@ -78,6 +78,7 @@ Recorded = dict[Phase, list[Exchange]]
 TIME_IS_UP = "the time for this test was up"
 PROXY_STOPPED = "the proxy of the sandbox stopped"
 UNREADABLE = "some pages are packed in a way that we can't open, so our text can be in them"
+NO_USE = "the private pages gave no answer that we can use"
 LOGIN_ENDED = "the login already stopped working before the logout"
 APP_SILENT = "the app stopped answering during the test"
 APP_REFUSES = "the app started to refuse everything during the test"
@@ -864,7 +865,7 @@ def check_after_logout(
     if logout is None:
         return LogoutCheck(not_tested=replayer.limit.why("no logout request was recorded"))
 
-    check, why = LogoutCheck(), "the private pages did not answer"
+    check, why = LogoutCheck(), NO_USE
     with replayer.limit.keep_results():
         for page in replayer.limit.each(first.private):
             # The app may have replaced the cookies right up to the logout itself.
@@ -877,7 +878,7 @@ def check_after_logout(
             if not still_open and (says_nothing(answer) or answer.unreadable):
                 continue
             if still_open and _open_to_all(replayer, page):
-                why = LOGIN_ENDED
+                why = "without a login, the pages look the same now"
                 continue
             check.tested += 1
             if still_open:
@@ -999,9 +1000,8 @@ def check_other_account(
     known = {*check.closed, *(result.path for result in check.results)}
     check.unanswered = len({p.path for p in first.protected if p.has_canary} - known)
     if not check.tested:
-        why = "the private pages did not answer"
         check.not_tested = replayer.limit.why(
-            why if silent else "no private page had our test text in it"
+            NO_USE if silent else "no private page had our test text in it"
         )
     if session.authorization:
         check.credential = "Authorization"
