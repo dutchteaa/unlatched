@@ -98,6 +98,11 @@ def request_to(address, failure="", page=False):
     return SimpleNamespace(url=address, failure=failure, is_navigation_request=lambda: page)
 
 
+def answer_to(method, status, headers=None, page=False):
+    request = SimpleNamespace(method=method, is_navigation_request=lambda: page)
+    return SimpleNamespace(url="http://a/", status=status, headers=headers or {}, request=request)
+
+
 @pytest.mark.parametrize(
     ("address", "failure", "contacted"),
     [
@@ -154,7 +159,7 @@ def test_what_the_pages_load_straight_from_a_container_is_remembered(monkeypatch
         visitor.on_failure(request_to(url, "net::ERR_NAME_NOT_RESOLVED"))
     visitor.remember_server("ws://0a1b2c3d4e5f:8000/live")
     for url in ("http://notes:8000/moved", "https://live.example.org/", "http://["):
-        visitor.on_response(SimpleNamespace(headers={"x-unlatched-blocked": url}))
+        visitor.on_response(answer_to("GET", 403, headers={"x-unlatched-blocked": url}))
     assert visitor.not_reached == {
         "http://notes:8000/open/notes",
         "http://172.20.0.3:8000/a.png",
@@ -260,7 +265,7 @@ def sent_to(address, ports, blocked):
     visitor.is_container = lambda name: False
     visitor.on_answer = lambda request: None
     if blocked:  # the proxy stops most of these
-        visitor.on_response(SimpleNamespace(headers={"x-unlatched-blocked": address}))
+        visitor.on_response(answer_to("GET", 403, headers={"x-unlatched-blocked": address}))
     else:
         visitor.on_failure(request_to(address, page=True))
     return visitor
@@ -1092,6 +1097,7 @@ def other(how=None, sign_up_page="/signup", login_page="/login", logins=(), acce
         sign_up_page=sign_up_page,
         login_page=login_page,
         create_account=lambda: how,
+        app_failed=False,
         go_to_login=lambda: bool(login_page),
         log_in=lambda user, password: accepts_all or (user, password) in logins,
         look_around=lambda: looked.append(sign_up_page),
@@ -1162,6 +1168,51 @@ def test_a_missing_page_is_not_the_same_as_being_refused():
     answer = visitor_with(nothing).stranger()
     assert answer["no_login"] == "not tested: found no login page"
     assert answer["tried"] == 0
+
+
+def failing(guest, *answers):
+    """Let the app fail on some logins and sign-ups. True: it failed this time."""
+    answers = list(answers)
+
+    def fail(*_):
+        guest.app_failed = answers.pop(0) or guest.app_failed
+
+    guest.log_in = guest.create_account = fail
+    return guest
+
+
+def test_an_app_that_fails_did_not_refuse_a_login():
+    answer = visitor_with(failing(other(), True, True)).stranger()
+    assert answer["tried"] == 0
+    assert answer["no_login"] == "not tested: the app answered with an error"
+    # Only the ones that it looked at count, also after an error.
+    answer = visitor_with(failing(other(), True, False)).stranger()
+    assert (answer["tried"], answer["no_login"]) == (1, "")
+
+
+def test_an_app_that_fails_did_not_refuse_a_second_account():
+    answer = visitor_with(failing(other(), True)).second_account()
+    assert answer["no_sign_up"] == "not tested: the app answered with an error"
+    answer = visitor_with(failing(other(), False)).second_account()
+    assert answer["no_sign_up"] == "could not create a second account"
+
+
+@pytest.mark.parametrize(
+    ("method", "page", "status", "failed"),
+    [
+        ("POST", False, 500, True),
+        ("POST", False, 429, True),
+        ("GET", True, 503, True),  # then there is no form to send
+        ("POST", False, 401, False),
+        ("POST", False, 200, False),
+        ("GET", True, 404, False),
+        ("GET", False, 500, False),  # a picture, for example
+    ],
+)
+def test_noticing_that_the_app_failed(method, page, status, failed):
+    visitor = object.__new__(browser.Visitor)
+    visitor.on_response(answer_to(method, status, page=page))
+    assert visitor.app_failed == failed
 
 
 def test_running_out_of_time_is_not_a_result():
