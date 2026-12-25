@@ -52,8 +52,9 @@ SURE_LOG_OUT = re.compile(
     r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])"
     r"|(?<![a-z])(uitloggen|log[ _-]?uit|afmelden|abmelden|ausloggen|log[ _-]?aus)(?![a-z])"
     r"|(?<![a-z])((se[ _-])?d[ée]connect(er|ion)|d[ée]connexion)(?![a-z])"
-    r"|(?<![a-z])(cerrar[ _-]?((la|mi|tu|su) )?sesi[óo]n|desconectar)(?![a-z])"
-    r"|(?<![a-z])(fermer|terminer|quitter)[ _-]?((la|ma|votre|cette) )?session(?![a-z])",
+    r"|(?<![a-z])((cerrar|finalizar|terminar)[ _-]?((la|mi|tu|su) )?sesi[óo]n|desconectar)(?![a-z])"
+    r"|(?<![a-z])(fermer|terminer|quitter)[ _-]?((la|ma|votre|cette) )?session(?![a-z])"
+    r"|(?<![a-z])(sitzung beenden|sessie be[ëe]indigen)(?![a-z])",
     re.I,
 )
 LOG_OUT = re.compile(rf"{SURE_LOG_OUT.pattern}|(?<![a-z])salir(?![a-z])", re.I)
@@ -86,7 +87,9 @@ REMOVES = re.compile(
 # something, and if we don't press those, a leak stays hidden.
 UNSAFE = re.compile(
     rf"{REMOVES.pattern}|reset|deactivate|disable|revoke|clear"
-    r"|shut ?down|restart|reboot|leave|archive|block|close\b.{0,12}\baccount",
+    r"|shut ?down|restart|reboot|leave|archive|block|close\b.{0,12}\baccount"
+    # Also ends ours. This is no way to log out, because "Cerrar otras sesiones" keeps it.
+    r"|\b(cerrar|finalizar|terminar|fermer|terminer|quitter)\b.{0,20}\b(sesiones|sessions)\b",
     re.I,
 )
 # Never click on a button with these if it is not the one of our form. No "herstellen", because that

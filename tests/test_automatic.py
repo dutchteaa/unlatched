@@ -639,7 +639,9 @@ def test_no_button_of_a_form_is_lost_since_0_4_0(label):
         ),
         (
             "Delete|Archive|Reset|Log out|Verwijderen|Uitloggen|Löschen|Abmelden|Supprimer"
-            "|Se déconnecter|Eliminar|Cerrar sesión|Salir",
+            "|Se déconnecter|Eliminar|Cerrar sesión|Salir|Finalizar sesión|Terminer la session"
+            "|Sitzung beenden|Sessie beëindigen|Cerrar todas las sesiones"
+            "|Fermer toutes les sessions",
             False,
         ),
     ],
