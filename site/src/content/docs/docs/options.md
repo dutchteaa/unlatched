@@ -61,7 +61,7 @@ unlatched docker-compose.yml --env-file test.env
 
 ### `--yes`, `-y`
 
-Don't ask any questions, for example in a script. If the browser can't get in, the test fails instead of asking you to help.
+Don't ask any questions, for example in a script. If the browser can't get in, the test fails instead of asking you to help. If one service has a plain HTTP port and another only has `443` or `8443`, `--yes` opens the plain HTTP port and says so (use `--service` and `--port` if you meant the other one).
 
 ```bash
 unlatched docker-compose.yml --yes

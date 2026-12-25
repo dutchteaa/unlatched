@@ -25,7 +25,7 @@ You can still test the app yourself: give unlatched a login with `--user` and `-
 
 When the automatic browser can't get in, unlatched also saves a file called `unlatched-help.md` in your current folder (or the folder from `--output`), readable only by you. Nothing is ever sent anywhere by itself.
 
-**What is in `unlatched-help.md`:** the versions of unlatched, Docker and Compose, the image names and digests (self-built images only say `built with docker compose build`, and private registries say `from another registry`), which keys were changed or removed in the compose file, why the browser stopped, and the steps it took (paths without query values, field and button labels, and short messages the page showed).
+**What is in `unlatched-help.md`:** the versions of unlatched, Docker and Compose, the image digests and names of images that everyone can download (such as from Docker Hub or `ghcr.io`; `build:` images only say `built with docker compose build`, and all others say `an image of your own`), which keys were changed or removed in the compose file, why the browser stopped, and the steps it took (paths without query values, field and button labels, and short messages the page showed).
 
 **What it tries to leave out:** passwords, logins, setup codes, settings from your compose file and `--env-file`, words from copied files, folder and container names, query values, and server or email addresses.
 
