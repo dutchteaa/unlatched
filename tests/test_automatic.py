@@ -19,6 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -207,6 +208,25 @@ def test_what_the_pages_load_from_our_own_https_address_is_remembered():
     assert visitor.not_loaded == {"https://127.0.0.1:4000/app.js", "wss://127.0.0.1:4000/live"}
     assert visitor.missing == {"https://127.0.0.1:4001"}
     assert visitor.contacted == {"127.0.0.1.example.com"}
+
+
+@pytest.mark.parametrize("asks_for_https", [True, False])
+def test_a_page_that_asks_for_https_itself_still_loads_everything(asks_for_https):
+    # Our proxy only changes a header, and this can also be in the page.
+    options = []
+    page = SimpleNamespace(evaluate=lambda script: asks_for_https)
+    context = MagicMock(new_page=lambda: page)
+    chromium = SimpleNamespace(new_context=lambda **given: options.append(given) or context)
+    config = {"address": "a", "places": [], "container_ports": {}, "canary": "c", "password": "p"}
+    config |= {"given_logins": [], "common_logins": [], "only_given": False}
+    visitor = browser.Visitor(chromium, {**config, "network": "172.20.0.0/16"})
+    visitor.open = lambda address: visitor.not_loaded.add("https://a/after/a/redirect")
+    assert visitor.first_look()["ok"]
+    visitor.start_over(None, "", [])
+    visitor.someone_else()
+    assert [given["bypass_csp"] for given in options] == [False, asks_for_https, asks_for_https]
+    # It loads from now on. If something really needs https://, we see that again.
+    assert bool(visitor.not_loaded) != asks_for_https
 
 
 def test_an_https_address_that_does_not_load_is_named_when_nobody_gets_in(monkeypatch):

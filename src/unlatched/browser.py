@@ -137,6 +137,11 @@ READ_ERRORS = (
 }"""
 )
 
+# Tell if a page has `upgrade-insecure-requests` in it. In a header, our proxy takes that out.
+READ_POLICY = """() => [
+  ...document.querySelectorAll("meta[http-equiv=content-security-policy i]")
+].some(e => /upgrade-insecure-requests/i.test(e.content))"""
+
 
 # This container is on the network of the app, but a page may not use that. The browser of the user
 # can't do that either, and what goes around our proxy is not in the recording.
@@ -248,6 +253,7 @@ class Visitor:
             viewport={"width": 1366, "height": 900},
             # A service worker would answer requests itself, and the proxy would never see them.
             service_workers="block",
+            bypass_csp=self.config.get("no_policy", False),  # see first_look
             **options,
         )
         context.set_default_timeout(4000)
@@ -638,6 +644,14 @@ class Visitor:
     def first_look(self) -> dict:
         """Open the start page, only to see which addresses the app uses."""
         self.open("/")
+        with suppress(Exception):
+            # With this in a page, the browser goes to https:// after a redirect, and that part of
+            # the app never loads. We can only ignore the whole policy, so other servers that it
+            # doesn't allow can then be in the report too.
+            if self.page.evaluate(READ_POLICY):
+                self.config["no_policy"] = True
+                # These load from now on. What really needs https:// comes back in the next steps.
+                self.not_loaded.clear()
         return {"ok": True}
 
     def start_over(self, address: str | None, setup_code: str, https: list[str]) -> dict:
