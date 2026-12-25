@@ -75,7 +75,7 @@ def test_the_same_address_with_other_text_is_nothing(web, path, text):
     assert result.asked == 13
 
 
-@pytest.mark.parametrize("status", [401, 403, 404, 302, 500])
+@pytest.mark.parametrize("status", [401, 403, 404, 302])
 def test_a_refusal_is_closed(web, status):
     web.pages["/metrics"] = (status, {}, EXAMPLES["/metrics"])
     result = run(web)

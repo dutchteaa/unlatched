@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
-from unlatched.compose import DNS_SERVICE, PROXY_SERVICE
+from unlatched.compose import APP_NETWORK, DNS_SERVICE, PROXY_SERVICE
 
 REPLAYABLE_METHODS = ("GET", "HEAD")
 
@@ -139,6 +139,7 @@ class Contacted:
 
 def load_lookups(path: Path, run_id: str, own_names: set[str]) -> dict[str, list[str]]:
     """Return the names that each service looked up, without the names of the containers."""
+    our_browser = f"unlatched-{run_id}-browser.unlatched-{run_id}_{APP_NETWORK}"
     found: dict[str, set[str]] = {}
     for line in path.read_text().splitlines(keepends=True):
         # The DNS server can be in the middle of writing the last line.
@@ -150,7 +151,7 @@ def load_lookups(path: Path, run_id: str, own_names: set[str]) -> dict[str, list
         if name in own_names or name.endswith(".arpa"):
             continue
         # What the pages load is a line of its own in the report (see `Contacted`).
-        if entry["who"].startswith(f"unlatched-{run_id}-browser."):
+        if entry["who"] == our_browser:
             continue
         # Docker calls a container `unlatched-<run>-<service>-<number>.<network>`.
         container = re.match(rf"unlatched-{run_id}-(.+)-\d+\.", entry["who"])

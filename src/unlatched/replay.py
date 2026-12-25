@@ -23,10 +23,12 @@ from unlatched.classify import (
     Answer,
     Result,
     Verdict,
+    came_with_the_app,
     classify,
     contains,
     is_listing,
     same_page,
+    says_nothing,
 )
 from unlatched.compose import local_address, local_host
 from unlatched.login_headers import Headers, from_this_computer, usable, who_is_asking
@@ -74,8 +76,16 @@ Recorded = dict[Phase, list[Exchange]]
 
 
 TIME_IS_UP = "the time for this test was up"
-PROXY_STOPPED = "the proxy of the sandbox stopped (a very large upload can cause that)"
-PACKED_TWICE = "some private pages are packed twice, so we can't look for our text in them"
+PROXY_STOPPED = "the proxy of the sandbox stopped"
+UNREADABLE = "some pages are packed in a way that we can't open, so our text can be in them"
+NO_USE = "the private pages gave no answer that we can use"
+LOGIN_ENDED = "the login already stopped working before the logout"
+APP_SILENT = "the app stopped answering during the test"
+APP_REFUSES = "the app started to refuse everything during the test"
+# We ask for pages that are not packed, but some apps don't listen. Of these we only open the first
+# two, and never two at once. Other words here, such as `utf-8`, are mistakes, and mean nothing.
+PACKERS = {"gzip", "deflate", "x-gzip", "x-deflate", "compress", "x-compress"}
+PACKERS |= {"br", "zstd", "dcb", "dcz", "bzip2", "xz", "lzma", "exi", "pack200-gzip"}
 
 
 class TimeLimit:
@@ -183,6 +193,10 @@ class Replayer:
             wait = re.fullmatch("[0-9]{1,6}", answer.header("Retry-After"))
             time.sleep(min(int(wait[0]), 30) if wait else self.pause)
             answer = self._ask(path, headers)
+        elif answer and answer.status >= 500:
+            # An app can have one bad moment, and then this would look like something to review.
+            time.sleep(min(1, self.pause))
+            answer = self._ask(path, headers)
         return answer
 
     def _ask(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
@@ -207,7 +221,7 @@ class Replayer:
         page = path.partition("?")[0]
         timeout = self.live_timeout if page in self.live else self.timeout
         deadline = time.monotonic() + timeout
-        response = None
+        response, unreadable = None, False
         try:
             with self.client.stream(
                 "GET",
@@ -220,8 +234,10 @@ class Replayer:
                 if "event-stream" in response.headers.get("content-type", ""):
                     self.live.add(page)
                 # Packed twice, a few hundred bytes can fill the memory, and nobody asked for that.
-                packed_twice = "," in response.headers.get("content-encoding", "")
-                chunks = response.iter_raw() if packed_twice else response.iter_bytes()
+                words = response.headers.get("content-encoding", "").lower().split(",")
+                packers = [word.strip() for word in words if word.strip() in PACKERS]
+                unreadable = packers not in ([], ["gzip"], ["deflate"])
+                chunks = response.iter_raw() if unreadable else response.iter_bytes()
                 # A page can be endless, such as live updates. The start is enough.
                 for chunk in chunks:
                     body += chunk
@@ -229,7 +245,9 @@ class Replayer:
                         break
         except (httpx.ConnectError, httpx.ConnectTimeout):
             raise self._stop(PROXY_STOPPED) from None
-        except (httpx.TransportError, httpx.DecodingError):
+        except httpx.DecodingError:
+            unreadable = True
+        except httpx.TransportError:
             if response is None:
                 self.check_proxy()
                 return None
@@ -238,7 +256,7 @@ class Replayer:
             self.client.cookies.clear()
         received = [(_text(name).lower(), _text(value)) for name, value in response.headers.raw]
         received = [(name, value) for name, value in received if name != ANSWER_HEADER.lower()]
-        return Answer(path, response.status_code, received, body)
+        return Answer(path, response.status_code, received, body, unreadable)
 
     def _check(self, response: httpx.Response) -> None:
         """Stop if this is not from our proxy. Don't try again, because someone else gets it."""
@@ -370,19 +388,23 @@ def without_credentials(path: str, *, secrets: set[str]) -> str:
     return base + question + "&".join(kept) if any(kept) else base
 
 
-def private_passwords(logins: Iterable[tuple[str, str]]) -> set[str]:
+def private_passwords(logins: Iterable[tuple[str, str]], addresses: Iterable[str] = ()) -> set[str]:
     """Return the passwords that may not be in the report, or in a request without a login.
 
     A simple one, such as `admin` or `demo`, is a normal word. An address can have that for another
     reason, and hiding it everywhere would give it away.
+
+    An app can also print an address of its own as a password in its log. We don't guess what looks
+    like one, because a random password can start with `/`. It has to be in `addresses`.
     """
-    # An app can print anything as a password in its log, also an address of its own.
-    addresses = ("/", "http")
-    return {
-        p
-        for _, p in logins
-        if len(p) >= (12 if p.isalpha() else 6) and not p.lower().startswith(addresses)
-    }
+    known = [unquote(split_address(address)[1]) for address in addresses]
+
+    def is_address(text: str) -> bool:
+        if text.startswith("/"):
+            return any(path.startswith(unquote(text)) for path in known)
+        return text.lower().startswith(("http://", "https://"))
+
+    return {p for _, p in logins if len(p) >= (12 if p.isalpha() else 6) and not is_address(p)}
 
 
 def without_login(exchange: Exchange, before: list[Exchange]) -> list[tuple[str, str]]:
@@ -494,6 +516,7 @@ class Private:
     exchange: Exchange
     session: Session
     samples: list[Answer]
+    headers: list[tuple[str, str]]  # the ones that can't log anyone in
 
 
 @dataclass
@@ -501,6 +524,10 @@ class LoggedOutCheck:
     results: list[Result] = field(default_factory=list)
     protected: list[Protected] = field(default_factory=list)
     private: list[Private] = field(default_factory=list)
+    # What we asked without a login: the address and the headers. First what we did not get, and
+    # then pages for visitors, such as the login page.
+    refused: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
+    for_visitors: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
     skipped: Counter = field(default_factory=Counter)
     session_ended: bool = False
 
@@ -524,6 +551,7 @@ def check_logged_out(
 
     with replayer.limit.keep_results():
         pages = _KnownPages(replayer, before)
+        report.for_visitors = pages.for_visitors
         for phase, exchanges in recorded.items():
             if phase.account is None:
                 continue
@@ -541,8 +569,13 @@ def check_logged_out(
                 if control and control.status < 400:
                     anonymous = replayer.get(path, headers)
                     known = pages.like(path, headers)
+                    if anonymous and anonymous.status >= 500 and not contains(anonymous, canary):
+                        # Maybe the app just broke, and then this page breaks with a login too.
+                        control = replayer.get(exchange.path, session.headers(exchange))
+                        if control:
+                            session.learn(control.headers)
                     if anonymous and contains(anonymous, canary) and canary in unquote(path):
-                        echoes = _echoes(replayer, path, headers, canary)
+                        echoes = _echoes(replayer, path, headers, anonymous, canary)
                 result = classify(
                     control,
                     anonymous,
@@ -553,25 +586,32 @@ def check_logged_out(
                     echoes=echoes,
                 )
                 report.results.append(Result(path, result.verdict, result.reason, phase.account))
+                if result.verdict == Verdict.PUBLIC and anonymous.unreadable:
+                    # Since then, our text can be on it. That can't be in a file of the app itself.
+                    if not came_with_the_app(anonymous, started):
+                        replayer.limit.missed(UNREADABLE)
+                if result.verdict == Verdict.PROTECTED:
+                    report.refused.append((path, headers))
                 if result.verdict == Verdict.PROTECTED and control.ok:
-                    if control.packed_twice:
-                        replayer.limit.missed(PACKED_TWICE)
+                    if control.unreadable:
+                        replayer.limit.missed(UNREADABLE)
                     has_canary = contains(control, canary)
                     report.protected.append(
                         Protected(path, phase.account, exchange, session, headers, has_canary)
                     )
                     if len(private) < 10:
-                        private.append((path, exchange, control, anonymous))
+                        private.append((path, exchange, control, anonymous, headers))
             # Ask for these once more. The logout check needs to know which parts always change, and
             # if they don't work anymore, the session ended while we were testing.
-            for path, exchange, control, anonymous in replayer.limit.each(private):
+            for path, exchange, control, anonymous, headers in replayer.limit.each(private):
                 again = replayer.get(exchange.path, session.headers(exchange))
                 if again is None or again.status != control.status:
                     report.session_ended = True
                     continue
                 session.learn(again.headers)
                 if not same_page(anonymous, [control, again]):
-                    report.private.append(Private(path, exchange, session, [control, again]))
+                    samples = [control, again]
+                    report.private.append(Private(path, exchange, session, samples, headers))
     return report
 
 
@@ -580,20 +620,60 @@ def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
 
     The logout check compares with these. With old samples, a page such as "2 members" would look
     like a session that ended.
+
+    This is also the last time that we ask something with a login that has to work. So here we
+    notice an app that lost its database, but can still refuse strangers.
     """
-    with replayer.limit.keep_results():
-        for page in replayer.limit.each(first.private):
+    limit, answered = replayer.limit, False
+    with limit.keep_results():
+        for page in limit.each([*first.private]):
             samples = []
             for _ in range(2):
                 headers = page.session.headers(page.exchange)
                 sample = replayer.get(page.exchange.path, headers)
+                answered = answered or not says_nothing(sample)
                 if sample is None or sample.status != page.samples[0].status:
                     first.session_ended = True
+                    if not says_nothing(sample):
+                        first.private.remove(page)  # the logout can't close it anymore
                     break
                 page.session.learn(sample.headers)
                 samples.append(sample)
             else:
                 page.samples[:] = samples
+        if first.private and not answered and not limit.stopped:
+            # One lost answer proves nothing, so ask once more.
+            page = first.private[0]
+            sample = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+            if says_nothing(sample):
+                limit.missed(APP_SILENT)
+            else:
+                page.session.learn(sample.headers)
+
+
+def check_still_there(replayer: Replayer, first: LoggedOutCheck) -> None:
+    """Look if the app still refuses what it refused before. If not, the test is not complete.
+
+    An app can also stop without an error, or answer "too many requests" to everything. Then all
+    pages look closed, or were not tested, and nothing else would say so.
+    """
+    with replayer.limit.keep_results():
+        # More than one request, because one lost answer proves nothing.
+        requests = (first.refused * 2)[:3]
+        if requests and all(says_nothing(replayer.get(*request)) for request in requests):
+            replayer.limit.missed(APP_SILENT)
+
+
+def check_not_banned(replayer: Replayer, first: LoggedOutCheck) -> None:
+    """Look if visitors can still open the pages that are for them.
+
+    Some apps refuse everything from an address that asks for too much, or that tries too many
+    passwords. Then all other pages look closed too.
+    """
+    with replayer.limit.keep_results():
+        answers = [replayer.get(*request) for request in (first.for_visitors * 2)[:5]]
+        if answers and all(answer and answer.status == 403 for answer in answers):
+            replayer.limit.missed(APP_REFUSES)
 
 
 def before_login(recorded: Recorded) -> list[Exchange]:
@@ -615,23 +695,54 @@ def _unique_pages(exchanges: list[Exchange], skipped: Counter) -> list[Exchange]
     return list(pages.values())
 
 
-def _echoes(replayer: Replayer, path: str, headers: list, canary: str) -> list[Answer]:
-    """Request the same address with made-up names, to see if the app just repeats the name."""
-    answers = []
-    for _ in range(2):
-        made_up = f"unlatched-{secrets.token_hex(4)}"
-        answers.append(replayer.get(re.sub(re.escape(canary), made_up, path), headers))
-    return [] if None in answers else answers
+def _echoes(
+    replayer: Replayer, path: str, headers: list, answer: Answer, canary: str
+) -> list[Answer] | None:
+    """Request the same address with made-up names, to see if the app just repeats the name.
+
+    `answer` is what the app says to the real one. Return None if we can't compare it.
+    """
+
+    def made_up() -> Answer | None:
+        name = f"unlatched-{secrets.token_hex(4)}"
+        return replayer.get(re.sub(re.escape(canary), name, path), headers)
+
+    echoes = [made_up(), made_up()]
+    if any(echo is None or echo.status == 429 or echo.unreadable for echo in echoes):
+        return None
+    if echoes[0].status != echoes[1].status:
+        return None
+    if echoes[0].status >= 500 and echoes[0].status != answer.status:
+        # Some apps always break on a name that they don't have. That is a real difference, but only
+        # if the page itself works in between. Otherwise the app was broken for a moment.
+        again = replayer.get(path, headers)
+        works = again and again.status == answer.status and contains(again, canary)
+        last = made_up() if works else None
+        if last is None or last.status < 500:
+            return None
+    return echoes
 
 
 def _shows_canary(
-    replayer: Replayer, path: str, headers: list, answer: Answer, canary: str
-) -> bool:
-    """Tell if our text is in this answer, and not only because it repeats the address."""
-    if not contains(answer, canary) or canary not in unquote(path):
-        return contains(answer, canary)
-    echoes = _echoes(replayer, path, headers, canary)
-    return not (echoes and same_page(answer, echoes, also_ignore=[canary]))
+    replayer: Replayer, path: str, headers: list, answer: Answer | None, canary: str
+) -> bool | None:
+    """Tell if our text is in this answer, and not only because it repeats the address.
+
+    Return None if this answer says nothing. That is not the same as a page that is closed.
+    """
+    if answer is None or answer.status == 429:
+        return None
+    if contains(answer, canary):
+        if canary not in unquote(path):
+            return True
+        echoes = _echoes(replayer, path, headers, answer, canary)
+        if echoes is None:
+            return None
+        if not same_page(answer, echoes, also_ignore=[canary]):
+            return True
+    if answer.unreadable:
+        replayer.limit.missed(UNREADABLE)
+    return None if says_nothing(answer) or answer.unreadable else False
 
 
 class _KnownPages:
@@ -640,7 +751,8 @@ class _KnownPages:
     def __init__(self, replayer: Replayer, before: list[Exchange]):
         self.replayer = replayer
         self.cache: dict[tuple[str, str], list[Answer]] = {}
-        self.login_pages = []
+        self.login_pages: list[list[Answer]] = []
+        self.for_visitors = []  # the address and headers of these pages, if they really are open
         for path, exchange in {e.path: e for e in before}.items():
             kind = dict((n.lower(), v) for n, v in exchange.response_headers).get(
                 "content-type", ""
@@ -648,7 +760,8 @@ class _KnownPages:
             is_page = exchange.method == "GET" and exchange.status == 200 and "html" in kind
             if is_page and len(self.login_pages) < 5:
                 headers = without_login(exchange, [])
-                self._add(self.login_pages, [path, path], headers)
+                if self._add(self.login_pages, [path, path], headers):
+                    self.for_visitors.append((path, headers))
                 # Some login pages have the address you came from in them, in code. Asking for two
                 # made-up addresses shows which part that is, so we can ignore exactly that part.
                 more = path + ("&" if "?" in path else "?")
@@ -666,10 +779,12 @@ class _KnownPages:
             self._add(self.cache[key], made_up, headers)
         return [*self.login_pages, *self.cache[key]]
 
-    def _add(self, pages: list, paths: list[str], headers: list) -> None:
+    def _add(self, pages: list, paths: list[str], headers: list) -> bool:
+        """Request these and keep the answers. Return True if everyone can open them."""
         answers = [self.replayer.get(path, headers) for path in paths]
         if None not in answers:
             pages.append(answers)
+        return all(answer and answer.ok for answer in answers)
 
 
 # --- Check 2: open folder listings ------------------------------------------
@@ -703,7 +818,7 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
             in_order = sorted(folders.items(), key=lambda item: item[0])
             for folder, file in replayer.limit.each(in_order):
                 answer = replayer.get(folder, without_login(file, before))
-                if answer is None or answer.status == 429:
+                if says_nothing(answer) or answer.unreadable:
                     continue
                 if not is_listing(answer):
                     check.closed.append(folder)
@@ -743,13 +858,14 @@ def check_after_logout(
 ) -> LogoutCheck:
     """Request private pages with the credentials from before the logout."""
     if not first.private:
-        why = replayer.limit.why("no page was found that is protected by the login")
-        return LogoutCheck(not_tested=why)
+        why = "no page was found that is protected by the login"
+        why = LOGIN_ENDED if first.session_ended else why
+        return LogoutCheck(not_tested=replayer.limit.why(why))
     logout = next((e for e in after if _is_logout_request(e)), None)
     if logout is None:
         return LogoutCheck(not_tested=replayer.limit.why("no logout request was recorded"))
 
-    check = LogoutCheck()
+    check, why = LogoutCheck(), NO_USE
     with replayer.limit.keep_results():
         for page in replayer.limit.each(first.private):
             # The app may have replaced the cookies right up to the logout itself.
@@ -758,18 +874,33 @@ def check_after_logout(
                     if name.lower() == "cookie":
                         page.session.cookies.update(_cookies(value))
             answer = replayer.get(page.exchange.path, page.session.headers(page.exchange))
-            if answer is None or answer.status == 429:
+            still_open = answer is not None and same_page(answer, page.samples)
+            if not still_open and (says_nothing(answer) or answer.unreadable):
+                continue
+            if still_open and _open_to_all(replayer, page):
+                why = "without a login, the pages look the same now"
                 continue
             check.tested += 1
-            if same_page(answer, page.samples):
+            if still_open:
                 check.still_open.append(page.path)
                 check.token_expires = token_expiry(page.session)
                 if page.session.authorization:
                     check.credential = "Authorization"
     check.unanswered = len(first.private) - check.tested
     if not check.tested:
-        check.not_tested = replayer.limit.why("the private pages did not answer")
+        check.not_tested = replayer.limit.why(why)
     return check
+
+
+def _open_to_all(replayer: Replayer, page: Private) -> bool:
+    """Tell if everyone can see this page. Then it says nothing about the old session.
+
+    If the login ended by itself, our newest samples can be of a login page that answers 200. And a
+    public page can show another tip or quote each time. By chance, it can look different without
+    a login in the first check, and be the same after the logout.
+    """
+    nobody = [replayer.get(page.path, page.headers) for _ in range(2)]
+    return any(answer and same_page(answer, page.samples) for answer in nobody)
 
 
 def _is_logout_request(exchange: Exchange) -> bool:
@@ -835,10 +966,11 @@ def check_other_account(
         return OtherAccountCheck(not_tested=why)
 
     shared = any(e.canary_received for e in second)
-    check = OtherAccountCheck()
+    check, silent = OtherAccountCheck(), False
     with replayer.limit.keep_results():
         for page in replayer.limit.each(first.protected):
             control = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+            silent = silent or says_nothing(control)
             # A page without our text can look the same for everyone, so it proves nothing.
             if control is None or not control.ok:
                 continue
@@ -847,11 +979,14 @@ def check_other_account(
                 continue
             headers = as_someone_else(page, second, session)
             answer = replayer.get(page.path, headers)
-            if answer is None or answer.status == 429:
+            if answer:
+                session.learn(answer.headers)
+            shown = _shows_canary(replayer, page.path, headers, answer, canary)
+            if shown is None:
+                silent = True
                 continue
-            session.learn(answer.headers)
             check.tested += 1
-            if not _shows_canary(replayer, page.path, headers, answer, canary):
+            if not shown:
                 check.closed.append(page.path)
                 continue
             if shared:
@@ -865,7 +1000,9 @@ def check_other_account(
     known = {*check.closed, *(result.path for result in check.results)}
     check.unanswered = len({p.path for p in first.protected if p.has_canary} - known)
     if not check.tested:
-        check.not_tested = replayer.limit.why("no private page had our test text in it")
+        check.not_tested = replayer.limit.why(
+            NO_USE if silent else "no private page had our test text in it"
+        )
     if session.authorization:
         check.credential = "Authorization"
     return check
@@ -885,7 +1022,9 @@ def _gets_in(
         if answer:
             session.learn(answer.headers)
         nobody = [replayer.get(page.path, page.headers) for _ in range(2)]
-        if answer and answer.ok and None not in nobody and not same_page(answer, nobody):
+        if any(map(says_nothing, nobody)):
+            continue
+        if answer and answer.ok and not same_page(answer, nobody):
             return True
     return False
 
@@ -953,7 +1092,7 @@ def check_well_known(
                     # Waiting for the other addresses can take minutes, and would tell us nothing.
                     skipped.add(host)
                 continue
-            if answer is None or answer.status == 429:
+            if says_nothing(answer) or answer.unreadable:
                 continue
             check.asked += 1
             shows = what_it_shows(address, answer)
@@ -1014,10 +1153,10 @@ def check_login_headers(
             return False
         headers = [*page.headers, *extra]
         answer = replayer.get(page.path, headers)
-        if answer is None or answer.status == 429:
+        shown = _shows_canary(replayer, page.path, headers, answer, canary)
+        if shown is None:
             no_answer.add(page.path)
-            return False
-        return _shows_canary(replayer, page.path, headers, answer, canary)
+        return bool(shown)
 
     check, limit = LoginHeaderCheck(only_admin=not names), replayer.limit
     with limit.keep_results():

@@ -56,6 +56,9 @@ from unlatched.record import (
     what_is_missing,
 )
 from unlatched.replay import (
+    APP_REFUSES,
+    APP_SILENT,
+    LoginHeaderCheck,
     LogoutCheck,
     OtherAccountCheck,
     Replayer,
@@ -65,7 +68,9 @@ from unlatched.replay import (
     check_listings,
     check_logged_out,
     check_login_headers,
+    check_not_banned,
     check_other_account,
+    check_still_there,
     check_well_known,
     find_own_address,
     find_way_out,
@@ -74,6 +79,7 @@ from unlatched.replay import (
 )
 from unlatched.report import Report, build_report, save_private, to_text
 from unlatched.sandbox import Parsed, SandboxError
+from unlatched.well_known import KINDS
 
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
@@ -189,7 +195,11 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
     finally:
         kept = False
         try:
-            if options.keep and finished:
+            keep = options.keep and finished
+            if keep and not _can_be_opened(run_id):
+                person.show("\nThe sandbox can't be opened anymore, because its proxy stopped.")
+                keep = False
+            if keep:
                 person.show(f"\nThe app keeps running on http://{public}")
                 if parts.own:
                     person.show("Only use the commands from the report there.")
@@ -216,6 +226,13 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
                     person.show(f"\nCould not remove everything: {error}")
                     person.show(f"Try it again with: unlatched clean {run_id}")
     return report
+
+
+def _can_be_opened(run_id: str) -> bool:
+    """Tell if the user can still reach the app. An error here may not cost them the report."""
+    with contextlib.suppress(SandboxError):
+        return sandbox.proxy_runs(run_id)
+    return False
 
 
 # --- Using and testing the app ----------------------------------------------
@@ -399,8 +416,11 @@ class _Test:
             recorded = self.recording.split()
             self.person.show("\nAsking for the same pages without a login...")
             code = visitor.setup_code.code
+            # The addresses that can be in the report. A login can be a part of an address too.
+            opened = [e.path for p, es in recorded.items() if p.name != SIGNING_IN for e in es]
             passwords = private_passwords(
-                [*self.compose_logins, *filter(None, [self.options.login])]
+                [*self.compose_logins, *filter(None, [self.options.login])],
+                [*opened, *KINDS],
             )
             logged_out = check_logged_out(
                 *(replayer, recorded),
@@ -423,8 +443,11 @@ class _Test:
             if stranger.sign_up:
                 second = self.recorded_now()
                 others = check_other_account(replayer, logged_out, second, canary=self.canary)
-                look_again(replayer, logged_out)
-            else:
+            # Also if there is no second account: this is how we know that the app still works.
+            look_again(replayer, logged_out)
+            if not stranger.sign_up:
+                if APP_SILENT in limit.not_complete:
+                    stranger = not_tested(APP_SILENT)
                 why = stranger.no_sign_up.removeprefix(NOT_TESTED)
                 others = OtherAccountCheck(not_tested=why)
 
@@ -448,6 +471,15 @@ class _Test:
             login_headers = check_login_headers(
                 replayer, logged_out, visitor.names, canary=self.canary
             )
+            if not login_headers.tried:  # otherwise the app answered until the end
+                check_still_there(replayer, logged_out)
+            check_not_banned(replayer, logged_out)
+            # Then a login or a header that did not work was not really refused.
+            for reason in sorted({APP_SILENT, APP_REFUSES}.intersection(limit.not_complete)):
+                if not (stranger.login or stranger.no_login):
+                    stranger = replace(stranger, no_login=NOT_TESTED + reason)
+                if not (login_headers.user or login_headers.place or login_headers.not_tested):
+                    login_headers = LoginHeaderCheck(not_tested=reason)
             looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
             contacted = Contacted(looked_up, visitor.contacted)
             crashed = []
@@ -547,6 +579,8 @@ class _Test:
                 return visitor
             except CannotEnter as problem:
                 self.explain_crashes()
+                if self.has_stopped():  # then no login and no other browser can help
+                    raise self.parts.replayer.limit.error from None
                 self.save_help(str(problem), browser, visitor.setup_code.code)
                 if not self.person.interactive:
                     advice = " Pass a login with --user and --password, or use --manual."

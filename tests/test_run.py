@@ -52,6 +52,7 @@ def docker_calls(monkeypatch, tmp_path):
     for step in ("check_isolation", "start", "wait_until_ready", "pull_images"):
         monkeypatch.setattr(sandbox, step, lambda *args: None)
     monkeypatch.setattr(sandbox, "has_image", lambda image: False)
+    monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: True)
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "a log")
     monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
     monkeypatch.setattr(run, "ignore_signals", lambda: None)
@@ -111,6 +112,66 @@ def test_ctrl_c_right_before_the_cleanup_does_not_stop_it(docker_calls, monkeypa
     monkeypatch.setattr(sandbox, "cleanup", interrupted)
     assert run_app(TINY, FakePerson(interactive=False)) == "report"
     assert docker_calls == ["made", "removed", "removed"]
+
+
+def docker_is_busy(*args):
+    raise SandboxError("Docker is busy")
+
+
+@pytest.mark.parametrize("runs", [lambda run_id: False, docker_is_busy])
+def test_a_sandbox_that_nobody_can_open_is_not_kept(docker_calls, monkeypatch, runs):
+    # Only the proxy leads to the app, so without it no command from the report works.
+    monkeypatch.setattr(sandbox, "proxy_runs", runs)
+    person = FakePerson(interactive=False)
+    assert run_app(TINY, person, Options(keep=True)) == "report"
+    assert docker_calls == ["made", "removed"]
+    assert "keeps running" not in person.screen
+    assert "can't be opened anymore" in person.screen
+
+
+def test_an_error_of_the_proxy_only_counts_if_our_own_one_runs(monkeypatch):
+    # Another program can take its port and copy that error. So a run has to ask Docker.
+    monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
+    monkeypatch.setattr(run, "find_own_address", lambda *args: None)
+    asked, runs = [], True
+    monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: asked.append(run_id) or runs)
+    replayer = run.Parts("0123456789ab", 4000, {"services": PORTS}, ("app", 3000), "").replayer
+    replayer.check_proxy()
+    runs = False
+    with pytest.raises(SandboxError, match="proxy of the sandbox stopped"):
+        replayer.check_proxy()
+    assert asked == ["0123456789ab"] * 2
+
+
+@pytest.mark.parametrize(
+    ("proxy_runs", "interactive"), [(True, False), (False, False), (False, True)]
+)
+def test_a_proxy_that_stops_before_the_login_is_the_real_reason(
+    monkeypatch, proxy_runs, interactive
+):
+    class Browser(contextlib.nullcontext):
+        def __init__(self, *args, **values):
+            super().__init__(self)
+
+    def use_the_app(self):
+        raise run.CannotEnter("found no login page")
+
+    saved = []
+    monkeypatch.setattr(run, "AutomaticBrowser", Browser)
+    monkeypatch.setattr(run.ByBrowser, "use_the_app", use_the_app)
+    monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(run._Test, "save_help", lambda self, *_: saved.append(True))
+    replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: proxy_runs)
+    parts = SimpleNamespace(own=None, places={}, container_ports={}, replayer=replayer)
+    person = FakePerson(interactive=interactive)
+    test = run._Test(person, "0123456789ab", 4000, "canary", Options(), [], [], {}, parts)
+    with contextlib.ExitStack() as stack, pytest.raises(SandboxError) as error:
+        test.get_in(stack)
+    # A login, another browser or our help is only good advice if the proxy still runs.
+    assert ("--user" in str(error.value)) == proxy_runs
+    assert ("proxy of the sandbox stopped" in str(error.value)) != proxy_runs
+    assert "do it yourself" not in person.screen
+    assert bool(saved) == proxy_runs
 
 
 # --- A real terminal --------------------------------------------------------
