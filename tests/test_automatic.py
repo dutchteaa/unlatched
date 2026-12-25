@@ -41,7 +41,7 @@ from unlatched.classify import Result, Verdict
 from unlatched.compare import compare, load_report
 from unlatched.compose import LABEL, container_ports, local_places
 from unlatched.record import Contacted, load_lookups, load_recording
-from unlatched.replay import Replayer, TimeLimit, check_well_known
+from unlatched.replay import PROXY_STOPPED, Replayer, TimeLimit, check_well_known
 from unlatched.report import to_json, to_markdown, to_text
 from unlatched.run import ByBrowser, CannotEnter, Options, Parts, _Test, run_app
 from unlatched.sandbox import SandboxError
@@ -762,6 +762,59 @@ def test_the_steps_are_kept_if_the_browser_stops():
     assert outside.steps == [{"opened": "/"}, {"opened": "/a"}]
     assert outside.answers.get() == '{"ok": true}\n'
     assert outside.answers.get() == ""
+
+
+@pytest.fixture
+def outside(monkeypatch):
+    """The side of the browser that runs here. A test decides what it answers, and when."""
+    outside = object.__new__(AutomaticBrowser)
+    outside.run_id, outside.limit, outside.broken = "0123456789ab", TimeLimit(), ""
+    outside.sent, outside.answers, outside.removed = [], queue.Queue(), []
+    stdin = SimpleNamespace(write=outside.sent.append, flush=lambda: None)
+    outside.process = SimpleNamespace(stdin=stdin)
+    outside.remove = lambda: outside.removed.append(True)
+    monkeypatch.setattr(automatic, "LOOK_AT_PROXY", 0.01)
+    monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: True)
+    return outside
+
+
+def test_nobody_waits_for_the_browser_if_our_proxy_stopped(outside, monkeypatch):
+    # No page loads anymore, and the browser would keep trying for minutes.
+    monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: False)
+    started = time.monotonic()
+    answer = outside._send({"do": "use"}, timeout=30)
+    assert time.monotonic() - started < 5
+    assert answer == {"ok": False, "why": PROXY_STOPPED, "broken": True}
+    assert outside.limit.not_complete == [PROXY_STOPPED]
+    assert outside.removed
+
+
+@pytest.mark.parametrize("docker_works", [True, False])
+def test_a_slow_browser_gets_its_time(outside, monkeypatch, docker_works):
+    looks = []
+
+    def proxy_runs(run_id):
+        looks.append(run_id)
+        if len(looks) == 3:
+            outside.answers.put('{"ok": true}')
+        if not docker_works:
+            raise SandboxError("Docker is busy")
+        return True
+
+    monkeypatch.setattr(sandbox, "proxy_runs", proxy_runs)
+    assert outside._send({"do": "use"}, timeout=30) == {"ok": True}
+    assert len(looks) == 3
+    assert not outside.removed
+
+
+def test_a_browser_that_is_gone_gets_no_more_commands(outside):
+    assert not outside._send({"do": "use"}, timeout=0.05)["ok"]
+    assert outside.removed
+    # A late answer would look like the one to the next command.
+    outside.answers.put('{"ok": true}')
+    answer = outside._send({"do": "leave"}, timeout=0.05)
+    assert answer["broken"] and "it took too long" in answer["why"]
+    assert len(outside.sent) == 1
 
 
 def test_a_setup_code_that_we_do_not_have_is_explained():

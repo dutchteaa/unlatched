@@ -14,6 +14,7 @@ import secrets
 import subprocess
 import tempfile
 import threading
+import time
 import zipfile
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -24,7 +25,7 @@ import httpx
 from unlatched import sandbox
 from unlatched.addon import browser_value
 from unlatched.compose import APP_NETWORK, LABEL, PROXY_PORT, PROXY_SERVICE
-from unlatched.replay import TIME_IS_UP, TimeLimit
+from unlatched.replay import PROXY_STOPPED, TIME_IS_UP, TimeLimit
 from unlatched.sandbox import SandboxError, run_dir
 
 SCRIPT = Path(__file__).with_name("browser.py")
@@ -59,6 +60,7 @@ PACKAGES = {
         ),
     },
 }
+LOOK_AT_PROXY = 5  # seconds. How often we look, while the browser is busy
 COMMON_LOGINS = [
     ("admin", "admin"),
     ("admin", "password"),
@@ -234,6 +236,7 @@ class AutomaticBrowser:
         limit: TimeLimit | None = None,
     ):
         self.limit = limit or TimeLimit()
+        self.run_id = run_id
         self.name = f"unlatched-{run_id}-browser"
         dns = sandbox.dns_address(run_id)
         self.config = {
@@ -341,7 +344,7 @@ class AutomaticBrowser:
         try:
             self.process.stdin.write(json.dumps(message) + "\n")
             self.process.stdin.flush()
-            line = self.answers.get(timeout=min(timeout, self.limit.left))
+            line = self._answer(min(timeout, self.limit.left))
         except queue.Empty:
             # A late answer would look like the one to the next command. And this browser would
             # still use the app, while we think that it is someone else.
@@ -355,6 +358,21 @@ class AutomaticBrowser:
             details = self.log.read_text()[-500:].strip()
             return self._gone(f"the automatic browser stopped. {details}".strip())
         return json.loads(line)
+
+    def _answer(self, timeout: float) -> str:
+        """Wait for the next answer. Without our proxy no page loads, so then don't wait."""
+        end = time.monotonic() + timeout
+        while True:
+            left = max(end - time.monotonic(), 0)
+            try:
+                return self.answers.get(timeout=min(left, LOOK_AT_PROXY))
+            except queue.Empty:
+                if left <= LOOK_AT_PROXY:
+                    raise
+                with contextlib.suppress(SandboxError):  # if Docker can't tell, wait
+                    if not sandbox.proxy_runs(self.run_id):
+                        self.limit.stop(PROXY_STOPPED)
+                        raise
 
     def _gone(self, why: str) -> dict:
         self.broken = self.limit.why(why)
