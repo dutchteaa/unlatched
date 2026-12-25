@@ -317,6 +317,13 @@ CAPTCHA_FIELD = re.compile(
     re.I,
 )
 
+# Which form an element is in: null for none, and -1 for one that is hidden in a part of the page.
+FORM_OF = """
+const formOf = e => {
+  const form = e.form || e.closest('form');
+  return form ? [...document.forms].indexOf(form) : null;
+};
+"""
 VISIBLE = """
 const visible = e => {
   const box = e.getBoundingClientRect();
@@ -338,6 +345,7 @@ for (const [name, elements] of [["href", "a[href]"], ["action", "form[action]:no
 READ_CONTROLS = (
     "(els, hosts) => {"
     + USE_HTTP
+    + FORM_OF
     + VISIBLE
     + """
   const iconNames = n => (n.getAttribute('class') || '').split(/\\s+/)
@@ -359,6 +367,7 @@ READ_CONTROLS = (
     return {
       index, visible: visible(e) && !e.disabled, href: e.tagName === 'A' ? e.href : null,
       submit: e.type === 'submit',
+      form: formOf(e),
       menu: e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]'),
       // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
       label: [...new Set([e.getAttribute('aria-label'), e.title,
@@ -372,6 +381,7 @@ READ_CONTROLS = (
 READ_FIELDS = (
     "(els, hosts) => {"
     + USE_HTTP
+    + FORM_OF
     + VISIBLE
     + """
   return els.map((e, index) => ({
@@ -381,6 +391,7 @@ READ_FIELDS = (
     empty: e.isContentEditable ? !e.innerText.trim() : !e.value,
     required: !!e.required, checked: !!e.checked, accept: e.accept || '',
     short: e.maxLength > 0 && e.maxLength <= 8,
+    form: formOf(e),
     search: e.type === 'search' || e.getAttribute('role') === 'searchbox' || e.name === 'q'
       || /"""
     + SEARCH
@@ -463,6 +474,13 @@ def name_of(info: dict) -> str:
     button "Save" with a picture of an archive saves.
     """
     return info["label"] or info.get("hint", "")
+
+
+def is_loose(info: dict) -> bool:
+    """Tell if this is a text field that is not in a form, and not for searching."""
+    return (
+        info["visible"] and not info["search"] and info["kind"] == "text" and info["form"] is None
+    )
 
 
 def is_dangerous(info: dict) -> bool:
@@ -872,12 +890,22 @@ class Visitor:
 
     # --- Forms --------------------------------------------------------------
 
-    def fill(self, root, text: str, user: str | None = None, password: str | None = None) -> int:
+    last_field = None  # the last one of one line that we filled in, where Enter can send the form
+
+    def fill(
+        self,
+        root,
+        text: str,
+        user: str | None = None,
+        password: str | None = None,
+        loose: bool = False,
+    ) -> int:
         """Fill in every empty field with something that fits. Return how many we filled.
 
-        With a user, this is a login page: also replace what is already in the fields.
+        With a user, this is a login page: also replace what is already in the fields. With
+        `loose`, only fill in the text fields that are not in a form.
         """
-        filled, done = 0, {}
+        filled, done, self.last_field = 0, {}, None
         fields = self.fields(root)
         choices = [info for info, _ in fields if info["kind"] == "radio" and info["visible"]]
         # A setup can ask to choose something, such as a database, before you can go on.
@@ -887,6 +915,8 @@ class Visitor:
         for info, field in fields:
             kind, name = info["kind"], info["name"].lower()
             if not info["visible"] or info["search"] or self.is_captcha(info):
+                continue
+            if loose and not is_loose(info):
                 continue
             with suppress(Exception):
                 if info is first:
@@ -920,6 +950,8 @@ class Visitor:
                         field.fill(value, timeout=1000)
                         done[info["index"]] = self.kind_of_value(value, kind, user)
                         filled += 1
+                        if kind != "textarea":  # there, Enter makes a new line
+                            self.last_field = info, field
         # Some apps only check a field, or enable their button, after you leave it.
         with suppress(Exception):
             self.page.evaluate("document.activeElement && document.activeElement.blur()")
@@ -963,21 +995,67 @@ class Visitor:
 
     def send(self, root, sign_up: bool = False) -> bool:
         """Press the button that sends this form."""
+        body = self.page.locator("body")
         button = self.send_button(root, sign_up=sign_up)
-        button = button or self.send_button(self.page.locator("body"), outside=True)
-        if button:
-            return self.click(button, sends=True)
+        button = button or self.send_button(body, outside=True, clear=True)
+        if not button:
+            if self.press_enter():
+                return True
+            button = self.send_button(body, outside=True)
+        return self.click(button, sends=True) if button else True
+
+    def press_enter(self) -> bool:
+        """Send a form without a button, as in many lists. Tell if the page really sent something.
+
+        Without a form around the field, JavaScript can wait for Enter.
+        """
+        if not self.last_field or self.enter_is_dangerous():
+            return False
+        field, address, wrote = self.last_field[1], self.page.url, self.wrote
         before, self.sent = self.lines() if self.noting else [], []
+        self.wrote = False
         with suppress(Exception):
-            self.page.keyboard.press("Enter")
-            self.settle()
-            if self.noting:
-                self.note_answer("Enter", before)
-            return True
+            # Some pages already save it when we leave the field, and make it empty.
+            if not field.input_value(timeout=1000):
+                self.wrote = wrote
+                return True
+            field.press("Enter", timeout=1000)
+        self.settle()
+        if self.noting:
+            self.note_answer("Enter", before)
+        sent = self.wrote or self.page.url != address
+        self.wrote |= wrote
+        return sent
+
+    def enter_is_dangerous(self) -> bool:
+        """Tell if Enter could press a button that we leave alone, such as "Delete list".
+
+        The browser presses the first button of the form, also one that nobody can see.
+        """
+        info, field = self.last_field
+        controls = [found for found, _ in self.controls(self.around(field))]
+        if info["form"] is not None:
+            # A button can also be outside its form.
+            controls += [found for found, _ in self.controls() if found["form"] == info["form"]]
+        for found in controls:
+            name = name_of(found)
+            if is_dangerous(found) or DANGER.search(name) or LOG_OUT.search(name):
+                return True
+            if found["submit"] and (NOT_SEND.search(name) or OTHER_LOGIN.search(name)):
+                return True
         return False
 
-    def send_button(self, root, outside: bool = False, sign_up: bool = False):
-        """Find the best button. With `outside`, it is not in the form, so be more careful."""
+    def around(self, field):
+        """Return the form or the dialog around a field, or otherwise what is right around it."""
+        near = "ancestor::*[self::form or self::dialog or @role='dialog'][1]"
+        found = field.locator(f"xpath={near}")
+        return found if found.count() else field.locator("xpath=..")
+
+    def send_button(self, root, outside: bool = False, sign_up: bool = False, clear: bool = False):
+        """Find the best button. With `outside`, it is not in the form, so be more careful.
+
+        `clear`: its words have to say that it sends something, because "Menu" doesn't.
+        """
         options = []
         for info, control in self.controls(root):
             label = info["label"]
@@ -993,6 +1071,8 @@ class Visitor:
             if not info["submit"] and PASSWORD_WORD.search(label):
                 continue  # this shows the password
             if outside and (LOG_IN.search(label) or label in self.old_labels):
+                continue
+            if clear and not (SEND.search(label) or NEXT.search(label)):
                 continue
             if info["submit"] or SEND.search(label) or NEXT.search(label):
                 # A link such as "Next step" is only used if there is no real button.
@@ -1476,6 +1556,7 @@ class Visitor:
         if not secrets or any(info["empty"] for info in secrets):
             return False
         names = [info["value"] for info in fields if info["kind"] in ("text", "email")]
+        self.last_field = self.password_fields(root)[-1]
         self.send(root)
         if not self.got_in():
             return False
@@ -1833,6 +1914,7 @@ class Visitor:
         """Fill in the forms on this page, and the ones behind buttons such as "New note"."""
         self.use_forms(address)
         self.use_loose_files(address)
+        self.use_loose_fields(address)
         for info, _ in self.controls():
             label, hint = info["label"], info.get("hint", "")
             # Only click an icon-only button when a safe clue says it adds or creates something.
@@ -1873,6 +1955,24 @@ class Visitor:
             for picture in (False, True):
                 self.set_files(self.page.locator("body"), picture)
                 self.open(address)
+
+    def use_loose_fields(self, address: str):
+        """Use text fields that are not in a form. In many lists, JavaScript waits for Enter."""
+        names = tuple(sorted(info["name"] for info, _ in self.fields() if is_loose(info)))
+        dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
+        if not names or dialogs.count() or ("fields", names) in self.tried or not self.time_left():
+            return
+        self.tried.add(("fields", names))
+        self.wrote, before = False, self.page.url
+        if self.fill(self.page.locator("body"), self.canary, loose=True) and self.last_field:
+            # Other buttons on the page have nothing to do with this field.
+            button = self.send_button(self.around(self.last_field[1]))
+            if button:
+                self.click(button, sends=True)
+            else:
+                self.press_enter()
+            self.made += self.wrote or self.page.url != before
+        self.open(address)
 
     def use_forms(self, address: str, opened_by: str = ""):
         dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")

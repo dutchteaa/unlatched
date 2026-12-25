@@ -598,6 +598,7 @@ def sees(info):
     visitor.page.locator = lambda _: SimpleNamespace(count=lambda: 0)
     visitor.page.keyboard = MagicMock()
     visitor.use_forms = visitor.use_loose_files = lambda *_, **__: None
+    visitor.use_loose_fields = lambda *_: None
     visitor.user, visitor.email, visitor.names = "unlatched", "unlatched@example.com", []
     visitor.click = lambda c, sends=False: clicked.append(c) or True
     return visitor, clicked
@@ -2347,6 +2348,134 @@ def test_login_form_in_own_iframe_is_found_and_foreign_frames_are_ignored():
     assert visitor.form_with_password() == top.body
 
 
+class Input:
+    """A field with our text in it. `sends`: what the page does after Enter."""
+
+    def __init__(self, visitor, value="canary", sends=True):
+        self.visitor, self.value, self.sends, self.pressed = visitor, value, sends, []
+
+    def input_value(self, timeout):
+        return self.value
+
+    def press(self, key, timeout):
+        self.pressed.append(key)
+        self.visitor.wrote |= self.sends
+
+
+def with_enter(controls=(), near=(), form=0, **options):
+    """Return a visitor who filled in a field, on a page with these buttons, and that field."""
+    visitor, clicked = sees(control(""))
+    page = [info | {"form": info.get("form"), "index": i} for i, info in enumerate(controls)]
+    visitor.controls = lambda root=None: [
+        (info, info["label"]) for info in (near if root == "near" else () if root else page)
+    ]
+    visitor.page.locator = lambda _: None  # the whole page
+    visitor.settle, visitor.around = lambda: None, lambda _: "near"
+    typed = Input(visitor, **options)
+    visitor.last_field = field("title", form=form), typed
+    return visitor, typed, clicked
+
+
+@pytest.mark.parametrize("sends", [True, False])
+def test_a_form_without_a_button_is_sent_with_enter(sends):
+    menu = control("Menu", submit=True)
+    visitor, typed, clicked = with_enter([menu], sends=sends)
+    visitor.wrote = False
+    assert visitor.send("form")
+    assert typed.pressed == ["Enter"]
+    assert visitor.wrote is sends
+    # Another button on the page is only the last chance.
+    assert clicked == ([] if sends else ["Menu"])
+
+
+def test_enter_is_not_used_if_there_is_a_button():
+    visitor, typed, clicked = with_enter([control("Save"), control("Menu", submit=True)])
+    assert visitor.send("form")
+    assert (typed.pressed, clicked) == ([], ["Save"])
+
+
+def test_a_text_is_not_sent_twice():
+    # The page already saved it when we left the field, and made that empty.
+    visitor, typed, clicked = with_enter([control("Menu", submit=True)], value="")
+    assert visitor.send("form")
+    assert (typed.pressed, clicked) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("label", "values", "pressed"),
+    [
+        # The browser presses the button of the form, also if we can't see it.
+        ("Go", {"submit": True, "visible": False}, True),
+        ("Delete list", {"submit": True, "visible": False}, False),
+        ("Lijst verwijderen", {"submit": True, "visible": False}, False),
+        ("Konto sperren", {}, False),
+        ("Log out", {"submit": True, "visible": False}, False),
+        ("Cancel", {"submit": True, "visible": False}, False),
+        ("Back", {}, True),
+        ("Log in with GitHub", {"submit": True, "visible": False}, False),
+    ],
+)
+def test_enter_never_presses_a_button_that_we_leave_alone(label, values, pressed):
+    button = control(label, **values)
+    for page, near, form in (([button | {"form": 0}], [], 0), ([], [button], None)):
+        visitor, typed, _ = with_enter(page, near, form)
+        assert visitor.press_enter() is pressed
+        assert typed.pressed == ["Enter"] * pressed
+    # In another form, it says nothing about ours.
+    visitor, typed, _ = with_enter([button | {"form": 1}])
+    assert visitor.press_enter()
+
+
+def test_enter_is_only_for_a_field_of_one_line():
+    visitor, _, _ = with_enter()
+    visitor.setup_code, visitor.taken = "", set()
+    visitor.password, visitor.names = "p", []
+    infos = [
+        field("title", form=0),
+        field("text", "textarea", form=0),
+        field("Search", search=True),
+    ]
+    infos = [info | {"index": index} for index, info in enumerate(infos)]
+    typed = SimpleNamespace(fill=lambda value, timeout: None)
+    visitor.note_fields = lambda *_: None
+    visitor.fields = lambda root=None: [(info, typed) for info in infos]
+    assert visitor.fill(None, "text") == 2
+    assert visitor.last_field[0]["name"] == "title"
+    infos.pop(0)
+    visitor.fill(None, "text")
+    assert visitor.last_field is None
+    assert not visitor.press_enter()
+
+
+@pytest.mark.parametrize(
+    ("near", "sends", "made", "expected"),
+    [
+        ([], True, 1, (["Enter"], [])),
+        ([], False, 0, (["Enter"], [])),
+        ([control("Add", submit=True)], True, 0, ([], ["Add"])),  # the click here does nothing
+        ([control("Delete list")], True, 0, ([], [])),
+    ],
+)
+def test_a_field_without_a_form_is_used_once(near, sends, made, expected):
+    # A button somewhere else on the page has nothing to do with this field.
+    other, near = control("Save settings"), [info | {"index": 0} for info in near]
+    visitor, typed, clicked = with_enter([other], near, form=None, sends=sends)
+    visitor.fields = lambda root=None: [
+        (field("title", form=None), typed),
+        (field("name", form=0), None),
+        (field("Search", search=True, form=None), None),
+    ]
+    dialogs = SimpleNamespace(count=lambda: 0)
+    visitor.page.locator = lambda _: dialogs
+    filled = []
+    visitor.fill = lambda root, text, loose: filled.append(loose) or 1
+    browser.Visitor.use_loose_fields(visitor, visitor.page.url)
+    browser.Visitor.use_loose_fields(visitor, visitor.page.url)
+    assert filled == [True]
+    assert (typed.pressed, clicked) == expected
+    assert visitor.made == made
+
+
 class Compared(browser.Visitor):
     """Our browser and that of a new visitor. Each address has what we see, and what they see.
 
@@ -3971,6 +4100,31 @@ def test_an_app_that_only_wants_a_name_is_tested_completely(tmp_path):
     assert [(f.title, f.verdict.name) for f in report.findings] == [
         ("Strangers can create an account", "REVIEW")
     ]
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    "field",
+    [
+        "<form method=post action=/add><input name=item></form>",
+        """<header><input id=item></header><script>
+        item.onkeydown = async event => {
+          if (event.key !== "Enter") return;
+          await fetch("/add", {method: "POST", body: new URLSearchParams({item: item.value})});
+          location.reload();
+        }</script>""",
+    ],
+)
+def test_a_list_without_a_button_is_tested_completely(tmp_path, field):
+    # Enter would press the only button of the last form, and that loses the list.
+    inside = "<p>What do you still have to do?</p>" * 9 + "<button>Menu</button>" + field
+    delete = "<form action=/logout><input name=sure><button>Delete list</button></form>"
+    person = FakePerson(interactive=False)
+    report = run_app(only_a_name(tmp_path, inside=inside + delete), person)
+    assert "sent 1 form," in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert [f.title for f in report.findings] == ["Strangers can create an account"]
 
 
 @pytest.mark.docker
