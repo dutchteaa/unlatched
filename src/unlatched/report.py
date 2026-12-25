@@ -186,6 +186,7 @@ class Report:
     closed: set[Check] = field(default_factory=set)  # checks of the whole app that found nothing
     images: list[dict[str, str]] = field(default_factory=list)  # which version of the app this was
     comparison: Comparison | None = None  # with an earlier report
+    kept: bool = False  # --keep: the sandbox stays running after the report
 
     @property
     def found(self) -> bool:
@@ -239,6 +240,7 @@ def build_report(
     own: str = "",
     setup_code: str = "",
     passwords: Iterable[str] = (),
+    kept: bool = False,
 ) -> Report:
     names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
     # An app chooses its own code, also one that looks like an address.
@@ -317,6 +319,7 @@ def build_report(
         ],
         closed=_closed(logged_out, logout, stranger, others, login_headers),
         images=images,
+        kept=kept,
     )
     return _hide(report, codes)
 
@@ -732,7 +735,8 @@ PRIVATELY = (
     "please report it privately to the makers of the app. Look for a security policy in their "
     "repository. A public issue would tell everyone before it is fixed."
 )
-KEEP = "You can only try these while the sandbox runs. Use --keep to leave it on."
+KEEP = "You can only try these while the sandbox runs."
+USE_KEEP = f"{KEEP} Use --keep to leave it on."
 
 
 # --- Formats ----------------------------------------------------------------
@@ -768,7 +772,7 @@ def to_text(report: Report) -> str:
     lines += ["", f"{CONTACTED}:", *(_wrap(line, "  ") for line in _contacted(report, SHOWN))]
     lines.append(_wrap(CONTACTED_WHY))
     if report.found:  # otherwise there is no command on the screen
-        lines += ["", KEEP]
+        lines += ["", KEEP if report.kept else USE_KEEP]
     if report.confirmed:
         lines += ["", _wrap(PRIVATELY)]
     return "\n".join(lines)
@@ -818,7 +822,7 @@ def to_markdown(report: Report) -> str:
     lines += [f"## {CONTACTED}", "", *(f"- {_plain(line)}" for line in _contacted(report)), ""]
     lines += [CONTACTED_WHY, ""]
     if report.findings:
-        lines += [KEEP, ""]
+        lines += [KEEP if report.kept else USE_KEEP, ""]
     if report.confirmed:
         lines += [PRIVATELY, ""]
     return "\n".join(lines)

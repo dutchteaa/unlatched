@@ -136,6 +136,16 @@ def test_a_finding_can_be_reproduced(write):
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_keep_does_not_tell_the_user_to_pass_keep(write):
+    text = write(report([LEAK], kept=True))
+    assert "while the sandbox runs." in text
+    assert "--keep" not in text
+    # Without --keep, the report still mentions it.
+    assert "Use --keep to leave it on." in write(report([LEAK]))
+    assert "while the sandbox runs" not in write(report([FINE], kept=True))
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_nothing_found_never_sounds_like_a_guarantee(write):
     text = write(report([FINE, result("/", Verdict.PUBLIC)]))
     assert "Nothing found in the 2 requests we tested" in text
