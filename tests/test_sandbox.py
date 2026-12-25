@@ -681,6 +681,36 @@ def test_another_program_on_our_port_is_never_the_app(wait, headers):
         wait(NOT_YET, (200, headers))
 
 
+@pytest.mark.parametrize(
+    ("info", "address"),
+    [
+        ({"SecurityOptions": ["name=apparmor,profile=default", "name=cgroupns"]}, ""),
+        ({"SecurityOptions": None}, ""),
+        # The same computer, by an address. Some people have a filter in front of Docker.
+        ({"Name": "this-box"}, "tcp://127.0.0.1:2375"),
+        ({"Name": "this-box"}, "tcp://192.168.1.5:2375"),
+        # An app or image called rootless says nothing about Docker.
+        ({"OperatingSystem": "Rootless Linux", "SecurityOptions": ["name=rootless-app"]}, ""),
+        ({}, ""),
+    ],
+)
+def test_a_normal_docker_is_never_refused(monkeypatch, info, address):
+    def fake_run(args, **_):
+        text = json.dumps(info) if args[1] == "info" else address or "unix:///var/run/docker.sock"
+        return SimpleNamespace(returncode=0, stdout=text, stderr="")
+
+    monkeypatch.setattr(sandbox, "_run", fake_run)
+    monkeypatch.setattr(sandbox.socket, "gethostname", lambda: "this-box")
+    sandbox.check_docker()
+
+
+def test_a_question_to_docker_that_fails_does_not_stop_the_run(monkeypatch):
+    # The next command says what is wrong, if something is.
+    failed = SimpleNamespace(returncode=1, stdout="", stderr="unknown flag")
+    monkeypatch.setattr(sandbox, "_run", lambda *args, **_: failed)
+    sandbox.check_docker()
+
+
 def test_we_can_see_if_our_own_proxy_still_runs(monkeypatch):
     for states, runs in (["running"], True), (["exited"], False), (["dead"], False), ([], False):
         monkeypatch.setattr(sandbox, "_states", lambda run_id, name, now=states: now)

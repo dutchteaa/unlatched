@@ -12,6 +12,15 @@ from typing import Annotated, NoReturn
 import typer
 from typer.core import TyperGroup
 
+if sys.platform == "win32":
+    # Here, because loading the rest already fails on Windows, with an error that says nothing.
+    typer.echo(
+        "unlatched only works on Linux, with the normal Docker Engine. "
+        "A virtual machine with Linux works too.",
+        err=True,
+    )
+    raise SystemExit(2)
+
 from unlatched import sandbox
 from unlatched.compare import ReportError, load_report
 from unlatched.compose import ComposeError

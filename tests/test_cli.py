@@ -352,6 +352,79 @@ def test_unreachable_or_denied_docker_says_it_once_and_leaves_no_folder(
     assert not state_dir.exists() or not list(state_dir.iterdir())
 
 
+@pytest.mark.parametrize(
+    ("info", "address", "expected"),
+    [
+        ({"SecurityOptions": ["name=seccomp,profile=builtin", "name=rootless"]}, "", "rootless"),
+        ({"OperatingSystem": "Docker Desktop"}, "", "Docker Desktop"),
+        ({"Name": "another-box"}, "tcp://192.0.2.1:2375", "another computer"),
+        ({"Name": "another-box"}, "ssh://me@another-box", "another computer"),
+    ],
+)
+def test_a_docker_that_can_not_work_stops_before_anything_is_downloaded(
+    compose_file, monkeypatch, state_dir, tmp_path, info, address, expected
+):
+    path = compose_file({"web": {"image": "a"}})
+    project = {"services": {"web": {"image": "a", "expose": ["80"]}}}
+    asked = []
+
+    def fake_run(args, **_):
+        asked.append(args[1])
+        texts = {
+            "compose": "{}" if "--variables" in args else json.dumps(project),
+            "info": json.dumps(info),
+            "context": address or "unix:///var/run/docker.sock",
+        }
+        return SimpleNamespace(returncode=0, stdout=texts[args[1]], stderr="")
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(sandbox, "_run", fake_run)
+    result = CliRunner().invoke(app, [str(path), "--yes"])
+    assert result.exit_code == 2
+    assert expected in result.output
+    assert "needs the normal Docker Engine" in result.output
+    assert set(asked) <= {"info", "context"}  # so no pull, network or container
+    assert not state_dir.exists() or not list(state_dir.iterdir())
+
+
+# The other modules are loaded first, because they also look at the name of the system.
+ON_ANOTHER_SYSTEM = """
+import sys, httpx, typer, yaml
+sys.platform = sys.argv.pop(1)
+try:
+    from unlatched.cli import app
+finally:
+    print("loaded the rest:", "unlatched.run" in sys.modules)
+app()
+"""
+
+
+def on_another_system(name, *args):
+    command = [sys.executable, "-c", ON_ANOTHER_SYSTEM, name, *args]
+    return subprocess.run(command, capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize("args", [["--version"], ["--help"], ["docker-compose.yml", "--yes"]])
+def test_windows_gets_one_clear_sentence(args):
+    result = on_another_system("win32", *args)
+    assert result.returncode == 2  # 1 means that something was found
+    assert result.stderr.strip() == (
+        "unlatched only works on Linux, with the normal Docker Engine. "
+        "A virtual machine with Linux works too."
+    )
+    # Some modules need Linux, so they can't be loaded before this.
+    assert result.stdout.strip() == "loaded the rest: False"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not have the signals")
+@pytest.mark.parametrize("name", ["linux", "darwin"])
+def test_other_systems_are_not_stopped_by_the_sentence_for_windows(name):
+    result = on_another_system(name, "--version")
+    assert result.returncode == 0, result.stderr
+    assert version("unlatched") in result.stdout
+
+
 def test_overwriting_an_earlier_report_is_mentioned(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "run_app", lambda *args: report([FINE]))
     args = ["a.yml", "--yes", "--output", str(tmp_path)]
