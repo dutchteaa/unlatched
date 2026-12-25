@@ -275,6 +275,76 @@ def test_a_check_that_the_earlier_run_did_not_have_is_not_blamed_on_an_update(sa
     assert blamed not in to_text(compared(saved(report([FINE])), with_headers(user=REMOTE_USER)))
     for old in (with_headers(tried=0, not_tested="x"), with_headers(only_admin=True)):
         assert blamed in to_text(compared(saved(old), with_headers(user=REMOTE_USER)))
+    # Local headers do not need the name of our account, so --manual did test them.
+    assert blamed not in to_text(
+        compared(saved(with_headers(only_admin=True)), with_headers(place=FROM_HERE))
+    )
+
+
+def test_checks_that_the_earlier_run_did_not_finish_are_not_blamed_on_an_update(saved):
+    blamed = "The earlier run did not do this test"
+    # New findings for each whole-app check.
+    cases = [
+        report([FINE], logout=LogoutCheck(tested=1, still_open=["/me"])),
+        report([FINE], stranger=StrangerCheck(login="admin / admin", login_page="/login")),
+        report([FINE], stranger=StrangerCheck(sign_up="a second visitor could create an account")),
+        report([FINE], others=others(result("/notes/1", REVIEW, "came across it"))),
+        with_headers(user=REMOTE_USER),
+        with_headers(place=FROM_HERE),
+    ]
+    # Earlier run stopped early: even checks whose own line looks normal may have missed pages.
+    for reason in (
+        {"not_complete": ["the proxy stopped"]},
+        {"crashed": ["db"]},
+        {"not_loaded": ["https://127.0.0.1:4000/app.js"]},
+    ):
+        cut_short = saved(report([FINE], others=others(), **reason))
+        for new in cases:
+            assert blamed in to_text(compared(cut_short, new))
+
+    # A complete earlier run that skipped individual checks still warns for those checks only.
+    partial = saved(
+        report(
+            [FINE],
+            logout=LogoutCheck(not_tested="found no logout button"),
+            stranger=StrangerCheck(tried=2, no_sign_up="not tested: only the automatic browser"),
+        )
+    )
+    for new in cases[:4]:
+        assert blamed in to_text(compared(partial, new))
+    # Header checks did run in `partial`.
+    for new in cases[4:]:
+        assert blamed not in to_text(compared(partial, new))
+
+    # Edge cases: session ended before logout, every login worked, no login page.
+    ended = saved(report([FINE], session_ended=True))
+    assert blamed in to_text(compared(ended, cases[0]))
+    every = saved(
+        report(
+            [FINE],
+            stranger=StrangerCheck(
+                tried=len(COMMON_LOGINS), no_login="every name and password works"
+            ),
+        )
+    )
+    assert blamed in to_text(compared(every, cases[1]))
+    no_login = saved(
+        report([FINE], stranger=StrangerCheck(no_login="not tested: found no login page"))
+    )
+    assert blamed in to_text(compared(no_login, cases[1]))
+
+    # On a normal complete earlier run where all checks ran, none of the new findings warn.
+    complete = saved(report([FINE], stranger=CLOSED, others=others()))
+    for new in cases:
+        assert blamed not in to_text(compared(complete, new))
+    # Not finding a sign-up page still means the earlier run looked for one.
+    no_signup_page = saved(
+        report(
+            [FINE],
+            stranger=StrangerCheck(tried=len(COMMON_LOGINS), no_sign_up="found no sign-up page"),
+        )
+    )
+    assert blamed not in to_text(compared(no_signup_page, cases[2]))
 
 
 def test_everything_is_new_after_a_clean_report(saved):
