@@ -1,9 +1,9 @@
 {
   "format": 2,
   "app": "docker-compose.yml",
-  "created": "2026-12-25 00:22 UTC",
+  "created": "2026-12-25 15:25 UTC",
   "opened_by": "the automatic browser",
-  "conclusion": "6 confirmed and 4 to review, in the 19 requests we tested.",
+  "conclusion": "6 confirmed findings and 4 to review (from 19 requests we tested, plus whole-app checks).",
   "tested": 19,
   "verdicts": {
     "public before login": 1,
@@ -52,12 +52,12 @@
     },
     {
       "check": "without a login",
-      "path": "/static/logo.svg",
+      "path": "/static/app.js",
       "result": "came with the app"
     },
     {
       "check": "without a login",
-      "path": "/static/app.js",
+      "path": "/static/logo.svg",
       "result": "came with the app"
     },
     {
@@ -102,22 +102,22 @@
     },
     {
       "check": "without a login",
-      "path": "/files/b7994e732c17.txt",
+      "path": "/files/d88fddf7f259.txt",
       "result": "confirmed"
     },
     {
       "check": "without a login",
-      "path": "/files/e182092e1b28.png",
+      "path": "/files/a764e2c6f1bd.png",
       "result": "confirmed"
     },
     {
       "check": "without a login",
-      "path": "/files/c2b46d5d3e52.txt",
+      "path": "/files/83559c9b7119.txt",
       "result": "confirmed"
     },
     {
       "check": "without a login",
-      "path": "/files/234d8739c6c2.png",
+      "path": "/files/7f03a4792efd.png",
       "result": "confirmed"
     },
     {
@@ -227,40 +227,15 @@
       "check": "without a login",
       "title": "Anyone can read this without logging in",
       "why": "The answer contains the text we saved in the app while logged in, so other private data is probably readable too. Some apps make new things public unless you choose otherwise. Is that what you want? Then you can ignore this.",
-      "reason": "the answer contains unlatched-68987c2e",
+      "reason": "the answer contains unlatched-186be2aa",
       "paths": [
         "/api/notes",
-        "/files/b7994e732c17.txt",
-        "/files/e182092e1b28.png",
-        "/files/c2b46d5d3e52.txt",
-        "/files/234d8739c6c2.png"
+        "/files/d88fddf7f259.txt",
+        "/files/a764e2c6f1bd.png",
+        "/files/83559c9b7119.txt",
+        "/files/7f03a4792efd.png"
       ],
-      "curl": "curl http://127.0.0.1:34087/api/notes",
-      "steps": ""
-    },
-    {
-      "verdict": "confirmed",
-      "check": "folder listing",
-      "title": "Anyone can list the uploaded files",
-      "why": "The app shows a list of files in this folder, including the one we uploaded. That makes private files easy to find.",
-      "reason": "the list of files contains b7994e732c17.txt",
-      "paths": [
-        "/files/"
-      ],
-      "curl": "curl http://127.0.0.1:34087/files/",
-      "steps": ""
-    },
-    {
-      "verdict": "confirmed",
-      "check": "other account",
-      "title": "Other accounts can open your private pages",
-      "why": "The app checks if someone is logged in, but not who that is. Everyone with an account can read this by trying addresses, also when the app doesn't show them a link.",
-      "reason": "the second account can read unlatched-68987c2e",
-      "paths": [
-        "/notes/1",
-        "/notes/2"
-      ],
-      "curl": "curl http://127.0.0.1:34087/notes/1 -H 'Cookie: <session-cookie-of-another-account>'",
+      "curl": "curl http://127.0.0.1:33885/api/notes",
       "steps": ""
     },
     {
@@ -272,7 +247,44 @@
       "paths": [
         "/.git/config"
       ],
-      "curl": "curl http://127.0.0.1:34087/.git/config",
+      "curl": "curl http://127.0.0.1:33885/.git/config",
+      "steps": ""
+    },
+    {
+      "verdict": "confirmed",
+      "check": "well-known login",
+      "title": "Anyone can log in with a well-known name and password",
+      "why": "This is one of the first logins that people try on an app they find. Change the password before you open the app to others. If it is in your compose file, change it there too.",
+      "reason": "admin / admin works",
+      "paths": [
+        "/"
+      ],
+      "curl": "",
+      "steps": "open http://127.0.0.1:33885/ in a private window and log in with admin / admin"
+    },
+    {
+      "verdict": "confirmed",
+      "check": "folder listing",
+      "title": "Anyone can list the uploaded files",
+      "why": "The app shows a list of files in this folder, including the one we uploaded. That makes private files easy to find.",
+      "reason": "the list of files contains d88fddf7f259.txt",
+      "paths": [
+        "/files/"
+      ],
+      "curl": "curl http://127.0.0.1:33885/files/",
+      "steps": ""
+    },
+    {
+      "verdict": "confirmed",
+      "check": "other account",
+      "title": "Other accounts can open your private pages",
+      "why": "The app checks if someone is logged in, but not who that is. Everyone with an account can read this by trying addresses, also when the app doesn't show them a link.",
+      "reason": "the second account can read unlatched-186be2aa",
+      "paths": [
+        "/notes/1",
+        "/notes/2"
+      ],
+      "curl": "curl http://127.0.0.1:33885/notes/1 -H 'Cookie: <session-cookie-of-another-account>'",
       "steps": ""
     },
     {
@@ -289,20 +301,8 @@
         "/notes/1",
         "/notes/2"
       ],
-      "curl": "curl http://127.0.0.1:34087/setup -H 'Cookie: <your-session-cookie>'",
+      "curl": "curl http://127.0.0.1:33885/setup -H 'Cookie: <your-session-cookie>'",
       "steps": ""
-    },
-    {
-      "verdict": "confirmed",
-      "check": "well-known login",
-      "title": "Anyone can log in with a well-known name and password",
-      "why": "This is one of the first logins that people try on an app they find. Change the password before you open the app to others. If it is in your compose file, change it there too.",
-      "reason": "admin / admin works",
-      "paths": [
-        "/"
-      ],
-      "curl": "",
-      "steps": "open http://127.0.0.1:34087/ in a private window and log in with admin / admin"
     },
     {
       "verdict": "review",
@@ -313,19 +313,7 @@
       "paths": [
         "/api/settings"
       ],
-      "curl": "curl http://127.0.0.1:34087/api/settings",
-      "steps": ""
-    },
-    {
-      "verdict": "review",
-      "check": "folder listing",
-      "title": "Shows a list of files",
-      "why": "Anyone can see which files are in this folder. Check that nothing private is in it.",
-      "reason": "shows a list of files",
-      "paths": [
-        "/static/"
-      ],
-      "curl": "curl http://127.0.0.1:34087/static/",
+      "curl": "curl http://127.0.0.1:33885/api/settings",
       "steps": ""
     },
     {
@@ -337,7 +325,19 @@
       "paths": [
         "/metrics"
       ],
-      "curl": "curl http://127.0.0.1:34087/metrics",
+      "curl": "curl http://127.0.0.1:33885/metrics",
+      "steps": ""
+    },
+    {
+      "verdict": "review",
+      "check": "folder listing",
+      "title": "Shows a list of files",
+      "why": "Anyone can see which files are in this folder. Check that nothing private is in it.",
+      "reason": "shows a list of files",
+      "paths": [
+        "/static/"
+      ],
+      "curl": "curl http://127.0.0.1:33885/static/",
       "steps": ""
     },
     {
@@ -350,7 +350,7 @@
         "/signup"
       ],
       "curl": "",
-      "steps": "open http://127.0.0.1:34087/signup in a private window and make up a name and password"
+      "steps": "open http://127.0.0.1:33885/signup in a private window and make up a name and password"
     }
   ]
 }
