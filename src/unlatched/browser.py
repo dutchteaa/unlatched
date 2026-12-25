@@ -17,47 +17,167 @@ from contextlib import suppress
 from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
-LOG_IN = re.compile(r"\b(log|sign)[ -]?(in|on)\b", re.I)
-SIGN_UP = re.compile(
-    r"\bsign[ -]?up\b|\bregist(er|ration)\b|\bcreate\b.{0,12}\b(account|user)\b|\bget started\b"
-    r"|\bset ?up\b|\binstall(ation)?\b",
+LOG_IN = re.compile(
+    r"\b(log|sign)[ -]?(in|on)\b"
+    r"|\b(inlog(gen)?|aanmeld(en|ing)|anmeld(en|ung)|einlog(gen)?)\b"
+    r"|\b((se )?connecter|connexion|iniciar[ _-]?sesi[óo]n|entrar|identificarse)\b",
     re.I,
 )
-LOG_OUT = re.compile(r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])", re.I)
-MENU = re.compile(r"account|profile|user|avatar|menu|settings", re.I)
+SIGN_UP = re.compile(
+    r"\bsign[ -]?up\b|\bregist(er|ration|reren|ratie|rieren|rierung|rar(se|te)?|ro)\b"
+    r"|\b(create|cr[ée]er|crear)\b.{0,12}\b(account|user|compte|cuenta|usuario)\b"
+    r"|\b(account\s+aanmaken|aanmaken\b.{0,12}\baccount|inschrijven)\b"
+    r"|\b((benutzer)?konto\s+(erstellen|anlegen)|(erstellen|anlegen)\b.{0,12}\bkonto)\b"
+    r"|\b(s['’]?inscrire|inscription|nouveau\s+compte|nueva\s+cuenta|nieuwe?\s+(account|gebruiker))\b"
+    r"|\b(get started|set ?up|install(ation|eren|ieren|er|ar)?|instalaci[óo]n)\b"
+    r"|\b(instellen|einricht(en|ung))\b",
+    re.I,
+)
+LOG_OUT = re.compile(
+    r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])"
+    r"|(?<![a-z])(uitloggen|log[ _-]?uit|afmelden|abmelden|ausloggen|log[ _-]?aus)(?![a-z])"
+    r"|(?<![a-z])((se[ _-])?d[ée]connect(er|ion)|d[ée]connexion)(?![a-z])"
+    r"|(?<![a-z])(cerrar[ _-]?sesi[óo]n|desconectar|salir)(?![a-z])",
+    re.I,
+)
+MENU = re.compile(
+    r"account|profile|user|avatar|menu|settings"
+    r"|profiel|gebruiker|instellingen|konto|profil|benutzer|men[üú]|einstellungen"
+    r"|compte|utilisateur|param[èe]tres|r[ée]glages|cuenta|perfil|usuario|configuraci[óo]n|ajustes",
+    re.I,
+)
 # Never click on these. Losing the account or the test data would end the test.
+# Watch cross-language false friends: no bare "legen" (German "anlegen" = create), no bare "leer"
+# (Spanish "leer" = read), no bare "borr" (English "borrow"), and boundaries on "wis"/"kündig".
 DANGER = re.compile(
     r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear|purge"
-    r"|shut ?down|restart|reboot|leave|archive|block",
+    r"|shut ?down|restart|reboot|leave|archive|block"
+    r"|verwijder|\bwis(sen)?\b|prullenbak|herstellen|deactiveer|deactiveren|uitschakel|intrekken"
+    r"|de-?instal|leegmak|afsluit|herstart|verlaat|verlaten|archiver|archiveer|blokkeer|blokkeren"
+    r"|opheffen|opzeggen|vernietig"
+    r"|l[öo]sch|entfern|zerst[öo]r|papierkorb|m[üu]ll|zur[üu]cksetz|deaktivier|widerruf"
+    r"|\bleeren\b|herunterfahr|ausschalt|neu ?start|verlass|archivier|\bsperr|blockier|\bk[üu]ndig"
+    r"|supprim|effac|d[ée]trui|corbeille|r[ée]initialis|d[ée]sactiv|r[ée]voqu|d[ée]sinstal"
+    r"|\bvider\b|purger|[ée]teindre|arr[êe]ter|red[ée]marr|quitter|bloquer|cl[ôo]tur|r[ée]sili|retirer"
+    r"|elimin|\bborra|destru|papelera|restablec|reinici|desactiv|inhabilit|revoc|desinstal"
+    r"|vaci[ae]|vac[ií]a|limpiar|apagar|abandonar|archivar|bloquear|quitar|suprimir|dar de baja",
     re.I,
 )
 OTHER_LOGIN = re.compile(
     r"google|github|gitlab|facebook|apple|microsoft|sso|openid|oauth|saml", re.I
 )
-ADD = re.compile(r"^\W*(new|add|create|compose|write|upload|start)\b|^\W*\+\W*$|\b(add|new)$", re.I)
-SEND = re.compile(
-    r"\b(save|create|add|submit|post|publish|send|upload|continue|next|finish|done|ok|install"
-    r"|set ?up|register|sign ?up|log ?in|sign ?in|start|confirm|go)\b",
+ADD = re.compile(
+    r"^\W*(new|add|create|compose|write|upload|start"
+    r"|nieuw[ae]?|toevoegen|aanmaken|maak|schrijv\w*|schrijf|uploaden"
+    r"|neu(?:e|er|es)?|hinzuf[üu]gen|erstellen|anlegen|verfassen|schreiben|hochladen"
+    r"|nouve(?:au|lle)|ajouter|cr[ée]er|r[ée]diger|[ée]crire|t[ée]l[ée]verser"
+    r"|nuev[oa]|a[ñn]adir|agregar|crear|escribir|redactar|subir)\b"
+    r"|^\W*\+\W*$|\b(add|new|toevoegen|aanmaken|hinzuf[üu]gen|erstellen|anlegen)$",
     re.I,
 )
-NEXT = re.compile(r"\b(next|continue|proceed|finish|complete)\b", re.I)
-SETUP = re.compile(r"\b(set ?up|install(ation|er)?|wizard|first run|onboarding)\b", re.I)
-GO_AWAY = re.compile(
-    r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close|dismiss)\b", re.I
+SEND = re.compile(
+    r"\b(save|create|add|submit|post|publish|send|upload|continue|next|finish|done|ok|install"
+    r"|set ?up|register|sign ?up|log ?in|sign ?in|start|confirm|go"
+    r"|opslaan|bewaren|aanmaken|toevoegen|versturen|verzenden|plaatsen|publiceren|uploaden"
+    r"|doorgaan|verder|volgende|voltooien|klaar|installeren|instellen|registreren|inloggen"
+    r"|aanmelden|starten|bevestigen"
+    r"|speichern|erstellen|anlegen|hinzuf[üu]gen|absenden|senden|ver[öo]ffentlichen|hochladen"
+    r"|weiter|fortfahren|fertig(stellen)?|abschlie[ßs]en|installieren|einrichten|registrieren"
+    r"|anmelden|einloggen|best[äa]tigen"
+    r"|enregistrer|sauvegarder|cr[ée]er|ajouter|envoyer|soumettre|publier|t[ée]l[ée]verser"
+    r"|continuer|suivant|terminer|fini|installer|inscrire|connecter|d[ée]marrer|confirmer|valider"
+    r"|guardar|crear|a[ñn]adir|agregar|enviar|publicar|subir|continuar|siguiente|finalizar"
+    r"|listo|instalar|registrar(se)?|iniciar|entrar|confirmar|aceptar)\b",
+    re.I,
 )
-NOT_SEND = re.compile(r"cancel|back|show|hide|forgot|help|language|theme", re.I)
+NEXT = re.compile(
+    r"\b(next|continue|proceed|finish|complete"
+    r"|volgende|doorgaan|verder|voltooien|afronden"
+    r"|weiter|fortfahren|n[äa]chste[rs]?|fertig(stellen)?|abschlie[ßs]en"
+    r"|suivant|continuer|poursuivre|terminer|achever"
+    r"|siguiente|continuar|proseguir|finalizar|completar)\b",
+    re.I,
+)
+SETUP = re.compile(
+    r"\b(set ?up|install(ation|er|eren|ieren|ar)?|instalaci[óo]n|wizard|first run|onboarding"
+    r"|installatie|instellen|eerste keer|einricht(en|ung)|assistent|ersteinrichtung"
+    r"|assistant|premi[èe]re (utilisation|connexion)|asistente|configuraci[óo]n inicial)\b",
+    re.I,
+)
+GO_AWAY = re.compile(
+    r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close|dismiss"
+    r"|overslaan|negeren|begrepen|niet nu|nee bedankt|sluiten"
+    r"|[üu]berspringen|ignorieren|verstanden|nicht jetzt|sp[äa]ter|nein danke|schlie[ßs]en"
+    r"|ignorer|passer(?! au\b| [àa]\b)|compris|pas maintenant|plus tard|non merci|fermer"
+    r"|omitir|saltar(?! al?\b)|ignorar|entendido|ahora no|m[áa]s tarde|no gracias"
+    r"|cerrar(?! sesi[óo]n\b))\b",
+    re.I,
+)
+NOT_SEND = re.compile(
+    r"cancel|back|show|hide|forgot|help|language|theme"
+    r"|annuleer|annuleren|terug|\btoon\b|tonen|weergeven|verberg|vergeten|hulp|\btaal\b|thema"
+    r"|abbrechen|zur[üu]ck|anzeigen|ausblenden|vergessen|hilfe|sprache|design"
+    r"|annuler|\bretour\b|afficher|montrer|masquer|cacher|oubli[ée]|\baide\b|langue|th[èe]me"
+    r"|cancelar|volver|atr[áa]s|mostrar|ocultar|olvid|ayuda|idioma|\btema\b",
+    re.I,
+)
 # A field for the code that some apps want in their setup, but not for a postal code.
-CODE = re.compile(r"secret|token|code", re.I)
-OTHER_CODE = re.compile(r"post|zip|country|\barea|phone|currency|language|promo|coupon", re.I)
+# Leave out Spanish "clave", which also means password.
+CODE = re.compile(r"secret|token|code|geheim|sleutel|schl[üu]ssel|\bcl[ée]\b|jeton|c[óo]digo", re.I)
+OTHER_CODE = re.compile(
+    r"post|zip|country|\barea|phone|currency|language|promo|coupon"
+    r"|plz|\bland\b|telefoon|valuta|\btaal\b|korting|vorwahl|telefon|w[äa]hrung|sprache"
+    r"|gutschein|rabatt|pays|t[ée]l[ée]phone|devise|langue|r[ée]duction"
+    r"|pa[íi]s|tel[ée]fono|moneda|idioma|descuento|cup[óo]n",
+    re.I,
+)
 # How forms that change a password name their fields.
-OLD_PASSWORD = re.compile(r"current|existing|old", re.I)
-NEW_PASSWORD = re.compile(r"new|confirm|repeat|again", re.I)
+OLD_PASSWORD = re.compile(
+    r"current|existing|\bold\b|huidig|bestaand|\boude?\b"
+    r"|aktuell|bisherig|\balt(e[rsn]?)?\b|actuel|existant|ancien|actual|existente|anterior|antigu",
+    re.I,
+)
+NEW_PASSWORD = re.compile(
+    r"new|confirm|repeat|again|nieuw|bevestig|herhaal"
+    r"|\bneu|best[äa]tig|wiederhol|nouve|r[ée]p[ée]t|nuev|repet",
+    re.I,
+)
 # First step of a two-step login asks for an email or name, not a search or a newsletter.
-LOGIN_FIELD = re.compile(r"mail|user|login|account|identifier", re.I)
-NOT_LOGIN_FORM = re.compile(r"newsletter|subscrib|mailing|updates|contact|comment|feedback", re.I)
+LOGIN_FIELD = re.compile(
+    r"mail|user|login|account|identifier"
+    r"|gebruiker|benutzer|utilisateur|usuario|identifiant|konto|compte|cuenta|correo",
+    re.I,
+)
+NOT_LOGIN_FORM = re.compile(
+    r"newsletter|subscrib|mailing|updates|contact|comment|feedback"
+    r"|nieuwsbrief|abonner|abonnier|bolet[íi]n|suscrib|kontakt|kommentar|commentaire|comentario",
+    re.I,
+)
 
-LOGIN_PATHS = ("/login", "/signin", "/auth/login", "/user/login", "/admin", "/account/login")
-SIGNUP_PATHS = ("/signup", "/register", "/setup", "/install", "/auth/register", "/auth/signup")
+LOGIN_PATHS = (
+    "/login",
+    "/signin",
+    "/auth/login",
+    "/user/login",
+    "/admin",
+    "/account/login",
+    "/inloggen",
+    "/anmelden",
+    "/connexion",
+    "/entrar",
+)
+SIGNUP_PATHS = (
+    "/signup",
+    "/register",
+    "/setup",
+    "/install",
+    "/auth/register",
+    "/auth/signup",
+    "/registreren",
+    "/registrieren",
+    "/inscription",
+    "/registro",
+)
 
 CONTROLS = (
     "a, button, summary, input[type=submit], input[type=button], [role=button], "
@@ -115,7 +235,7 @@ READ_FIELDS = (
     empty: e.isContentEditable ? !e.innerText.trim() : !e.value,
     required: !!e.required, checked: !!e.checked, accept: e.accept || '',
     search: e.type === 'search' || e.getAttribute('role') === 'searchbox' || e.name === 'q'
-      || /^(search|filter)/i.test(e.placeholder || ''),
+      || /^(search|filter|zoek|such|recherch|cherch|busc|filtr)/i.test(e.placeholder || ''),
     name: [e.name, e.id, e.placeholder, e.autocomplete, e.getAttribute('aria-label'),
       e.labels && e.labels[0] && e.labels[0].innerText].filter(Boolean).join(' '),
     label: ((e.labels && e.labels[0] && e.labels[0].innerText) || e.getAttribute('aria-label')
@@ -557,7 +677,14 @@ class Visitor:
                     field.evaluate("e => e.click()")
                     done[info["index"]] = "chosen"
                 elif kind in ("checkbox", "radio"):
-                    terms = re.search(r"agree|terms|accept|privacy|consent", name)
+                    terms = re.search(
+                        r"agree|terms|accept|privacy|consent"
+                        r"|akkoord|voorwaarden|accepteer|toestemming"
+                        r"|zustimm|bedingungen|datenschutz|einverstanden"
+                        r"|accepter|conditions|confidentialit"
+                        r"|acept|t[ée]rminos|condiciones|privacidad",
+                        name,
+                    )
                     if not info["checked"] and (info["required"] or terms):
                         field.check(force=True)
                         done[info["index"]] = "chosen"
@@ -611,16 +738,21 @@ class Visitor:
             return password or self.password
         if user:
             return user
-        if kind == "email" or "mail" in name:
+        if kind == "email" or "mail" in name or "correo" in name:
             return self.email
-        if kind == "url" or re.search(r"\burl\b|website|link", name):
+        if kind == "url" or re.search(
+            r"\burl\b|website|link|webseite|site web|sitio web|enlace", name
+        ):
             return f"https://example.com/{text}"
         special = {"tel": "5550100", "number": "1", "date": "2026-01-02", "time": "12:00"}
         special |= {"datetime-local": "2026-01-02T12:00", "month": "2026-01", "week": "2026-W02"}
         if kind in special:
             return special[kind]
         if kind in ("text", "textarea"):
-            if re.search(r"user|login|nick", name):
+            if re.search(
+                r"user|login|nick|gebruiker|benutzer|utilisateur|usuario|identifiant|pseudo",
+                name,
+            ):
                 return self.user
             return text
         return None
@@ -649,7 +781,9 @@ class Visitor:
                 continue
             if NOT_SEND.search(label) or (info["href"] and not NEXT.search(label)):
                 continue
-            if not info["submit"] and re.search("password", label, re.I):
+            if not info["submit"] and re.search(
+                r"password|wachtwoord|passwort|mot de passe|contrase[ñn]a", label, re.I
+            ):
                 continue  # this shows the password
             if outside and (LOG_IN.search(label) or label in self.old_labels):
                 continue
@@ -1182,7 +1316,12 @@ class Visitor:
         for info, _ in self.fields(root):
             if not info["value"] or info["kind"] == "password":
                 continue
-            if re.search(r"user|login|nick|name|mail", info["name"], re.I):
+            if re.search(
+                r"user|login|nick|name|mail|gebruiker|benutzer|utilisateur|usuario|identifiant"
+                r"|naam|\bnom\b|nombre|correo",
+                info["name"],
+                re.I,
+            ):
                 self.names.append(info["value"])
         if not self.send(root, sign_up=True):
             self.clear_the_way()  # a message can cover the button

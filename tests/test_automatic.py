@@ -59,28 +59,246 @@ EARLIER = Path(__file__).parent / "data" / "leaky-report.json"
 
 
 @pytest.mark.parametrize(
-    "label", ["Delete my account", "Remove", "Reset everything", "Leave team", "Shut down"]
+    "label",
+    [
+        "Delete my account",
+        "Remove",
+        "Reset everything",
+        "Leave team",
+        "Shut down",
+        "Verwijderen",
+        "Prullenbak",
+        "Wissen",
+        "Deactiveren",
+        "Löschen",
+        "Entfernen",
+        "Papierkorb",
+        "Kündigen",
+        "Supprimer",
+        "Effacer",
+        "Corbeille",
+        "Désactiver",
+        "Eliminar",
+        "Borrar",
+        "Papelera",
+        "Dar de baja",
+    ],
 )
 def test_dangerous_buttons_are_recognised(label):
     assert browser.DANGER.search(label)
 
 
 @pytest.mark.parametrize(
+    "label",
+    [
+        # Cross-language false friends: German "anlegen" (create), Spanish "leer" (read),
+        # English "borrow"/"wish"/"wise", German "Ankündigung" (announcement).
+        "Konto anlegen",
+        "Leer más",
+        "Borrow a book",
+        "Wish list",
+        "Ankündigung",
+        "Deskundig",
+        "Opslaan",
+        "Notitie toevoegen",
+        "Speichern",
+        "Notiz hinzufügen",
+        "Enregistrer",
+        "Ajouter une note",
+        "Guardar",
+        "Añadir nota",
+    ],
+)
+def test_safe_words_in_other_languages_are_not_dangerous(label):
+    assert not browser.DANGER.search(label)
+
+
+@pytest.mark.parametrize(
     ("label", "goes_away"),
-    [("Skip", True), ("Skip this step", True), ("Got it!", True), ("Skip to content", False)],
+    [
+        ("Skip", True),
+        ("Skip this step", True),
+        ("Got it!", True),
+        ("Skip to content", False),
+        ("Overslaan", True),
+        ("Sluiten", True),
+        ("Überspringen", True),
+        ("Schließen", True),
+        ("Fermer", True),
+        ("Passer", True),
+        ("Passer au contenu", False),
+        ("Cerrar", True),
+        ("Cerrar sesión", False),
+        ("Saltar al contenido", False),
+    ],
 )
 def test_messages_are_closed_but_a_skip_link_is_not_one(label, goes_away):
     assert bool(browser.GO_AWAY.search(label)) == goes_away
 
 
-@pytest.mark.parametrize("label", ["Log out", "Sign out", "/logout", "/user/sign_out", "logoff"])
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Log out",
+        "Sign out",
+        "/logout",
+        "/user/sign_out",
+        "logoff",
+        "Uitloggen",
+        "Afmelden",
+        "Abmelden",
+        "Ausloggen",
+        "Se déconnecter",
+        "Déconnexion",
+        "/deconnexion",
+        "Cerrar sesión",
+        "Salir",
+        "Desconectar",
+    ],
+)
 def test_logout_links_are_recognised(label):
     assert browser.LOG_OUT.search(label)
 
 
-@pytest.mark.parametrize("label", ["Blog outline", "New note", "Log in"])
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Blog outline",
+        "New note",
+        "Log in",
+        "Inloggen",
+        "Aanmelden",
+        "Anmelden",
+        "Se connecter",
+        "Connexion",
+        "Iniciar sesión",
+    ],
+)
 def test_other_links_are_not_logout(label):
     assert not browser.LOG_OUT.search(label)
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("Inloggen", True),
+        ("Aanmelden", True),
+        ("Anmelden", True),
+        ("Einloggen", True),
+        ("Se connecter", True),
+        ("Connexion", True),
+        ("Iniciar sesión", True),
+        ("Entrar", True),
+        ("Uitloggen", False),
+        ("Abmelden", False),
+        ("Se déconnecter", False),
+        ("Déconnexion", False),
+        ("Cerrar sesión", False),
+    ],
+)
+def test_login_words_in_other_languages_do_not_match_logout(label, expected):
+    assert bool(browser.LOG_IN.search(label)) is expected
+
+
+@pytest.mark.parametrize(
+    ("pattern", "good", "bad"),
+    [
+        (
+            browser.SIGN_UP,
+            [
+                "Account aanmaken",
+                "Registreren",
+                "Konto erstellen",
+                "Konto anlegen",
+                "Registrieren",
+                "S'inscrire",
+                "Créer un compte",
+                "Registrarse",
+                "Crear cuenta",
+            ],
+            ["Inloggen", "Anmelden", "Se connecter", "Iniciar sesión"],
+        ),
+        (
+            browser.ADD,
+            [
+                "Notitie toevoegen",
+                "Nieuwe notitie",
+                "Notiz hinzufügen",
+                "Neue Notiz",
+                "Ajouter une note",
+                "Nouvelle note",
+                "Añadir nota",
+                "Nueva nota",
+            ],
+            ["Opslaan", "Speichern", "Enregistrer", "Guardar"],
+        ),
+        (
+            browser.SEND,
+            ["Opslaan", "Speichern", "Enregistrer", "Guardar", "Volgende", "Weiter", "Suivant"],
+            ["Annuleren", "Abbrechen", "Annuler", "Cancelar"],
+        ),
+        (
+            browser.NEXT,
+            ["Volgende", "Doorgaan", "Weiter", "Fortfahren", "Suivant", "Siguiente", "Continuar"],
+            ["Terug", "Zurück", "Retour", "Volver"],
+        ),
+        (
+            browser.NOT_SEND,
+            ["Annuleren", "Terug", "Abbrechen", "Zurück", "Annuler", "Retour", "Cancelar", "Tema"],
+            ["Totaal", "Sistema", "Cartoon"],
+        ),
+        (
+            browser.MENU,
+            ["Profiel", "Instellingen", "Konto", "Einstellungen", "Compte", "Paramètres", "Cuenta"],
+            ["Notities", "Notizen", "Notes", "Notas"],
+        ),
+        (
+            browser.CODE,
+            ["Geheim", "Sleutel", "Schlüssel", "Clé", "Jeton", "Código", "Secreto"],
+            ["Article", "Clave", "Click"],
+        ),
+        (
+            browser.OLD_PASSWORD,
+            [
+                "Huidig wachtwoord",
+                "Oud wachtwoord",
+                "Aktuelles Passwort",
+                "Altes Passwort",
+                "Mot de passe actuel",
+                "Contraseña actual",
+            ],
+            ["Cloud password", "Default password"],
+        ),
+        (
+            browser.NEW_PASSWORD,
+            [
+                "Nieuw wachtwoord",
+                "Wachtwoord bevestigen",
+                "Neues Passwort",
+                "Passwort bestätigen",
+                "Nouveau mot de passe",
+                "Nueva contraseña",
+            ],
+            ["Wachtwoord", "Passwort", "Mot de passe", "Contraseña"],
+        ),
+    ],
+)
+def test_other_language_word_lists(pattern, good, bad):
+    for label in good:
+        assert pattern.search(label), label
+    for label in bad:
+        assert not pattern.search(label), label
+
+
+def test_localized_fields_are_filled_with_matching_values():
+    visitor = object.__new__(browser.Visitor)
+    visitor.user, visitor.email, visitor.password = "me", "me@example.com", "pw"
+    assert visitor.value_for("text", "gebruikersnaam", "t", None, None) == "me"
+    assert visitor.value_for("text", "benutzername", "t", None, None) == "me"
+    assert visitor.value_for("text", "nom d'utilisateur", "t", None, None) == "me"
+    assert visitor.value_for("text", "usuario", "t", None, None) == "me"
+    assert visitor.value_for("text", "correo electrónico", "t", None, None) == "me@example.com"
+    assert visitor.value_for("text", "titel", "t", None, None) == "t"
 
 
 def test_pages_that_are_all_alike_have_the_same_shape():
