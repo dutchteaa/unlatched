@@ -725,9 +725,16 @@ def _comparison(comparison: Comparison) -> str:
 
 
 def _app_version(comparison: Comparison) -> str:
-    if comparison.updated:
-        return f"Updated since then: {', '.join(comparison.updated)}"
-    return "This is the same version of the app as then"
+    parts = [
+        f"{label}: {', '.join(names)}"
+        for label, names in (
+            ("Updated since then", comparison.updated),
+            ("Added since then", comparison.added),
+            ("Removed since then", comparison.removed),
+        )
+        if names
+    ]
+    return ". ".join(parts) or "This is the same version of the app as then"
 
 
 def _short_lists(comparison: Comparison) -> list[tuple[str, list[str]]]:
@@ -835,18 +842,27 @@ def to_markdown(report: Report) -> str:
     report = _change_texts(report, lambda text, _: one_line(text))
     lines = [f"# unlatched report: {_code(report.app)}", "", _plain(report.created), ""]
     lines += [f"**{_plain(_conclusion(report))}**", ""]
-    if report.comparison:
-        lines += [_plain(f"{_comparison(report.comparison)}. {_app_version(report.comparison)}.")]
+    comparison = report.comparison
+    if comparison:
+        lines += [_plain(f"{_comparison(comparison)}. {_app_version(comparison)}.")]
         lines += [""]
         for title, findings in [
-            ("New", [_one_line(finding) for finding in report.comparison.new]),
-            *_short_lists(report.comparison),
+            ("New", [_one_line(finding) for finding in comparison.new]),
+            *_short_lists(comparison),
         ]:
             if findings:
                 lines += [f"{title}:", "", *(f"- {_code(line)}" for line in findings), ""]
     for finding in report.findings:
         heading = f"## {finding.verdict.value.capitalize()}: {_plain(finding.title)}"
         lines += [heading, "", _plain(finding.why), ""]
+        if comparison:
+            new_paths = {
+                path for new in comparison.new if new.check == finding.check for path in new.paths
+            } & set(finding.paths)
+            if new_paths and finding.check in comparison.not_done:
+                lines += [NOT_DONE_BEFORE, ""]
+            elif new_paths & comparison.unknown:
+                lines += [NOT_ASKED_BEFORE, ""]
         lines += [f"What we saw: {_code(finding.reason)}", ""]
         lines += [f"- {_code(path)}" for path in finding.paths]
         if finding.curl:

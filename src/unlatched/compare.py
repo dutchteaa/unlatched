@@ -81,6 +81,8 @@ class Comparison:
     unknown: set[str] = field(default_factory=set)  # new addresses the earlier run did not test
     updated: list[str] = field(default_factory=list)  # services with another image
     not_done: set[Check] = field(default_factory=set)  # checks that the earlier run did not do
+    added: list[str] = field(default_factory=list)  # services not in the earlier report
+    removed: list[str] = field(default_factory=list)  # services not in this run
 
 
 # --- Reading the earlier report ---------------------------------------------
@@ -245,6 +247,7 @@ def compare(
 
     new = _only(findings, lambda f, path: not known(f, path))
     missing = _only(old.findings, lambda f, path: _key(f, path) not in now)
+    updated, added, removed = _image_changes(old.images, images)
     return Comparison(
         since=old.created,
         new=new,
@@ -257,8 +260,10 @@ def compare(
             for path in finding.paths
             if finding.check not in WHOLE_APP and _key(finding, path) not in asked_before
         },
-        updated=_updated(old.images, images),
+        updated=updated,
         not_done=set(old.not_done),
+        added=added,
+        removed=removed,
     )
 
 
@@ -282,7 +287,10 @@ def _only(findings: Iterable, wanted) -> list:
     return [finding for finding in kept if finding.paths]
 
 
-def _updated(old: list[dict[str, str]], new: list[dict[str, str]]) -> list[str]:
+def _image_changes(
+    old: list[dict[str, str]], new: list[dict[str, str]]
+) -> tuple[list[str], list[str], list[str]]:
     before = {image["service"]: image for image in old}
     now = {image["service"]: image for image in new}
-    return sorted(name for name in before.keys() | now.keys() if before.get(name) != now.get(name))
+    updated = sorted(name for name in before.keys() & now.keys() if before[name] != now[name])
+    return updated, sorted(now.keys() - before.keys()), sorted(before.keys() - now.keys())

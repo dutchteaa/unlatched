@@ -274,10 +274,15 @@ def test_a_check_that_the_earlier_run_did_not_have_is_not_blamed_on_an_update(sa
     text = to_text(compared(load_report(path), report([FINE], login_headers=headers)))
     assert "NEW, CONFIRMED: Anyone can say that they are you" in text
     assert blamed in text
+    assert blamed in to_markdown(compared(load_report(path), report([FINE], login_headers=headers)))
     # The other checks were there, also for the same address.
     text = to_text(compared(load_report(path), report([FINE], logout=logout)))
     assert "NEW, CONFIRMED: You stay logged in" in text
     assert blamed not in text
+    assert blamed not in to_markdown(compared(load_report(path), report([FINE], logout=logout)))
+    # An old finding that stayed the same gets no warning in Markdown, even after a crash.
+    crashed_same = saved(report([FINE], logout=logout, crashed=["db"]))
+    assert blamed not in to_markdown(compared(crashed_same, report([FINE], logout=logout)))
     both = to_text(
         compared(load_report(path), report([FINE], logout=logout, login_headers=headers))
     )
@@ -486,16 +491,18 @@ def test_nothing_new_is_not_the_same_as_nothing_found(saved):
     assert "--keep" in to_text(report([LEAK]))
 
 
-def test_a_new_finding_on_an_address_that_was_not_tested_before_says_so(saved):
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_new_finding_on_an_address_that_was_not_tested_before_says_so(saved, write):
     fresh = result("/fresh", CONFIRMED, "x")
     was_closed = compared(saved(report([result("/fresh", PROTECTED)])), report([fresh]))
-    assert "earlier run did not test" not in " ".join(to_text(was_closed).split())
+    assert "earlier run did not test" not in " ".join(write(was_closed).split())
     unknown = compared(saved(report([FINE])), report([fresh]))
-    assert "earlier run did not test" in " ".join(to_text(unknown).split())
+    assert "earlier run did not test" in " ".join(write(unknown).split())
 
 
 IMAGES = [{"service": "web", "image": "app:latest", "digest": "sha256:1"}]
 NEWER = [{"service": "web", "image": "app:latest", "digest": "sha256:2"}]
+WORKER = {"service": "worker", "image": "worker:1", "digest": "sha256:3"}
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
@@ -504,6 +511,16 @@ def test_the_report_says_if_the_app_itself_changed(saved, write):
     assert "same version of the app" in write(compared(old, report([FINE], images=IMAGES)))
     text = write(compared(old, report([FINE], images=NEWER)))
     assert "Updated since then: web" in text
+    added = write(compared(old, report([FINE], images=[*IMAGES, WORKER])))
+    assert "Added since then: worker" in added
+    assert "Updated since then" not in added
+    removed = write(
+        compared(saved(report([FINE], images=[*IMAGES, WORKER])), report([FINE], images=IMAGES))
+    )
+    assert "Removed since then: worker" in removed
+    assert "Updated since then" not in removed
+    both = " ".join(write(compared(old, report([FINE], images=[*NEWER, WORKER]))).split())
+    assert "Updated since then: web. Added since then: worker" in both
 
 
 # --- Reading an earlier report ----------------------------------------------
