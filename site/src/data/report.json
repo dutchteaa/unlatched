@@ -1,7 +1,7 @@
 {
   "format": 2,
   "app": "docker-compose.yml",
-  "created": "2026-12-23 18:08 UTC",
+  "created": "2026-12-25 00:22 UTC",
   "opened_by": "the automatic browser",
   "conclusion": "6 confirmed and 4 to review, in the 19 requests we tested.",
   "tested": 19,
@@ -17,6 +17,7 @@
   },
   "after_logout": "the old session still works",
   "well_known_logins": "admin / admin works",
+  "login_by_header": "not accepted",
   "sign_up": "a second visitor could create an account",
   "other_accounts": "could open 2 of the 3 private pages with our test text",
   "well_known_addresses": "2 of the 13 are open",
@@ -101,22 +102,22 @@
     },
     {
       "check": "without a login",
-      "path": "/files/e4a99792cab6.txt",
+      "path": "/files/b7994e732c17.txt",
       "result": "confirmed"
     },
     {
       "check": "without a login",
-      "path": "/files/6cd5c453beec.png",
+      "path": "/files/e182092e1b28.png",
       "result": "confirmed"
     },
     {
       "check": "without a login",
-      "path": "/files/e6322d30f22a.txt",
+      "path": "/files/c2b46d5d3e52.txt",
       "result": "confirmed"
     },
     {
       "check": "without a login",
-      "path": "/files/54444e866a54.png",
+      "path": "/files/234d8739c6c2.png",
       "result": "confirmed"
     },
     {
@@ -211,6 +212,14 @@
     }
   ],
   "untested_ports": [],
+  "well_known_only_ports": [],
+  "crashed": [],
+  "not_complete": [],
+  "pages_left": false,
+  "uploads_failed": false,
+  "https": false,
+  "not_loaded": [],
+  "not_reached": [],
   "host_power": [],
   "findings": [
     {
@@ -218,15 +227,15 @@
       "check": "without a login",
       "title": "Anyone can read this without logging in",
       "why": "The answer contains the text we saved in the app while logged in, so other private data is probably readable too. Some apps make new things public unless you choose otherwise. Is that what you want? Then you can ignore this.",
-      "reason": "the answer contains unlatched-e583e688",
+      "reason": "the answer contains unlatched-68987c2e",
       "paths": [
         "/api/notes",
-        "/files/e4a99792cab6.txt",
-        "/files/6cd5c453beec.png",
-        "/files/e6322d30f22a.txt",
-        "/files/54444e866a54.png"
+        "/files/b7994e732c17.txt",
+        "/files/e182092e1b28.png",
+        "/files/c2b46d5d3e52.txt",
+        "/files/234d8739c6c2.png"
       ],
-      "curl": "curl http://127.0.0.1:42775/api/notes",
+      "curl": "curl http://127.0.0.1:34087/api/notes",
       "steps": ""
     },
     {
@@ -234,11 +243,11 @@
       "check": "folder listing",
       "title": "Anyone can list the uploaded files",
       "why": "The app shows a list of files in this folder, including the one we uploaded. That makes private files easy to find.",
-      "reason": "the list of files contains e4a99792cab6.txt",
+      "reason": "the list of files contains b7994e732c17.txt",
       "paths": [
         "/files/"
       ],
-      "curl": "curl http://127.0.0.1:42775/files/",
+      "curl": "curl http://127.0.0.1:34087/files/",
       "steps": ""
     },
     {
@@ -246,12 +255,12 @@
       "check": "other account",
       "title": "Other accounts can open your private pages",
       "why": "The app checks if someone is logged in, but not who that is. Everyone with an account can read this by trying addresses, also when the app doesn't show them a link.",
-      "reason": "the second account can read unlatched-e583e688",
+      "reason": "the second account can read unlatched-68987c2e",
       "paths": [
         "/notes/1",
         "/notes/2"
       ],
-      "curl": "curl http://127.0.0.1:42775/notes/1 -H 'Cookie: <session-cookie-of-another-account>'",
+      "curl": "curl http://127.0.0.1:34087/notes/1 -H 'Cookie: <session-cookie-of-another-account>'",
       "steps": ""
     },
     {
@@ -263,7 +272,7 @@
       "paths": [
         "/.git/config"
       ],
-      "curl": "curl http://127.0.0.1:42775/.git/config",
+      "curl": "curl http://127.0.0.1:34087/.git/config",
       "steps": ""
     },
     {
@@ -280,7 +289,7 @@
         "/notes/1",
         "/notes/2"
       ],
-      "curl": "curl http://127.0.0.1:42775/setup -H 'Cookie: <your-session-cookie>'",
+      "curl": "curl http://127.0.0.1:34087/setup -H 'Cookie: <your-session-cookie>'",
       "steps": ""
     },
     {
@@ -293,7 +302,7 @@
         "/"
       ],
       "curl": "",
-      "steps": "open http://127.0.0.1:42775/ in a private window and log in with admin / admin"
+      "steps": "open http://127.0.0.1:34087/ in a private window and log in with admin / admin"
     },
     {
       "verdict": "review",
@@ -304,7 +313,7 @@
       "paths": [
         "/api/settings"
       ],
-      "curl": "curl http://127.0.0.1:42775/api/settings",
+      "curl": "curl http://127.0.0.1:34087/api/settings",
       "steps": ""
     },
     {
@@ -316,7 +325,7 @@
       "paths": [
         "/static/"
       ],
-      "curl": "curl http://127.0.0.1:42775/static/",
+      "curl": "curl http://127.0.0.1:34087/static/",
       "steps": ""
     },
     {
@@ -328,7 +337,7 @@
       "paths": [
         "/metrics"
       ],
-      "curl": "curl http://127.0.0.1:42775/metrics",
+      "curl": "curl http://127.0.0.1:34087/metrics",
       "steps": ""
     },
     {
@@ -341,7 +350,7 @@
         "/signup"
       ],
       "curl": "",
-      "steps": "open http://127.0.0.1:42775/signup in a private window and make up a name and password"
+      "steps": "open http://127.0.0.1:34087/signup in a private window and make up a name and password"
     }
   ]
 }
