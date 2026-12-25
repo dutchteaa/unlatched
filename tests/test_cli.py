@@ -57,7 +57,7 @@ def test_saying_no_starts_nothing(compose_file, state_dir):
 @pytest.mark.docker
 def test_a_login_from_the_test_values_is_tried(tmp_path, compose_file, monkeypatch):
     # Without this, the app has the account from --env-file, and the browser doesn't use it.
-    path = compose_file({"web": {"image": "a", "env_file": ".env", "expose": ["80"]}})
+    path = compose_file({"web": {"image": "a", "build": ".", "env_file": ".env", "expose": ["80"]}})
     (tmp_path / ".env").write_text("ADMIN_USER=real\nADMIN_PASSWORD=real")
     (tmp_path / "test.env").write_text("ADMIN_USER=boss\nADMIN_PASSWORD='a$b'")
     monkeypatch.setattr(run, "_get_ready", lambda *args: None)
@@ -66,10 +66,16 @@ def test_a_login_from_the_test_values_is_tried(tmp_path, compose_file, monkeypat
     monkeypatch.setattr(run.Replayer, "get", lambda *args: None)  # there is no proxy
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "")
     seen = []
-    monkeypatch.setattr(run, "_Test", lambda *args, **values: seen.append(args[5]) or 1 / 0)
+    monkeypatch.setattr(
+        run, "_Test", lambda *args, **values: seen.extend([args[5], values]) or 1 / 0
+    )
     with pytest.raises(ZeroDivisionError):
         run_app(path, FakePerson(), Options(env_file=tmp_path / "test.env"))
-    assert seen == [[("boss", "a$b")]]
+    logins, others = seen
+    assert logins == [("boss", "a$b")]
+    # The help file may not have the name of an own image, or a value from --env-file.
+    assert others["self_built"] == {"web"}
+    assert "boss" in others["test_values"]
 
 
 @pytest.mark.docker

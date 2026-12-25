@@ -39,7 +39,7 @@ from unlatched.compose import (
     published_ports,
     untested_ports,
 )
-from unlatched.help import NAME, Facts, Private, help_text, image_name, without_details
+from unlatched.help import NAME, OWN_IMAGE, Facts, Private, help_text, image_name, without_details
 from unlatched.record import (
     AFTER_LOGOUT,
     BEFORE_LOGIN,
@@ -181,6 +181,8 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *(person, run_id, port, canary, options, logins, own_names(compose), images, parts),
             private=private,
             copies=built.copies,
+            self_built={n for n, s in parsed.project["services"].items() if s.get("build")},
+            test_values=parsed.test_env.values(),
         )
         report = test.run(compose_file, preview, started)
         finished = True
@@ -363,6 +365,8 @@ class _Test:
         *,
         private=(),
         copies=(),
+        self_built=(),
+        test_values=(),
     ):
         self.person = person
         self.run_id = run_id
@@ -374,6 +378,8 @@ class _Test:
         self.images = images  # by service
         self.parts = parts
         self.private = private  # what must not be in the help file, with a name for each value
+        self.self_built = self_built  # services with `build:` in the compose file
+        self.test_values = test_values  # from --env-file
         self.copies = copies  # the user's own files that the app can see
         self.changes: list[Change] = []  # what is different from the compose file
         self.explained: list[str] = []  # parts that stopped, and the user knows it
@@ -582,13 +588,15 @@ class _Test:
                 files=[copy.source.read_text(errors="replace") for copy in self.copies],
                 ours=[browser.config["address"]],
             )
-            images = [
-                (
-                    "built with docker compose build" if shown != image else image_name(image),
-                    sandbox.image_digest(image),
-                )
-                for shown, image in self.images.values()
-            ]
+            images = []
+            for service, (shown, image) in self.images.items():
+                if service in self.self_built or shown != image:
+                    name = "built with docker compose build"
+                elif sandbox.was_downloaded(image):
+                    name = image_name(image, self.test_values)
+                else:
+                    name = OWN_IMAGE
+                images.append((name, sandbox.image_digest(image)))
             changed = sorted({change.key for change in self.changes})
             facts = Facts(sandbox.versions(), images, changed)
             text = help_text(facts, why, browser.steps, private)
