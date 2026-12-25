@@ -652,6 +652,32 @@ def test_links_are_opened_as_in_0_4_0_unless_they_surely_remove_something(table,
 @pytest.mark.parametrize(
     ("table", "clicked"),
     [
+        (
+            "New note|Add|Create list|Nieuwe notitie|Nieuw bericht|Notitie toevoegen"
+            "|Maak een lijst|Schrijf een reactie|Neu|Neu anlegen|Neue Notiz|Neuer Eintrag"
+            "|Notiz hinzufügen|Kommentar schreiben|Datei hochladen|Nouvelle note|Nouveau"
+            "|Ajouter une note|Écrire un message|Nueva nota|Nuevo|Añadir nota|Crear lista",
+            True,
+        ),
+        (
+            "Empty list|Remove|Maak lijst leeg|Maak alles leeg|Maak ongedaan|Schrijf mij uit"
+            "|Alles wissen|Wissen|Neu aufsetzen|Neu installieren|Neu generieren|Neu starten"
+            "|Neu anmelden|Index neu erstellen|Konto auflösen|Crear de nuevo|Subir de nivel"
+            "|Cancelar cuenta|Tout quitter|Kündigung anlegen",
+            False,
+        ),
+    ],
+)
+def test_a_loose_button_is_only_clicked_if_it_clearly_adds_something(table, clicked):
+    for label in table.split("|"):
+        visitor, pressed = sees(control(label))
+        visitor.create_things("http://127.0.0.1:1/notes")
+        assert bool(pressed) is clicked, label
+
+
+@pytest.mark.parametrize(
+    ("table", "clicked"),
+    [
         ("Close|Skip|Sluiten|Schließen|Später|Fermer|Compris|Cerrar|Entendido", True),
         (
             "Close all sessions|Close session|Cerrar todas las sesiones|Cerrar las sesiones"

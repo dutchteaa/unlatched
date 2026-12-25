@@ -111,22 +111,26 @@ DANGER = re.compile(
 OTHER_LOGIN = re.compile(
     r"google|github|gitlab|facebook|apple|microsoft|sso|openid|oauth|saml", re.I
 )
+# In the other languages, only a clear pattern counts: "Maak een lijst", but not "Maak lijst leeg",
+# and "Neue Notiz", but not "Neu aufsetzen" (set up again).
 ADD = re.compile(
-    r"^\W*(new|add|create|compose|write|upload|start"
-    r"|nieuw[ae]?|toevoegen|aanmaken|maak|schrijv\w*|schrijf|uploaden"
-    r"|neu(?:e|er|es)?|hinzuf[üu]gen|erstellen|anlegen|verfassen|schreiben|hochladen"
-    r"|nouve(?:au|lle)|ajouter|cr[ée]er|r[ée]diger|[ée]crire|t[ée]l[ée]verser"
-    r"|nuev[oa]|a[ñn]adir|agregar|crear|escribir|redactar|subir)\b"
-    r"|^\W*\+\W*$|\b(add|new|toevoegen|aanmaken|hinzuf[üu]gen|erstellen|anlegen)$",
+    r"^\W*(new|add|create|compose|write|upload|start)\b|^\W*\+\W*$|\b(add|new)$"
+    r"|^\W*(nieuw[ae]?|(maak|schrijf) een|neue[rs]?|nouve(?:au|lle)|ajouter|cr[ée]er|r[ée]diger"
+    r"|[ée]crire|t[ée]l[ée]verser|nuev[oa]|a[ñn]adir|agregar|crear(?! de nuevo)|escribir"
+    r"|redactar)\b"
+    r"|^\W*(neu|subir)\W*$"
+    # Not "Index neu erstellen", which makes it again.
+    r"|(?<! neu )\b(toevoegen|aanmaken|schrijven|uploaden|hinzuf[üu]gen|erstellen|anlegen"
+    r"|verfassen|schreiben|hochladen)\W*$",
     re.I,
 )
 # Clues on icon-only buttons (id, svg title, icon class). Unknown icons are never clicked.
 ICON_ADD = re.compile(
     r"\b(new|add|plus|create|compose|write|upload"
-    r"|nieuw[ae]?|toevoegen|aanmaken|maak|uploaden"
-    r"|neu(?:e|er|es)?|hinzuf[üu]gen|erstellen|anlegen|hochladen"
+    r"|nieuw[ae]?|toevoegen|aanmaken|uploaden"
+    r"|neue[rs]?|hinzuf[üu]gen|erstellen|anlegen|hochladen"
     r"|nouve(?:au|lle)|ajouter|cr[ée]er|t[ée]l[ée]verser"
-    r"|nuev[oa]|a[ñn]adir|agregar|crear|subir)\b",
+    r"|nuev[oa]|a[ñn]adir|agregar|crear)\b",
     re.I,
 )
 # One of these next to it, and the icon does something else: "user minus" removes someone, and a
