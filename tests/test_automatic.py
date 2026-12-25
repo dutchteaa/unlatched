@@ -2158,6 +2158,22 @@ def test_who_still_gets_the_same_login_button_is_out(ours, to_click, landed):
 
 
 @pytest.mark.parametrize("landed", [None, "/"])
+@pytest.mark.parametrize(
+    ("ours", "theirs", "expected"),
+    [
+        ("Willkommen, Falsches Passwort, Anmelden", "Willkommen, Anmelden", False),
+        ("Meine Notizen", "Willkommen, Anmelden", True),
+        ("Welkom, Fout wachtwoord, Inloggen", "Welkom, Inloggen", False),
+        ("Bienvenue, Erreur, Se connecter", "Bienvenue, Se connecter", False),
+        ("Bienvenido, Error, Iniciar sesión", "Bienvenido, Iniciar sesión", False),
+    ],
+)
+def test_a_start_page_with_anmelden_is_recognised_when_out_or_in(ours, theirs, expected, landed):
+    visitor = Unsteady({"/": (ours, theirs)})
+    assert visitor.logged_in(landed) is expected
+
+
+@pytest.mark.parametrize("landed", [None, "/"])
 def test_a_login_link_for_everyone_does_not_mean_that_we_are_out(landed):
     # "Login help" is at the bottom of every page. Only a visitor also gets "Log in".
     links = dict.fromkeys(("Kitchen", "Garden", "Attic", "Hall", "Login help"), "/kitchen")
