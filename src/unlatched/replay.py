@@ -560,6 +560,11 @@ def check_logged_out(
                 if control and control.status < 400:
                     anonymous = replayer.get(path, headers)
                     known = pages.like(path, headers)
+                    if anonymous and anonymous.status >= 500 and not contains(anonymous, canary):
+                        # Maybe the app just broke, and then this page breaks with a login too.
+                        control = replayer.get(exchange.path, session.headers(exchange))
+                        if control:
+                            session.learn(control.headers)
                     if anonymous and contains(anonymous, canary) and canary in unquote(path):
                         echoes = _echoes(replayer, path, headers, anonymous, canary)
                 result = classify(
@@ -684,13 +689,14 @@ def _echoes(
     echoes = [made_up(), made_up()]
     if any(echo is None or echo.status == 429 or echo.unreadable for echo in echoes):
         return None
-    broken = [echo.status >= 500 and echo.status != answer.status for echo in echoes]
-    if any(broken):
+    if echoes[0].status != echoes[1].status:
+        return None
+    if echoes[0].status >= 500 and echoes[0].status != answer.status:
         # Some apps always break on a name that they don't have. That is a real difference, but only
         # if the page itself works in between. Otherwise the app was broken for a moment.
         again = replayer.get(path, headers)
         works = again and again.status == answer.status and contains(again, canary)
-        last = made_up() if works and all(broken) else None
+        last = made_up() if works else None
         if last is None or last.status < 500:
             return None
     return echoes

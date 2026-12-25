@@ -97,6 +97,22 @@ def test_an_error_that_stays_is_asked_twice_and_still_shown(web, answer):
     assert len(asked) == 2
 
 
+@pytest.mark.parametrize("answer", BROKEN)
+def test_an_app_that_breaks_in_between_gives_nothing_to_review(web, answer):
+    asked = []
+
+    def breaks(request):
+        asked.append(request)
+        return "mine" if len(asked) == 1 else answer
+
+    web.pages["/notes/1"] = breaks
+    assert verdicts(first_check(web, "/notes/1")[1]) == {"/notes/1": Verdict.SKIPPED}
+    # But our text on an error page is a leak, also if the app is broken now.
+    asked.clear()
+    answer = (answer[0], {}, f"debug: {CANARY}")
+    assert verdicts(first_check(web, "/notes/1")[1]) == {"/notes/1": Verdict.CONFIRMED}
+
+
 # --- It is not closed -------------------------------------------------------
 
 
@@ -257,6 +273,13 @@ def test_a_repeated_address_is_no_leak_if_one_answer_is_lost(web, answer, place)
 @pytest.mark.parametrize("answer", NOTHING)
 def test_an_app_that_breaks_for_a_moment_gives_no_leak(web, answer):
     web.default = search(lost(answer, 2))
+    assert verdicts(check(web, [get(SEARCH, COOKIE)])) == {SEARCH: Verdict.REVIEW}
+
+
+@pytest.mark.parametrize("answer", [REFUSED, (404, {}, "not found"), (302, {"Location": "/"}, "")])
+@pytest.mark.parametrize("place", [0, 1])
+def test_two_made_up_names_with_other_answers_prove_nothing(web, answer, place):
+    web.default = search(["nothing for unlatched-00000000"] * place + [answer])
     assert verdicts(check(web, [get(SEARCH, COOKIE)])) == {SEARCH: Verdict.REVIEW}
 
 
