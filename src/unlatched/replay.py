@@ -23,6 +23,7 @@ from unlatched.classify import (
     Answer,
     Result,
     Verdict,
+    came_with_the_app,
     classify,
     contains,
     is_listing,
@@ -76,7 +77,11 @@ Recorded = dict[Phase, list[Exchange]]
 
 TIME_IS_UP = "the time for this test was up"
 PROXY_STOPPED = "the proxy of the sandbox stopped (a very large upload can cause that)"
-PACKED_TWICE = "some private pages are packed twice, so we can't look for our text in them"
+UNREADABLE = "some pages are packed in a way that we can't open, so our text can be in them"
+# We ask for pages that are not packed, but some apps don't listen. Of these we only open the first
+# two, and never two at once. Other words here, such as `utf-8`, are mistakes, and mean nothing.
+PACKERS = {"gzip", "deflate", "x-gzip", "x-deflate", "compress", "x-compress"}
+PACKERS |= {"br", "zstd", "dcb", "dcz", "bzip2", "xz", "lzma", "exi", "pack200-gzip"}
 
 
 class TimeLimit:
@@ -208,7 +213,7 @@ class Replayer:
         page = path.partition("?")[0]
         timeout = self.live_timeout if page in self.live else self.timeout
         deadline = time.monotonic() + timeout
-        response = None
+        response, unreadable = None, False
         try:
             with self.client.stream(
                 "GET",
@@ -221,8 +226,10 @@ class Replayer:
                 if "event-stream" in response.headers.get("content-type", ""):
                     self.live.add(page)
                 # Packed twice, a few hundred bytes can fill the memory, and nobody asked for that.
-                packed_twice = "," in response.headers.get("content-encoding", "")
-                chunks = response.iter_raw() if packed_twice else response.iter_bytes()
+                words = response.headers.get("content-encoding", "").lower().split(",")
+                packers = [word.strip() for word in words if word.strip() in PACKERS]
+                unreadable = packers not in ([], ["gzip"], ["deflate"])
+                chunks = response.iter_raw() if unreadable else response.iter_bytes()
                 # A page can be endless, such as live updates. The start is enough.
                 for chunk in chunks:
                     body += chunk
@@ -230,7 +237,9 @@ class Replayer:
                         break
         except (httpx.ConnectError, httpx.ConnectTimeout):
             raise self._stop(PROXY_STOPPED) from None
-        except (httpx.TransportError, httpx.DecodingError):
+        except httpx.DecodingError:
+            unreadable = True
+        except httpx.TransportError:
             if response is None:
                 self.check_proxy()
                 return None
@@ -239,7 +248,7 @@ class Replayer:
             self.client.cookies.clear()
         received = [(_text(name).lower(), _text(value)) for name, value in response.headers.raw]
         received = [(name, value) for name, value in received if name != ANSWER_HEADER.lower()]
-        return Answer(path, response.status_code, received, body)
+        return Answer(path, response.status_code, received, body, unreadable)
 
     def _check(self, response: httpx.Response) -> None:
         """Stop if this is not from our proxy. Don't try again, because someone else gets it."""
@@ -554,9 +563,13 @@ def check_logged_out(
                     echoes=echoes,
                 )
                 report.results.append(Result(path, result.verdict, result.reason, phase.account))
+                if result.verdict == Verdict.PUBLIC and anonymous.unreadable:
+                    # Since then, our text can be on it. That can't be in a file of the app itself.
+                    if not came_with_the_app(anonymous, started):
+                        replayer.limit.missed(UNREADABLE)
                 if result.verdict == Verdict.PROTECTED and control.ok:
-                    if control.packed_twice:
-                        replayer.limit.missed(PACKED_TWICE)
+                    if control.unreadable:
+                        replayer.limit.missed(UNREADABLE)
                     has_canary = contains(control, canary)
                     report.protected.append(
                         Protected(path, phase.account, exchange, session, headers, has_canary)
@@ -629,7 +642,7 @@ def _echoes(
         return replayer.get(re.sub(re.escape(canary), name, path), headers)
 
     echoes = [made_up(), made_up()]
-    if any(echo is None or echo.status == 429 for echo in echoes):
+    if any(echo is None or echo.status == 429 or echo.unreadable for echo in echoes):
         return None
     broken = [echo.status >= 500 and echo.status != answer.status for echo in echoes]
     if any(broken):
@@ -660,7 +673,9 @@ def _shows_canary(
             return None
         if not same_page(answer, echoes, also_ignore=[canary]):
             return True
-    return None if says_nothing(answer) else False
+    if answer.unreadable:
+        replayer.limit.missed(UNREADABLE)
+    return None if says_nothing(answer) or answer.unreadable else False
 
 
 class _KnownPages:
@@ -732,7 +747,7 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
             in_order = sorted(folders.items(), key=lambda item: item[0])
             for folder, file in replayer.limit.each(in_order):
                 answer = replayer.get(folder, without_login(file, before))
-                if says_nothing(answer):
+                if says_nothing(answer) or answer.unreadable:
                     continue
                 if not is_listing(answer):
                     check.closed.append(folder)
@@ -788,7 +803,7 @@ def check_after_logout(
                         page.session.cookies.update(_cookies(value))
             answer = replayer.get(page.exchange.path, page.session.headers(page.exchange))
             still_open = answer is not None and same_page(answer, page.samples)
-            if not still_open and says_nothing(answer):
+            if not still_open and (says_nothing(answer) or answer.unreadable):
                 continue
             check.tested += 1
             if still_open:
@@ -992,7 +1007,7 @@ def check_well_known(
                     # Waiting for the other addresses can take minutes, and would tell us nothing.
                     skipped.add(host)
                 continue
-            if says_nothing(answer):
+            if says_nothing(answer) or answer.unreadable:
                 continue
             check.asked += 1
             shows = what_it_shows(address, answer)

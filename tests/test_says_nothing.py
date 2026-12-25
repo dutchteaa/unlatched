@@ -3,6 +3,7 @@
 It never proves that a page is closed, and it never makes one a leak.
 """
 
+import gzip
 import time
 
 import pytest
@@ -11,6 +12,7 @@ from test_replay import ALICE, BEFORE, CANARY, COOKIE, SECRET, App, check, get, 
 from unlatched.classify import Verdict
 from unlatched.record import Exchange
 from unlatched.replay import (
+    UNREADABLE,
     Replayer,
     check_after_logout,
     check_listings,
@@ -209,3 +211,71 @@ def test_a_lost_answer_gives_no_leak_in_the_other_checks(web, answer):
     web.default = lambda r: broken(r) if "Remote-User" in r.headers else REFUSED
     result = headers(replayer, first)
     assert (result.user, result.unanswered) == (None, 1)
+
+
+# --- What we can't read -----------------------------------------------------
+
+BODY = gzip.compress(CANARY.encode())
+PACKED = ["br", "zstd", "x-gzip", "BR", "compress", "gzip, br", "gzip, gzip"]
+
+
+@pytest.mark.parametrize("packed", PACKED)
+def test_a_private_page_that_we_can_not_unpack_is_not_a_clean_result(web, packed):
+    web.pages["/notes/1"] = page((200, {"Content-Encoding": packed}, BODY))
+    replayer, first = first_check(web, "/", "/notes/1")
+    assert verdicts(first)["/notes/1"] == Verdict.PROTECTED
+    assert replayer.limit.not_complete == [UNREADABLE]
+
+
+@pytest.mark.parametrize("packed", ["", "gzip", "GZIP", "identity", "utf-8", "gzip, identity"])
+def test_a_private_page_that_we_can_read_is_fine(web, packed):
+    # Some apps write their character set here by mistake. Then nothing is packed.
+    body = BODY if "gzip" in packed.lower() else CANARY
+    web.pages["/notes/1"] = page((200, {"Content-Encoding": packed}, body))
+    replayer, first = first_check(web, "/", "/notes/1")
+    assert [p.has_canary for p in first.protected] == [False, True]
+    assert replayer.limit.not_complete == []
+
+
+def test_a_page_that_is_not_packed_as_it_says_can_not_be_read(web):
+    web.pages["/notes/1"] = page((200, {"Content-Encoding": "gzip"}, CANARY))
+    assert first_check(web, "/notes/1")[0].limit.not_complete == [UNREADABLE]
+
+
+def test_an_open_page_from_before_the_login_can_hide_our_text_too(web):
+    before = [get("/open", started=1.0)]
+    for kind, reasons in (("text/html", [UNREADABLE]), ("text/css", [])):
+        web.pages["/open"] = 200, {"Content-Encoding": "br", "Content-Type": kind}, BODY
+        replayer = Replayer(web.url, SECRET, pause=0)
+        recorded = {BEFORE: before, ALICE: [get("/open", COOKIE)]}
+        first = check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
+        assert verdicts(first) == {"/open": Verdict.PUBLIC}
+        assert replayer.limit.not_complete == reasons
+
+
+def test_an_answer_that_only_others_get_packed_is_not_closed(web):
+    packed = 200, {"Content-Encoding": "br"}, BODY
+    web.pages["/notes/1"] = page(CANARY, packed)
+    replayer, first = first_check(web, "/", "/notes/1")
+    result = as_bob(replayer, first)
+    assert (result.closed, result.unanswered) == ([], 1)
+    assert replayer.limit.not_complete == [UNREADABLE]
+    replayer.limit.not_complete.clear()
+    web.pages["/notes/1"] = lambda r: packed if "Remote-User" in r.headers else REFUSED
+    assert headers(replayer, first).not_tested
+    assert replayer.limit.not_complete == [UNREADABLE]
+
+
+def test_a_packed_page_that_changes_does_not_prove_that_the_session_ended(web):
+    count = iter(range(100, 999))
+    packed = lambda text: (200, {"Content-Encoding": "br"}, gzip.compress(text.encode()))  # noqa: E731
+    web.pages["/notes/1"] = lambda r: page(packed(f"{next(count)}" * next(count)))(r)
+    replayer, first = first_check(web, "/notes/1")
+    logout = check_after_logout(replayer, first, [LOGOUT])
+    assert (logout.tested, logout.still_open) == (0, [])
+    web.pages["/notes/1"] = page(packed("mine"))
+    replayer, first = first_check(web, "/notes/1")
+    # The same bytes are the same page, also if we can't read them.
+    assert check_after_logout(replayer, first, [LOGOUT]).still_open == ["/notes/1"]
+    web.pages["/notes/1"] = REFUSED
+    assert check_after_logout(replayer, first, [LOGOUT]).tested == 1

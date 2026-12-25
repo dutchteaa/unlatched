@@ -30,6 +30,7 @@ class Answer:
     status: int
     headers: list[tuple[str, str]]
     body: bytes
+    unreadable: bool = False  # `body` is still packed, so we can't look for our text in it
 
     def header(self, name: str) -> str:
         return next((v for n, v in self.headers if n.lower() == name.lower()), "")
@@ -40,11 +41,6 @@ class Answer:
         # latin-1 gives every byte a character, so this also works for images.
         body = self.body.decode("latin-1")
         return "\n".join([self.header("Location"), self.header("Content-Disposition"), body])
-
-    @property
-    def packed_twice(self) -> bool:
-        """Then `body` is not unpacked, so we can't read it."""
-        return "," in self.header("Content-Encoding")
 
     @property
     def ok(self) -> bool:
