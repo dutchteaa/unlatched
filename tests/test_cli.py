@@ -254,6 +254,13 @@ def test_people_can_see_their_version():
     assert result.output == f"unlatched {version('unlatched')}\n"
 
 
+@pytest.mark.parametrize("args", [[], ["--help"]])
+def test_help_gives_an_example_and_points_to_all_options(args):
+    result = CliRunner().invoke(app, args)
+    assert "unlatched docker-compose.yml" in result.output
+    assert "unlatched run --help" in result.output
+
+
 def test_clean_says_what_it_does_not_remove(monkeypatch, state_dir):
     removed = []
     monkeypatch.setattr(sandbox, "leftover_runs", lambda: ["0123456789ab"])

@@ -121,7 +121,12 @@ def main(
         typer.Option("--version", callback=_show_version, is_eager=True, help="Show the version."),
     ] = False,
 ) -> None:
-    """Find out what your self-hosted apps leave open, before someone else does."""
+    """Find out what your self-hosted apps leave open, before someone else does.
+
+    Example: unlatched docker-compose.yml
+
+    Run `unlatched run --help` to see all options.
+    """
 
 
 @app.command()
