@@ -882,6 +882,8 @@ class Visitor:
         if not ours.strip() or ours == start:
             return False  # if the app blocks us, every page says the same
         self.open(link, page)
+        if self.status in (401, 403):
+            return True  # some apps only say "Unauthorized", without a way to log in
         asks = self.passwords(page) or self.logins(page)
         return bool(asks and not self.is_down() and not self.same_login(page))
 

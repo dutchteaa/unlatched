@@ -1334,6 +1334,37 @@ def test_a_link_that_does_not_work_proves_nothing(status):
 
 
 @pytest.mark.parametrize(
+    ("theirs", "ours", "answer"),
+    [
+        (401, "Kitchen", True),
+        (403, "Kitchen", True),
+        # The app blocks us, and says so on every page. Only a new visitor gets an error there.
+        (401, "Rooms", None),
+        (403, "Rooms", None),
+        # These don't say that you have to log in.
+        (0, "Kitchen", None),
+        (200, "Kitchen", None),
+        (404, "Kitchen", None),
+        (429, "Kitchen", None),
+        (500, "Kitchen", None),
+    ],
+)
+def test_a_visitor_can_be_refused_without_a_login_page(theirs, ours, answer):
+    visitor = WithLinks({"Kitchen": "/kitchen"}, {"/kitchen": (ours, "Unauthorized")})
+    opened = visitor.open
+
+    def open_and_refuse(address, page=None):
+        opened(address, page)
+        if visitor.opened[-1] == "/kitchen" and page:
+            visitor.status = theirs
+        return True
+
+    visitor.open = open_and_refuse
+    visitor.to_click = 1
+    assert visitor.logged_in() is answer
+
+
+@pytest.mark.parametrize(
     ("label", "address", "followed"),
     [
         ("Kitchen", "/a", True),
