@@ -57,7 +57,7 @@ unlatched unlatched/tests/apps/leaky/docker-compose.yml
 
 ### If the browser can't get in
 
-Some apps ask to verify an email address (no email can arrive in the sandbox), show a captcha that asks for an answer, a picture or a sum, or have a sign-up page that is too unusual for the automatic browser. unlatched tells you why it stopped and what to do next, and saves `unlatched-help.md` so you can share where the browser got stuck; see [Questions](questions/#the-browser-cant-log-in-what-now).
+Some apps ask to verify an email address (no email can arrive in the sandbox), show a captcha that asks for an answer, a picture or a sum, or have a sign-up page that is too unusual for the automatic browser. unlatched tells you why it stopped and what to do next. In a terminal, it lets you do that part in your own browser and tells you what to click (without a terminal, or with `--yes`, it stops). It also saves `unlatched-help.md` so you can share where the browser got stuck; see [Questions](questions/#the-browser-cant-log-in-what-now).
 
 Does the app have a fixed login, such as `admin` with a password you know? Then give it to unlatched:
 

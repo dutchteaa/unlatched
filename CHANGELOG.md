@@ -8,7 +8,7 @@
 - Waits up to 45 seconds when a starting app answers with a `500` error or a page that keeps reloading itself, and says so while waiting.
 - Finds more passwords that apps print in their log (such as `Pass:` or with the name on another line), and skips passwords of a database or mail server.
 - When the browser can't get in, it now says when the app wants to verify an email address, has a captcha, or only answers with errors, and gives matching advice.
-- An ordinary "I am not a robot" checkbox gets ticked, while captchas that ask for an answer, a picture or a sum are left alone.
+- Leaves a captcha alone when it asks for an answer, a picture or a sum, and says so.
 - Stops before downloading anything if you use rootless Docker, Docker Desktop or Docker on another computer, and gives clear errors when Docker or Compose is missing, stopped or denied.
 - On Windows itself, prints one sentence with exit code `2` instead of a Python error with exit code `1`.
 - Reports put findings anyone can reach from outside first, show the `--keep` note before the first command, wrap to your screen width, and distinguish findings from the number of tested requests.

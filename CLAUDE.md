@@ -58,7 +58,7 @@ The automatic browser tries this, in this order:
 - Look for a normal login form everywhere first. Only without one: a login form in a same-origin iframe, or a two-step login that asks for the name or email first. A login without a password never counts: a page that asks for a code from an email is also only for us (mark unclear and forget cookies and storage).
 - The browser can also read Dutch, German, French and Spanish pages. Non-English words use whole-word boundaries (`words()`), except glued German and Dutch parts that don't appear in English words.
 - Icon-only buttons are only clicked after controls with words, using safe clues (`hint`), and never if a clue matches `OTHER_ICON` or `DANGER` (for forms we filled ourselves and links, only `REMOVES` or `LOG_OUT`).
-- When getting in fails, `browser.py` returns fixed reasons (`VERIFY_EMAIL`, `CAPTCHA`, `ONLY_ERRORS`, plus `NO_LOGIN`, `NEED_CODE`, `NO_START`, `BAD_LOGIN`) matched by `LOGIN_ADVICE` in `run.py` ("Could not verify" or a password line after login is not email verification). An ordinary checkbox ("I am not a robot") gets ticked, as before; any captcha asking for an answer, a picture or a sum is left alone.
+- When getting in fails, `browser.py` returns fixed reasons (`VERIFY_EMAIL`, `CAPTCHA`, `ONLY_ERRORS`, plus `NO_LOGIN`, `NEED_CODE`, `NO_START`, `BAD_LOGIN`) matched by `LOGIN_ADVICE` in `run.py` ("Could not verify" or a password line after login is not email verification). An ordinary checkbox ("I am not a robot") gets ticked; any captcha asking for an answer, a picture or a sum is left alone.
 
 ## Stack
 
