@@ -228,6 +228,25 @@ def test_one_lost_answer_is_not_an_app_that_stopped(web, answer):
     assert replayer.limit.not_complete == []
 
 
+@pytest.mark.parametrize("answer", NOTHING)
+def test_a_lost_answer_does_not_mean_that_the_session_ended(web, answer):
+    replayer, first = first_check(web, "/", "/notes/1")
+    real, web.pages["/notes/1"] = web.pages["/notes/1"], answer
+    look_again(replayer, first)
+    assert not first.session_ended
+    # The same at the end of the first check, where we ask for each private page once more.
+    asked = []
+
+    def second_time(request):
+        asked.append("Cookie" in request.headers)
+        return answer if asked.count(True) > 1 and asked[-1] else real(request)
+
+    web.pages["/notes/1"] = second_time
+    _, first = first_check(web, "/", "/notes/1")
+    assert not first.session_ended
+    assert [page.path for page in first.private] == ["/"]
+
+
 @pytest.mark.parametrize("answer", [REFUSED, (404, {}, ""), (302, {"Location": "/login"}, "")])
 def test_an_app_that_ends_the_session_did_not_stop(web, answer):
     replayer, first = first_check(web, "/notes/1")

@@ -605,7 +605,9 @@ def check_logged_out(
             # if they don't work anymore, the session ended while we were testing.
             for path, exchange, control, anonymous, headers in replayer.limit.each(private):
                 again = replayer.get(exchange.path, session.headers(exchange))
-                if again is None or again.status != control.status:
+                if says_nothing(again):
+                    continue
+                if again.status != control.status:
                     report.session_ended = True
                     continue
                 session.learn(again.headers)
@@ -632,10 +634,11 @@ def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
                 headers = page.session.headers(page.exchange)
                 sample = replayer.get(page.exchange.path, headers)
                 answered = answered or not says_nothing(sample)
-                if sample is None or sample.status != page.samples[0].status:
+                if says_nothing(sample):
+                    break
+                if sample.status != page.samples[0].status:
                     first.session_ended = True
-                    if not says_nothing(sample):
-                        first.private.remove(page)  # the logout can't close it anymore
+                    first.private.remove(page)  # the logout can't close it anymore
                     break
                 page.session.learn(sample.headers)
                 samples.append(sample)
