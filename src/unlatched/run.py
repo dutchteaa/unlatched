@@ -588,6 +588,8 @@ class _Test:
                 self.save_help(str(problem), browser, visitor.setup_code.code)
                 if not self.person.interactive:
                     advice = " Pass a login with --user and --password, or use --manual."
+                    if self.options.login:
+                        advice = " Use --manual to do it in your own browser."
                     raise SandboxError(
                         f"The automatic browser could not get in: {problem}. Nothing was tested."
                         + ("" if problem.other_port else advice)
