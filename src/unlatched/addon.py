@@ -26,6 +26,8 @@ MAX_RECORDING = 100 * 1024 * 1024  # bytes. A normal run needs about 1 MB
 # What a browser sends as `Host` if it is on this computer. The port can be any, because people
 # choose their own with `ssh -L`. A website can make its own name lead here too, but not these.
 OUR_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?", re.IGNORECASE)
+# What Docker calls the automatic browser: its name, and then the network of the app in this run.
+OUR_BROWSER = re.compile(r"(unlatched-[0-9a-f]{12})-browser\.\1_app")
 
 BLOCKED_PAGE = """<!doctype html>
 <title>Blocked by unlatched</title>
@@ -249,6 +251,22 @@ class Unlatched:
             return None
         self.checked[addresses[0]] = container[0]
         return addresses[0]
+
+    async def client_connected(self, client):
+        """Refuse the containers of the app, which can also find us.
+
+        Everything that comes in goes in the recording. The app could ask for a private page itself
+        before the login, and then we would take that page for a public one.
+        """
+        address = client.peername[0]
+        if ipaddress.ip_address(address) not in self.network:
+            return  # someone's own browser, or our own requests
+        name = ""
+        with suppress(OSError):  # Docker doesn't know this address
+            loop = asyncio.get_running_loop()
+            name = (await loop.run_in_executor(None, socket.gethostbyaddr, address))[0]
+        if not OUR_BROWSER.fullmatch(name):
+            client.error = "unlatched only answers browsers"
 
     async def requestheaders(self, flow):
         # Remember replays, but don't let the app see that this is one.

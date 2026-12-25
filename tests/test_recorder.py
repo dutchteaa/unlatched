@@ -148,6 +148,32 @@ def test_our_own_addresses_never_reach_the_app_or_the_recording(tiny):
     assert "__unlatched__" not in sandbox.recording_file(run_id).read_text()
 
 
+# Like the page of the app would ask for it, but from its container.
+FROM_THE_APP = """
+import http.client
+for host in ("unlatched-proxy", "127.0.0.1"):
+    page = http.client.HTTPConnection(host, 8080 if host == "unlatched-proxy" else 8000, timeout=5)
+    try:
+        page.request("GET", "/from-the-app", headers={"Host": "127.0.0.1"})
+        print(host, page.getresponse().status, end=" ")
+    except OSError:
+        print(host, "nothing", end=" ")
+"""
+
+
+def test_the_app_can_not_write_in_our_recording(tiny):
+    # Otherwise it could ask for its private pages before the login, and then they count as public.
+    run_id, url = tiny
+    app = container(run_id, "web")
+    # The app does answer on this address, only not through our proxy.
+    assert docker("exec", app, "python3", "-c", FROM_THE_APP) == (
+        "unlatched-proxy nothing 127.0.0.1 200"
+    )
+    httpx.get(f"{url}/marker3")
+    assert recorded(run_id, "/marker3")
+    assert recorded(run_id, "/from-the-app") is None
+
+
 def test_a_proxy_that_can_not_record_is_an_error(run_id, monkeypatch):
     # Without this, a run would look fine and find nothing.
     from conftest import start

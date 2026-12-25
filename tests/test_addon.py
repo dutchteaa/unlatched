@@ -253,6 +253,35 @@ def test_our_own_files_need_no_app(proxy, dns):
     assert request.host == "web"
 
 
+RUN = "0123456789ab"
+BROWSER = f"unlatched-{RUN}-browser.unlatched-{RUN}_app"
+
+
+@pytest.mark.parametrize(
+    ("address", "name", "welcome"),
+    [
+        ("172.30.0.7", BROWSER, True),
+        ("172.31.0.1", None, True),  # the browser of the user comes from the other network
+        ("172.30.0.3", f"unlatched-{RUN}-web-1.unlatched-{RUN}_app", False),
+        ("172.30.0.3", None, False),
+        # What the app can call its own services.
+        ("172.30.0.3", f"unlatched-{RUN}-browser-1.unlatched-{RUN}_app", False),
+        ("172.30.0.3", f"{BROWSER}-1.unlatched-{RUN}_app", False),
+        ("172.30.0.3", f"unlatched-ba9876543210-browser.unlatched-{RUN}_app", False),
+    ],
+)
+def test_the_app_itself_can_not_use_our_proxy(proxy, monkeypatch, address, name, welcome):
+    def gethostbyaddr(asked):
+        if asked != address or not name:
+            raise socket.herror("no such address")
+        return name, [], [asked]
+
+    monkeypatch.setattr(socket, "gethostbyaddr", gethostbyaddr)
+    client = SimpleNamespace(peername=(address, 40000), error=None)
+    asyncio.run(proxy.client_connected(client))
+    assert (client.error is None) == welcome
+
+
 def test_without_the_network_of_the_app_there_is_no_proxy(proxy, monkeypatch):
     monkeypatch.delenv("UNLATCHED_NETWORK")
     with pytest.raises(KeyError):
