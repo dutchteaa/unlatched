@@ -37,7 +37,8 @@ LOG_OUT = re.compile(
     r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])"
     r"|(?<![a-z])(uitloggen|log[ _-]?uit|afmelden|abmelden|ausloggen|log[ _-]?aus)(?![a-z])"
     r"|(?<![a-z])((se[ _-])?d[ée]connect(er|ion)|d[ée]connexion)(?![a-z])"
-    r"|(?<![a-z])(cerrar[ _-]?sesi[óo]n|desconectar|salir)(?![a-z])",
+    r"|(?<![a-z])(cerrar[ _-]?((la|mi|tu|su) )?sesi[óo]n|desconectar|salir)(?![a-z])"
+    r"|(?<![a-z])(fermer|terminer|quitter)[ _-]?((la|ma|votre|cette) )?session(?![a-z])",
     re.I,
 )
 MENU = re.compile(
@@ -124,9 +125,12 @@ GO_AWAY = re.compile(
     r"|[üu]berspringen|ignorieren|verstanden|nicht jetzt|sp[äa]ter|nein danke"
     r"|ignorer|passer(?! au\b| [àa]\b)|compris|pas maintenant|plus tard|non merci"
     r"|omitir|saltar(?! al?\b)|ignorar|entendido|ahora no|m[áa]s tarde|no gracias"
-    r"|(close|sluiten|schlie[ßs]en|fermer|cerrar)(?!.{0,15}\b(account|compte|cuenta|konto|sesi[óo]n)\b))\b",
+    r"|(close|sluiten|schlie[ßs]en|fermer|cerrar)"
+    # "Fermer la session" logs out.
+    r"(?!.{0,15}\b(account|compte|cuenta|konto|sesi[óo]n|session|sessie|sitzung)\b))\b",
     re.I,
 )
+NOT_AWAY = re.compile(f"{DANGER.pattern}|{LOG_OUT.pattern}", re.I)
 NOT_SEND = re.compile(
     r"cancel|back|show|hide|forgot|help|language|theme"
     r"|annuleer|annuleren|terug|\btoon\b|tonen|weergeven|verberg|vergeten|hulp|\btaal\b|thema"
@@ -1550,7 +1554,7 @@ class Visitor:
     def clear_the_way(self):
         """Close welcome messages and finish or skip an introduction."""
         for _ in range(6):
-            found = self.find(GO_AWAY, avoid=DANGER)
+            found = self.find(GO_AWAY, avoid=NOT_AWAY)
             if not found or not self.click(found[1]):
                 return
 

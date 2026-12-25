@@ -157,11 +157,26 @@ def test_safe_words_in_other_languages_are_not_dangerous(label):
         ("Cerrar", True),
         ("Cerrar cuenta", False),
         ("Cerrar sesión", False),
+        ("Fermer la session", False),
+        ("Fermer ma session", False),
+        ("Close session", False),
+        ("Sessie sluiten", False),
         ("Saltar al contenido", False),
     ],
 )
 def test_messages_are_closed_but_a_skip_link_is_not_one(label, goes_away):
     assert bool(browser.GO_AWAY.search(label)) == goes_away
+
+
+def test_clear_the_way_never_clicks_on_something_that_ends_the_session():
+    # "Later" would go away, but this link logs us out.
+    href = "http://127.0.0.1:1/logout"
+    words = ["Fermer la session", "Later, log out", "Skip and delete"]
+    for controls in ([control(label) for label in words], [control("Later", href=href)]):
+        visitor, clicked = page_with("/", controls=controls), []
+        visitor.click = lambda c, sends=False, clicked=clicked: clicked.append(c) or True
+        visitor.clear_the_way()
+        assert clicked == []
 
 
 def test_clear_the_way_never_clicks_account_closing_buttons():
@@ -197,6 +212,9 @@ def test_clear_the_way_never_clicks_account_closing_buttons():
         "Déconnexion",
         "/deconnexion",
         "Cerrar sesión",
+        "Cerrar la sesión",
+        "Fermer la session",
+        "Fermer ma session",
         "Salir",
         "Desconectar",
     ],
