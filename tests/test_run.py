@@ -129,6 +129,20 @@ def test_a_sandbox_that_nobody_can_open_is_not_kept(docker_calls, monkeypatch, r
     assert "can't be opened anymore" in person.screen
 
 
+def test_an_error_of_the_proxy_only_counts_if_our_own_one_runs(monkeypatch):
+    # Another program can take its port and copy that error. So a run has to ask Docker.
+    monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
+    monkeypatch.setattr(run, "find_own_address", lambda *args: None)
+    asked, runs = [], True
+    monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: asked.append(run_id) or runs)
+    replayer = run.Parts("0123456789ab", 4000, {"services": PORTS}, ("app", 3000), "").replayer
+    replayer.check_proxy()
+    runs = False
+    with pytest.raises(SandboxError, match="proxy of the sandbox stopped"):
+        replayer.check_proxy()
+    assert asked == ["0123456789ab"] * 2
+
+
 # --- A real terminal --------------------------------------------------------
 
 
