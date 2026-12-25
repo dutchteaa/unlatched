@@ -646,6 +646,27 @@ def test_a_refresh_of_an_app_with_https_stays_on_our_address(proxy):
     assert response.headers["Refresh"] == f"0; url=http://{HOST}/a"
 
 
+@pytest.mark.parametrize("status", [200, 201, 202, 300, 304, 400, 503])
+def test_an_address_in_an_answer_that_is_not_a_redirect_is_not_blocked(proxy, status):
+    # Many apps answer a saved form with 201 and their own public address. No browser goes there:
+    # Chromium, Firefox and WebKit only follow `Location` with the codes in `REDIRECTS`.
+    make_plain(proxy)
+    flow, _ = ask(proxy, HOST)
+    response = answer(proxy, flow, status, Location=AWAY)
+    assert response.status_code == status and response.headers["Location"] == AWAY
+    assert "X-Unlatched-Blocked" not in response.headers
+    # They do follow this one, whatever the code is.
+    flow, _ = ask(proxy, HOST)
+    assert answer(proxy, flow, status, Refresh=f"0; url={AWAY}").status_code == 403
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_every_redirect_that_a_browser_follows_is_still_blocked(proxy, status):
+    make_plain(proxy)
+    flow, _ = ask(proxy, HOST)
+    assert answer(proxy, flow, status, Location=AWAY).status_code == 403
+
+
 def test_the_page_of_a_blocked_redirect_replaces_the_one_of_the_app(proxy):
     flow, _ = ask(proxy, HOST)
     cookies = {"Set-Cookie": "a=1", "Content-Encoding": "gzip", "Transfer-Encoding": "chunked"}

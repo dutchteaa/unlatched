@@ -437,7 +437,9 @@ class Unlatched:
             return None
         host = flow.request.headers.get("Host", "")
         refresh = map(refresh_target, flow.response.headers.get_all("Refresh"))
-        targets = [*flow.response.headers.get_all("Location"), *refresh]
+        # Browsers ignore this one if the answer is not a redirect, such as a 201 for a new note.
+        follows = flow.response.status_code in REDIRECTS
+        targets = [*(flow.response.headers.get_all("Location") if follows else []), *refresh]
         return next((t for t in targets if leads_away(t, host, self.places)), None)
 
 
