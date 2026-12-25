@@ -75,6 +75,15 @@ ADD = re.compile(
     r"|^\W*\+\W*$|\b(add|new|toevoegen|aanmaken|hinzuf[üu]gen|erstellen|anlegen)$",
     re.I,
 )
+# Clues on icon-only buttons (id, svg title, icon class). Unknown icons are never clicked.
+ICON_ADD = re.compile(
+    r"\b(new|add|plus|create|compose|write|upload"
+    r"|nieuw[ae]?|toevoegen|aanmaken|maak|uploaden"
+    r"|neu(?:e|er|es)?|hinzuf[üu]gen|erstellen|anlegen|hochladen"
+    r"|nouve(?:au|lle)|ajouter|cr[ée]er|t[ée]l[ée]verser"
+    r"|nuev[oa]|a[ñn]adir|agregar|crear|subir)\b",
+    re.I,
+)
 SEND = re.compile(
     r"\b(save|create|add|submit|post|publish|send|upload|continue|next|finish|done|ok|install"
     r"|set ?up|register|sign ?up|log ?in|sign ?in|start|confirm|go"
@@ -236,15 +245,33 @@ READ_CONTROLS = (
     + USE_HTTP
     + VISIBLE
     + """
-  return els.map((e, index) => ({
-    index, visible: visible(e) && !e.disabled, href: e.tagName === 'A' ? e.href : null,
-    submit: e.type === 'submit',
-    menu: e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]'),
-    // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
-    label: [...new Set([e.getAttribute('aria-label'), e.title,
-      (e.innerText || e.value || '').replace(/^([a-z_]{3,})(?=[A-Z])/, '$1 ')])]
-      .filter(Boolean).join(' ').trim().slice(0, 200),
-  }));
+  const iconNames = n => (n.getAttribute('class') || '').split(/\\s+/)
+    .map(c => c.match(/^(?:fa|fas|far|fal|fab|bi|mdi|ti|ri|lucide|feather|heroicon|icon)[-_](.+)/i))
+    .filter(Boolean).map(m => m[1]);
+  return els.map((e, index) => {
+    const use = e.querySelector('use');
+    const useHref = use ? (use.getAttribute('href') || use.getAttribute('xlink:href') || '') : '';
+    const formAction = e.type === 'submit' && e.form
+      ? (URL.parse(e.form.getAttribute('action') || '', document.baseURI)?.pathname || '')
+      : '';
+    const icons = [e, ...e.querySelectorAll('i, svg, span')].flatMap(iconNames);
+    const hint = [
+      e.querySelector('svg title')?.textContent,
+      e.querySelector('img[alt]')?.alt,
+      e.id, e.name, e.getAttribute('data-action'), e.getAttribute('data-testid'),
+      useHref.replace(/^#/, ''), ...icons, formAction,
+    ].filter(Boolean).join(' ').replace(/[-_]+/g, ' ').trim().slice(0, 200);
+    return {
+      index, visible: visible(e) && !e.disabled, href: e.tagName === 'A' ? e.href : null,
+      submit: e.type === 'submit',
+      menu: e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]'),
+      // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
+      label: [...new Set([e.getAttribute('aria-label'), e.title,
+        (e.innerText || e.value || '').replace(/^([a-z_]{3,})(?=[A-Z])/, '$1 ')])]
+        .filter(Boolean).join(' ').trim().slice(0, 200),
+      hint,
+    };
+  });
 }"""
 )
 READ_FIELDS = (
@@ -654,7 +681,10 @@ class Visitor:
             href = info["href"] or self.base
             if not href.startswith("javascript:") and not self.is_ours(href):
                 continue  # another website, and the sandbox can't reach that
-            text = info["label"] + " " + unquote(urlsplit(href).path)
+            # For icon-only controls without a visible label, look at semantic clues (id, svg
+            # title, form action). Never confuse a labelled button by its hidden attributes.
+            hint = "" if info["label"] else info.get("hint", "")
+            text = f"{info['label']} {hint} {unquote(urlsplit(href).path)}"
             if (info["visible"] or not visible) and pattern.search(text):
                 if not (avoid and avoid.search(text)):
                     yield info, control
@@ -822,8 +852,10 @@ class Visitor:
         """Find the best button. With `outside`, it is not in the form, so be more careful."""
         options = []
         for info, control in self.controls(root):
-            label = info["label"]
-            if not info["visible"] or DANGER.search(label) or OTHER_LOGIN.search(label):
+            label, hint = info["label"], info.get("hint", "")
+            if not info["visible"] or DANGER.search(f"{label} {hint}") or OTHER_LOGIN.search(label):
+                continue
+            if not label and LOG_OUT.search(hint):
                 continue
             if NOT_SEND.search(label) or (info["href"] and not NEXT.search(label)):
                 continue
@@ -1044,8 +1076,10 @@ class Visitor:
             if info["visible"]
             and info["href"]
             and self.is_ours(info["href"])
-            # Look at the address too: "Bye" can lead to /logout.
-            and not DANGER.search(text := info["label"] + " " + unquote(info["href"]))
+            # Look at the address and icon clues too: "Bye" can lead to /logout.
+            and not DANGER.search(
+                text := f"{info['label']} {info.get('hint', '')} {unquote(info['href'])}"
+            )
             and not LOG_OUT.search(text)
         ]
         if self.find_log_out() and not self.find_log_out(page):
@@ -1516,7 +1550,7 @@ class Visitor:
                 continue
             if "#" in href and "#/" not in href and "#!" not in href:
                 href = href.partition("#")[0]
-            words = f"{label} {unquote(href.removeprefix(self.base))}"
+            words = f"{label} {info.get('hint', '')} {unquote(href.removeprefix(self.base))}"
             if not DANGER.search(words) and not LOG_OUT.search(words):
                 # Links named after the canary lead to what we made.
                 links[href] = self.canary in words
@@ -1543,18 +1577,36 @@ class Visitor:
         self.use_forms(address)
         self.use_loose_files(address)
         for info, _ in self.controls():
-            label = info["label"]
-            key = (label.lower(), "button")
-            if not info["visible"] or not ADD.search(label) or DANGER.search(label):
+            label, hint = info["label"], info.get("hint", "")
+            # Only click an icon-only button when a safe clue says it adds or creates something.
+            is_add = bool(ADD.search(label)) if label else bool(ICON_ADD.search(hint))
+            name = label or hint
+            key = (name.lower(), "button")
+            if (
+                not info["visible"]
+                or not is_add
+                or DANGER.search(f"{label} {hint}")
+                or LOG_OUT.search(f"{label} {hint}")
+            ):
                 continue
             if key in self.tried or self.made > 12 or not self.time_left():
                 continue
             self.tried.add(key)
             # The page may have changed since we read it, so look the button up again.
-            found = self.find(re.compile(rf"^\W*{re.escape(label)}\W*", re.I))
+            if label:
+                found = self.find(re.compile(rf"^\W*{re.escape(label)}\W*", re.I))
+            else:
+                found = next(
+                    (
+                        (i, c)
+                        for i, c in self.controls()
+                        if i["visible"] and not i["label"] and i.get("hint", "") == hint
+                    ),
+                    None,
+                )
             self.old_labels = {info["label"] for info, _ in self.controls() if info["visible"]}
             if found and self.click(found[1]):
-                self.use_forms(self.page.url, opened_by=label)
+                self.use_forms(self.page.url, opened_by=name)
             self.old_labels = set()
             if found:
                 if self.page.url != address or self.page.locator("[role=dialog]").count():
@@ -1648,10 +1700,11 @@ class Visitor:
         names = "|".join(map(re.escape, filter(None, [self.user, self.email, *self.known_as()])))
         own_name = re.compile(rf"(?<![\w-])({names})(?![\w-])", re.I)
         for info, control in self.controls(page):
-            label = info["label"]
-            opens_menu = info["menu"] or MENU.search(label) or own_name.search(label)
-            opens_menu = opens_menu or (nameless and not label)
-            if info["visible"] and opens_menu and not DANGER.search(label):
+            label, hint = info["label"], info.get("hint", "")
+            text = label or hint
+            opens_menu = info["menu"] or MENU.search(text) or own_name.search(label)
+            opens_menu = opens_menu or (nameless and not label and not info.get("submit"))
+            if info["visible"] and opens_menu and not DANGER.search(f"{label} {hint}"):
                 if self.time_left() and self.click(control):
                     if found := self.find(LOG_OUT, page):
                         return found

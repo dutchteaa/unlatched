@@ -1962,6 +1962,89 @@ def test_only_the_logout_itself_tries_buttons_without_a_name():
     assert visitor.find_log_out(nameless=True)
 
 
+@pytest.mark.parametrize(
+    ("hint", "clicked"),
+    [
+        ("show add", True),
+        ("plus", True),
+        ("create note", True),
+        ("notitie toevoegen", True),
+        # Unknown icon buttons or dangerous/logout hints are never clicked.
+        ("", False),
+        ("trash", False),
+        ("delete item", False),
+        ("add to trash", False),
+        ("/delete", False),
+        ("/logout", False),
+        ("sign out", False),
+    ],
+)
+def test_icon_only_add_button_is_clicked_only_when_safe_and_recognised(hint, clicked):
+    pressed = []
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.places = "http://127.0.0.1:1", {"http://127.0.0.1:1"}
+    visitor.tried, visitor.made, visitor.deadline = set(), 0, float("inf")
+    visitor.old_labels = set()
+    visitor.page = SimpleNamespace(
+        url="http://127.0.0.1:1/notes",
+        locator=lambda _: SimpleNamespace(count=lambda: 0),
+    )
+    info = control("", submit=False) | {"hint": hint}
+    visitor.controls = lambda root=None: [(info, "btn")]
+    visitor.use_forms = visitor.use_loose_files = lambda *_, **__: None
+    visitor.click = lambda c, sends=False: pressed.append(c) or True
+    visitor.create_things("http://127.0.0.1:1/notes")
+    assert bool(pressed) is clicked
+
+
+def test_icon_only_logout_button_is_found_and_dangerous_icons_are_skipped():
+    visitor = page_with(
+        "/notes",
+        controls=[
+            control("", submit=True) | {"hint": "/delete"},
+            control("", submit=True) | {"hint": "/logout"},
+        ],
+    )
+    found = visitor.find(browser.LOG_OUT)
+    assert found is not None and found[0]["hint"] == "/logout"
+    # Even in nameless logout search, a button with a dangerous hint is never clicked.
+    clicked = []
+    visitor2 = WithMenu(("Log out", "Help"))
+    visitor2.page.keyboard = MagicMock()
+    danger = {"visible": True, "label": "", "hint": "trash", "menu": False, "href": None}
+    visitor2.controls = lambda page=None: [(danger, "del")]
+    visitor2.click = lambda c, sends=False: clicked.append(c) or True
+    assert not visitor2.find_log_out(nameless=True)
+    assert clicked == []
+
+
+def test_send_button_and_links_refuse_dangerous_icon_hints():
+    visitor = page_with(
+        "/notes",
+        controls=[
+            control("", submit=True) | {"hint": "/delete", "index": 0},
+            control("", submit=True) | {"hint": "/logout", "index": 1},
+            control("", submit=True) | {"hint": "/note", "index": 2},
+            control("", href="http://127.0.0.1:1/item/1") | {"hint": "trash", "index": 3},
+            control("", href="http://127.0.0.1:1/item/2") | {"hint": "open", "index": 4},
+        ],
+    )
+    visitor.old_labels, visitor.canary = set(), "c"
+    visitor.in_setup = lambda: False
+    visitor.controls = lambda root=None: [
+        (info, info["hint"])
+        for info in [
+            control("", submit=True) | {"hint": "/delete", "index": 0},
+            control("", submit=True) | {"hint": "/logout", "index": 1},
+            control("", submit=True) | {"hint": "/note", "index": 2},
+            control("", href="http://127.0.0.1:1/item/1") | {"hint": "trash", "index": 3},
+            control("", href="http://127.0.0.1:1/item/2") | {"hint": "open", "index": 4},
+        ]
+    ]
+    assert visitor.send_button(None) == "/note"
+    assert visitor.links() == ["http://127.0.0.1:1/item/2"]
+
+
 ABOUT_LOGINS = [
     "Sign in history",
     "Login settings",
