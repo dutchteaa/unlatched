@@ -840,3 +840,30 @@ def test_an_app_can_have_the_same_error_as_the_proxy(web):
 
     web.pages["/"] = same
     assert Replayer(web.url, SECRET, pause=0).get("/", []).status == 502
+
+
+# --- A public page that shows something else each time ----------------------
+
+
+@pytest.mark.parametrize("public", [True, False])
+def test_a_public_page_with_a_random_tip_is_not_an_old_session(web, public):
+    html, seen = {"response_headers": [("Content-Type", "text/html")]}, []
+
+    def about(request):
+        """By chance, the first look with a login has another tip than all the others."""
+        login = "Cookie" in request.headers
+        if not login and not public:
+            return "<h1>Log in</h1>"
+        seen.append(login)
+        tip = "Tip: use tags" if login and seen.count(True) == 1 else "Hello"
+        return f"<h1>About us</h1><p>{tip}</p>"
+
+    web.default = about
+    replayer = Replayer(web.url, SECRET, pause=0)
+    before = [get("/about", started=1.0, **html)]
+    recorded = {BEFORE: before, ALICE: [get("/about", COOKIE)]}
+    first = check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
+    look_again(replayer, first)
+    assert [page.path for page in first.private] == ["/about"]
+    logout = check_after_logout(replayer, first, [get("/logout")])
+    assert logout.still_open == ([] if public else ["/about"])

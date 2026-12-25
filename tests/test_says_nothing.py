@@ -419,3 +419,10 @@ def test_an_app_that_keeps_working_is_a_complete_test(tight_run, sign_up):
     assert [f.check for f in report.findings] == [Check.SIGN_UP] * sign_up
     closed = {Check.LOGIN, Check.LOGOUT, Check.LOGIN_HEADER, Check.LOCAL_HEADER}
     assert closed <= report.closed
+
+
+@pytest.mark.parametrize("answer", NOTHING)
+def test_an_old_session_stays_a_finding_if_strangers_get_no_answer(web, answer):
+    replayer, first = first_check(web, "/notes/1")
+    web.pages["/notes/1"] = page(f"note {CANARY}", stranger=answer)
+    assert check_after_logout(replayer, first, [LOGOUT]).still_open == ["/notes/1"]

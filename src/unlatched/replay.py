@@ -509,6 +509,7 @@ class Private:
     exchange: Exchange
     session: Session
     samples: list[Answer]
+    headers: list[tuple[str, str]]  # the ones that can't log anyone in
 
 
 @dataclass
@@ -584,17 +585,18 @@ def check_logged_out(
                         Protected(path, phase.account, exchange, session, headers, has_canary)
                     )
                     if len(private) < 10:
-                        private.append((path, exchange, control, anonymous))
+                        private.append((path, exchange, control, anonymous, headers))
             # Ask for these once more. The logout check needs to know which parts always change, and
             # if they don't work anymore, the session ended while we were testing.
-            for path, exchange, control, anonymous in replayer.limit.each(private):
+            for path, exchange, control, anonymous, headers in replayer.limit.each(private):
                 again = replayer.get(exchange.path, session.headers(exchange))
                 if again is None or again.status != control.status:
                     report.session_ended = True
                     continue
                 session.learn(again.headers)
                 if not same_page(anonymous, [control, again]):
-                    report.private.append(Private(path, exchange, session, [control, again]))
+                    samples = [control, again]
+                    report.private.append(Private(path, exchange, session, samples, headers))
     return report
 
 
@@ -840,6 +842,8 @@ def check_after_logout(
             still_open = answer is not None and same_page(answer, page.samples)
             if not still_open and (says_nothing(answer) or answer.unreadable):
                 continue
+            if still_open and _open_to_all(replayer, page):
+                continue
             check.tested += 1
             if still_open:
                 check.still_open.append(page.path)
@@ -850,6 +854,16 @@ def check_after_logout(
     if not check.tested:
         check.not_tested = replayer.limit.why("the private pages did not answer")
     return check
+
+
+def _open_to_all(replayer: Replayer, page: Private) -> bool:
+    """Tell if everyone can see this page. Then it says nothing about the old session.
+
+    A public page can show another tip or quote each time. By chance, it can look different without
+    a login in the first check, and be the same after the logout.
+    """
+    nobody = [replayer.get(page.path, page.headers) for _ in range(2)]
+    return any(answer and same_page(answer, page.samples) for answer in nobody)
 
 
 def _is_logout_request(exchange: Exchange) -> bool:
