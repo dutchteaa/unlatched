@@ -62,7 +62,10 @@ jobs:
       - run: docker version
       - name: Download the automatic browser
         if: matrix.tests == 'tests/test_automatic.py'
-        run: docker pull "$(uv run python -c 'from unlatched.automatic import IMAGE; print(IMAGE)')"
+        run: |
+          docker pull "$(uv run python -c 'from unlatched.automatic import IMAGE; print(IMAGE)')"
+          # One test sets a proxy that doesn't exist, so it can't download this itself.
+          uv run python -c 'from unlatched.automatic import download_packages; download_packages()'
       # These take by far the longest, and mostly wait for a browser.
       - name: Run the tests of the automatic browser, in parts at the same time
         if: matrix.tests == 'tests/test_automatic.py'
