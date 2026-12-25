@@ -51,3 +51,19 @@ def test_issue_forms_block_blank_issues_and_warn_about_real_app_findings():
     bug_text = (templates / "bug.yml").read_text()
     assert "--keep" in bug_text
     assert "docker compose version" in bug_text
+
+
+def test_docs_say_4_gb_and_name_docker_images_for_uninstall():
+    for rel in (
+        "README.md",
+        "docs/pypi.md",
+        "site/src/pages/index.astro",
+        "site/src/content/docs/docs/index.md",
+    ):
+        text = (ROOT / rel).read_text()
+        assert "4 GB" in text, rel
+        assert "3 GB" not in text and "2.5 GB" not in text, rel
+    for rel in ("README.md", "site/src/content/docs/docs/questions.md"):
+        text = (ROOT / rel).read_text()
+        assert "mcr.microsoft.com/playwright/python" in text, rel
+        assert "mitmproxy/mitmproxy" in text, rel

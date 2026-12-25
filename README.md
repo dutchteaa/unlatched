@@ -110,9 +110,9 @@ Every finding has a label:
 
 ### Requirements
 
-- Linux, with Python 3.12 or newer.
-- A recent [Docker Engine](https://docs.docker.com/engine/install/) with Docker Compose. Packages from your Linux distribution can be too old. unlatched checks this and tells you. Docker Desktop and rootless Docker don't work, because unlatched can't check there if the app is isolated.
-- About 3 GB of disk space, plus the app itself. Most of that is the automatic browser, which is downloaded once.
+- Linux, with Python 3.12 or newer (`uv` downloads Python 3.12 for you if your system has an older one).
+- A recent [Docker Engine](https://docs.docker.com/engine/install/) with Docker Compose, and permission for your user to run `docker` (usually through the `docker` group). Packages from your Linux distribution can be too old. unlatched checks this and tells you. Docker Desktop and rootless Docker don't work, because unlatched can't check there if the app is isolated.
+- About 4 GB of disk space, plus the app itself. Most of that is the automatic browser, which is downloaded once.
 
 ### 1. Install unlatched
 
@@ -220,7 +220,7 @@ Yes, just run unlatched there. With `--manual`, it prints the command that makes
 <details>
 <summary><strong>How do I remove everything?</strong></summary>
 
-Remove leftovers with `unlatched clean`, then `uv tool uninstall unlatched`. The browser and proxy images stay in Docker until you remove them with `docker image rm`. The browser library is in `~/.cache/unlatched`.
+Remove leftovers with `unlatched clean`, then `uv tool uninstall unlatched`. The browser and proxy images (`mcr.microsoft.com/playwright/python` and `mitmproxy/mitmproxy` in `docker images`) stay in Docker until you remove them with `docker image rm`. The browser library is in `~/.cache/unlatched`.
 </details>
 
 ## Made with AI

@@ -63,7 +63,7 @@ unlatched clean
 uv tool uninstall unlatched
 ```
 
-The browser and proxy images stay in Docker until you remove them with `docker image rm`. The browser library is in `~/.cache/unlatched`.
+The browser and proxy images (`mcr.microsoft.com/playwright/python` and `mitmproxy/mitmproxy` in `docker images`) stay in Docker until you remove them with `docker image rm`. The browser library is in `~/.cache/unlatched`.
 
 ## Was it made with AI?
 
