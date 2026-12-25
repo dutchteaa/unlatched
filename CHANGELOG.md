@@ -1,6 +1,6 @@
 # Changelog
 
-**0.4.0 - not released yet**
+## 0.4.0 - 2026-12-25
 
 - An app that stops answering, keeps returning errors, or starts refusing everyone during the test (with an error, a redirect, or the same "you are blocked" page everywhere) no longer ends with "Nothing found". The report now marks the test as not complete (exit code `2`, unless something was found).
 - A lost answer or server error (`429` or `5xx`) no longer counts as a closed page, no longer causes a false "confirmed" finding, and makes a login or sign-up check say "not tested" instead of "refused".
