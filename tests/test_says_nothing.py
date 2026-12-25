@@ -320,6 +320,22 @@ def test_an_app_with_one_page_for_visitors_can_refuse_them_too(web, way):
         assert replayer.limit.not_complete == [APP_REFUSES]
 
 
+def test_an_app_that_already_refuses_during_the_first_look_is_noticed(web):
+    # Then the second page looks like one that always leads somewhere else.
+    def last_time(request):
+        web.default = 302, {"Location": "/blocked"}, ""
+        web.pages = {"/login": lambda _: left.pop() if left else web.default}
+        return "<h1>Log in</h1>"
+
+    left = ["<h1>Log in</h1>"]  # each page is asked twice
+    web.pages |= {"/login": last_time, "/join": "<h1>Sign up</h1>"}
+    replayer = Replayer(web.url, SECRET, pause=0)
+    recorded = {BEFORE: [get(p, **HTML) for p in ("/login", "/join")], ALICE: []}
+    first = check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
+    check_not_banned(replayer, first)
+    assert replayer.limit.not_complete == [APP_REFUSES]
+
+
 CHANGES = {
     "the sign-up page is gone": {"/join": (404, {}, "")},
     "the sign-up page leads to the login": {"/join": TO_LOGIN},
