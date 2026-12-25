@@ -228,6 +228,25 @@ def test_one_lost_answer_is_not_an_app_that_stopped(web, answer):
     assert replayer.limit.not_complete == []
 
 
+@pytest.mark.parametrize("answer", NOTHING)
+def test_a_lost_answer_does_not_mean_that_the_session_ended(web, answer):
+    replayer, first = first_check(web, "/", "/notes/1")
+    real, web.pages["/notes/1"] = web.pages["/notes/1"], answer
+    look_again(replayer, first)
+    assert not first.session_ended
+    # The same at the end of the first check, where we ask for each private page once more.
+    asked = []
+
+    def second_time(request):
+        asked.append("Cookie" in request.headers)
+        return answer if asked.count(True) > 1 and asked[-1] else real(request)
+
+    web.pages["/notes/1"] = second_time
+    _, first = first_check(web, "/", "/notes/1")
+    assert not first.session_ended
+    assert [page.path for page in first.private] == ["/"]
+
+
 @pytest.mark.parametrize("answer", [REFUSED, (404, {}, ""), (302, {"Location": "/login"}, "")])
 def test_an_app_that_ends_the_session_did_not_stop(web, answer):
     replayer, first = first_check(web, "/notes/1")
@@ -407,6 +426,45 @@ def test_an_answer_that_only_others_get_packed_is_not_closed(web):
     assert replayer.limit.not_complete == [UNREADABLE]
 
 
+def look_around(web):
+    """Run checks 1, 2 and 6 on a file that someone opened."""
+    web.pages.setdefault("/files/a.txt", page("mine"))
+    replayer, first = first_check(web, "/files/a.txt")
+    recorded = {BEFORE: [], ALICE: [get("/files/a.txt", COOKIE)]}
+    listings = check_listings(replayer, recorded, canary=CANARY)
+    return first, listings, check_well_known(replayer, recorded, {}), replayer.limit.not_complete
+
+
+@pytest.mark.parametrize("path", ["/files/", "/.env", "/metrics"])
+def test_an_open_address_that_we_can_not_unpack_was_not_tested(web, path):
+    web.pages[path] = 200, {"Content-Encoding": "br"}, BODY
+    _, listings, well_known, reasons = look_around(web)
+    assert reasons == [UNREADABLE]
+    assert not listings.results and not well_known.results
+    assert path not in [*listings.closed, *well_known.closed]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_an_app_that_packs_its_refusals_is_a_complete_test(web, status):
+    # We ask for no packing, but some apps always do it. This is still a no.
+    refused = status, {"Content-Encoding": "br"}, BODY
+    web.default = refused
+    web.pages["/files/a.txt"] = page("mine", stranger=refused)
+    web.pages["/.env"] = status, {"Content-Encoding": "br"}, b"another page"
+    first, listings, well_known, reasons = look_around(web)
+    assert verdicts(first) == {"/files/a.txt": Verdict.PROTECTED}
+    assert (listings.closed, len(well_known.closed), well_known.asked) == (["/files/"], 13, 13)
+    assert reasons == []
+
+
+def test_a_packed_page_that_is_on_every_address_is_not_a_well_known_one(web):
+    web.default = 200, {"Content-Encoding": "br"}, BODY
+    recorded = {BEFORE: [], ALICE: [get("/notes/1", COOKIE)]}
+    replayer = Replayer(web.url, SECRET, pause=0)
+    assert len(check_well_known(replayer, recorded, {}).closed) == 13
+    assert replayer.limit.not_complete == []
+
+
 def test_a_packed_page_that_changes_does_not_prove_that_the_session_ended(web):
     count = iter(range(100, 999))
     packed = lambda text: (200, {"Content-Encoding": "br"}, gzip.compress(text.encode()))  # noqa: E731
@@ -484,6 +542,33 @@ def test_an_old_session_stays_a_finding_if_strangers_get_no_answer(web, answer):
     replayer, first = first_check(web, "/notes/1")
     web.pages["/notes/1"] = page(f"note {CANARY}", stranger=answer)
     assert check_after_logout(replayer, first, [LOGOUT]).still_open == ["/notes/1"]
+
+
+@pytest.mark.parametrize("answer", NOTHING)
+@pytest.mark.parametrize("for_good", [True, False])
+def test_an_app_that_stops_between_the_headers_is_noticed(
+    web, tight_run, monkeypatch, answer, for_good
+):
+    def stops(*args, real=run.check_login_headers, **options):
+        me = web.pages["/me"]
+
+        def last_page(request):
+            if "X-Forwarded-For" not in request.headers:
+                return me(request)
+            if for_good:
+                web.pages, web.default = {}, answer
+            return answer
+
+        web.pages["/me"] = last_page
+        result = real(*args, **options)
+        assert (result.tried, result.unanswered) == (1, 1)
+        return result
+
+    monkeypatch.setattr(run, "check_login_headers", stops)
+    report = tight_run(False)
+    assert report.not_complete == [APP_SILENT] * for_good
+    assert (report.login_by_header == "not accepted") != for_good
+    assert Check.LOCAL_HEADER not in report.closed  # one page was never tested
 
 
 # --- A login that ends by itself --------------------------------------------

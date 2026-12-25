@@ -471,7 +471,8 @@ class _Test:
             login_headers = check_login_headers(
                 replayer, logged_out, visitor.names, canary=self.canary
             )
-            if not login_headers.tried:  # otherwise the app answered until the end
+            # If every page got an answer, the app was there until the end.
+            if not login_headers.tried or login_headers.unanswered:
                 check_still_there(replayer, logged_out)
             check_not_banned(replayer, logged_out)
             # Then a login or a header that did not work was not really refused.

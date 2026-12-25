@@ -77,7 +77,7 @@ Recorded = dict[Phase, list[Exchange]]
 
 TIME_IS_UP = "the time for this test was up"
 PROXY_STOPPED = "the proxy of the sandbox stopped"
-UNREADABLE = "some pages are packed in a way that we can't open, so our text can be in them"
+UNREADABLE = "some pages are packed in a way that we can't open, so we can't see what is in them"
 NO_USE = "the private pages gave no answer that we can use"
 LOGIN_ENDED = "the login already stopped working before the logout"
 APP_SILENT = "the app stopped answering during the test"
@@ -605,7 +605,9 @@ def check_logged_out(
             # if they don't work anymore, the session ended while we were testing.
             for path, exchange, control, anonymous, headers in replayer.limit.each(private):
                 again = replayer.get(exchange.path, session.headers(exchange))
-                if again is None or again.status != control.status:
+                if says_nothing(again):
+                    continue
+                if again.status != control.status:
                     report.session_ended = True
                     continue
                 session.learn(again.headers)
@@ -632,10 +634,11 @@ def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
                 headers = page.session.headers(page.exchange)
                 sample = replayer.get(page.exchange.path, headers)
                 answered = answered or not says_nothing(sample)
-                if sample is None or sample.status != page.samples[0].status:
+                if says_nothing(sample):
+                    break
+                if sample.status != page.samples[0].status:
                     first.session_ended = True
-                    if not says_nothing(sample):
-                        first.private.remove(page)  # the logout can't close it anymore
+                    first.private.remove(page)  # the logout can't close it anymore
                     break
                 page.session.learn(sample.headers)
                 samples.append(sample)
@@ -818,7 +821,10 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
             in_order = sorted(folders.items(), key=lambda item: item[0])
             for folder, file in replayer.limit.each(in_order):
                 answer = replayer.get(folder, without_login(file, before))
-                if says_nothing(answer) or answer.unreadable:
+                if says_nothing(answer):
+                    continue
+                if answer.unreadable and answer.ok:  # an error is closed, also if it is packed
+                    replayer.limit.missed(UNREADABLE)
                     continue
                 if not is_listing(answer):
                     check.closed.append(folder)
@@ -1092,15 +1098,19 @@ def check_well_known(
                     # Waiting for the other addresses can take minutes, and would tell us nothing.
                     skipped.add(host)
                 continue
-            if says_nothing(answer) or answer.unreadable:
+            if says_nothing(answer):
                 continue
-            check.asked += 1
-            shows = what_it_shows(address, answer)
-            if shows:
+            hidden = answer.unreadable and answer.ok
+            shows = None if hidden else what_it_shows(address, answer)
+            if shows or hidden:
                 # An app can show the same page on every address, also one with exactly this text.
                 pages = pages or _KnownPages(replayer, before)
                 if any(same_page(answer, samples) for samples in pages.like(path, headers)):
-                    shows = None
+                    shows, hidden = None, False
+            if hidden:
+                replayer.limit.missed(UNREADABLE)
+                continue
+            check.asked += 1
             if not shows:
                 check.closed.append(path)
                 continue
