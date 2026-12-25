@@ -155,6 +155,9 @@ class Headers(dict):
     def pop(self, name, *args):
         return super().pop(self._key(name), *args)
 
+    def set_all(self, name, values):
+        [self[name]] = values  # these tests never have the same header twice
+
     def items(self, multi=False):
         return super().items()
 
@@ -644,6 +647,46 @@ def test_a_refresh_of_an_app_with_https_stays_on_our_address(proxy):
     make_https(proxy)
     response = answer(proxy, ask(proxy, HOST)[0], 200, Refresh=f"0; url=https://{HOST}/a")
     assert response.headers["Refresh"] == f"0; url=http://{HOST}/a"
+
+
+@pytest.mark.parametrize("status", [200, 201, 202, 300, 304, 400, 503])
+def test_an_address_in_an_answer_that_is_not_a_redirect_is_not_blocked(proxy, status):
+    # Many apps answer a saved form with 201 and their own public address. No browser goes there:
+    # Chromium, Firefox and WebKit only follow `Location` with the codes in `REDIRECTS`.
+    make_plain(proxy)
+    flow, _ = ask(proxy, HOST)
+    response = answer(proxy, flow, status, Location=AWAY)
+    assert response.status_code == status and response.headers["Location"] == AWAY
+    assert "X-Unlatched-Blocked" not in response.headers
+    # They do follow this one, whatever the code is.
+    flow, _ = ask(proxy, HOST)
+    assert answer(proxy, flow, status, Refresh=f"0; url={AWAY}").status_code == 403
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_every_redirect_that_a_browser_follows_is_still_blocked(proxy, status):
+    make_plain(proxy)
+    flow, _ = ask(proxy, HOST)
+    assert answer(proxy, flow, status, Location=AWAY).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("policy", "left"),
+    [
+        ("upgrade-insecure-requests", ""),
+        ("default-src 'self'; Upgrade-Insecure-Requests", "default-src 'self';"),
+        ("upgrade-insecure-requests;script-src 'self'", ";script-src 'self'"),
+        ("img-src *; upgrade-insecure-requests, frame-src a", "img-src *;, frame-src a"),
+        ("default-src 'self'; report-uri /upgrade-insecure-requests", None),
+        ("script-src 'nonce-1'", None),
+    ],
+)
+def test_the_browser_is_not_sent_to_https_by_a_policy(proxy, policy, left):
+    # Our address starts with http://, so a page with this can't load a part of itself.
+    make_plain(proxy)
+    flow, _ = ask(proxy, HOST)
+    response = answer(proxy, flow, 200, **{"Content-Security-Policy": policy})
+    assert response.headers["Content-Security-Policy"] == (policy if left is None else left)
 
 
 def test_the_page_of_a_blocked_redirect_replaces_the_one_of_the_app(proxy):

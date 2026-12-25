@@ -28,6 +28,7 @@ from unlatched.compose import (
     find_real_addresses,
     local_address,
     local_places,
+    only_docker_knows,
     other_ports,
     own_ports,
     published_ports,
@@ -846,6 +847,21 @@ def test_a_container_that_only_has_https_is_another_part():
     assert other_ports(project, ("web", 3000)) == {9443: ("admin", 8443)}
     # Either of them can be the app, so only the user can tell.
     assert entry_candidates(project) == [("web", 3000), ("admin", 8443)]
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        *(
+            ("http://notes:8000/a", True),
+            ("http://172.18.0.3/a", True),
+            ("http://[fd00::3]/a", True),
+        ),
+        *(("https://cloud.example.com/a", False), ("http://cloud.example.com:8000/a", False)),
+    ],
+)
+def test_a_name_with_a_dot_can_be_public(address, expected):
+    assert only_docker_knows(address) == expected
 
 
 def test_an_app_on_https_is_not_passed_over_for_the_page_of_another_service():

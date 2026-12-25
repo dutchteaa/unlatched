@@ -14,6 +14,7 @@ from unlatched.compare import is_made_up
 from unlatched.compose import one_line
 
 NAME = "unlatched-help.md"
+OWN_IMAGE = "an image of your own"
 MAX_LINES = 80
 FIRST, LAST = 15, 40  # steps that we keep of a long story
 MAX_FIELDS = 15  # of one form
@@ -178,12 +179,22 @@ class Facts:
     changed: list[str]  # only the names of the keys
 
 
-def image_name(image: str) -> str:
-    """Return the name, unless it has a registry in it that can be someone's own."""
+def image_name(image: str, settings: Iterable[str] = ()) -> str:
+    """Return the name if everyone can download it, and without a value from `settings`."""
     name = image.partition("@")[0]
     first, slash, _ = name.partition("/")
     has_registry = slash and ("." in first or ":" in first or first == "localhost")
-    return name if not has_registry or first in PUBLIC_REGISTRIES else "from another registry"
+    if has_registry and first not in PUBLIC_REGISTRIES:
+        return OWN_IMAGE
+
+    def has(text: str, value: str) -> bool:  # as a whole word, so `1` is not in `postgres:16`
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(value)}(?![a-z0-9])", text, re.IGNORECASE))
+
+    without_version = re.sub(r":[^:/]*$", "", name)
+    used = [value for value in settings if value and has(name, value)]
+    if any(":" in value or has(without_version, value) for value in used):
+        return OWN_IMAGE
+    return without_version if used else name
 
 
 def without_details(reason: str) -> str:

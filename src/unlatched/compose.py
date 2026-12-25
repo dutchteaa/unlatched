@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from ipaddress import IPv4Interface
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -353,6 +354,16 @@ def is_an_address(name: str) -> bool:
     except OSError:
         return False
     return True
+
+
+def only_docker_knows(address: str) -> bool:
+    """Tell if this address only means something between containers, such as `http://notes:8000`.
+
+    A name with a dot can also be a public one that is in the compose file as an alias. At home,
+    the browser then goes to that place, as with every other server on the internet.
+    """
+    name = urlsplit(address).hostname or ""
+    return "." not in name or is_an_address(name)
 
 
 def _environment(name: str, original: dict, test_env: dict, replacements: dict) -> dict:

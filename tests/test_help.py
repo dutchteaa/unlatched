@@ -11,7 +11,7 @@ from conftest import CANARY, FakePerson
 
 from unlatched import sandbox
 from unlatched.compose import Change, private_values
-from unlatched.help import MAX_LINES, Facts, Private, help_text, image_name
+from unlatched.help import MAX_LINES, OWN_IMAGE, Facts, Private, help_text, image_name
 from unlatched.replay import TimeLimit
 from unlatched.run import CannotEnter, Options, _Test, run_app
 from unlatched.sandbox import SandboxError
@@ -139,13 +139,30 @@ def test_a_text_that_was_cut_off_does_not_end_with_a_part_of_a_secret():
         ("postgres:16", "postgres:16"),
         ("someone/notes:1.2", "someone/notes:1.2"),
         ("ghcr.io/someone/notes@sha256:abc", "ghcr.io/someone/notes"),
-        ("registry.zebra.example/notes:1", "from another registry"),
-        ("nas:5000/notes", "from another registry"),
-        ("localhost/notes", "from another registry"),
+        ("registry.zebra.example/notes:1", OWN_IMAGE),
+        ("nas:5000/notes", OWN_IMAGE),
+        ("localhost/notes", OWN_IMAGE),
     ],
 )
 def test_an_image_is_only_named_if_it_comes_from_a_public_registry(image, shown):
     assert image_name(image) == shown
+
+
+@pytest.mark.parametrize(
+    ("image", "value", "shown"),
+    [
+        ("ghcr.io/heron/diary:2", "ghcr.io/heron/diary:2", OWN_IMAGE),
+        ("ghcr.io/heron/diary:2", "heron", OWN_IMAGE),
+        ("Heron-wiki", "heron", OWN_IMAGE),
+        ("diary:2", "diary:2", OWN_IMAGE),
+        # Often only the version is a setting. The name helps, and we leave the version out.
+        ("ghcr.io/someone/notes:v1.2", "v1.2", "ghcr.io/someone/notes"),
+        ("postgres:16", "1", "postgres:16"),
+        ("postgres:16", "", "postgres:16"),
+    ],
+)
+def test_a_value_from_the_env_file_is_never_in_the_name_of_an_image(image, value, shown):
+    assert image_name(image, ["other", value]) == shown
 
 
 FACTS = Facts(
@@ -297,18 +314,20 @@ def try_to_get_in(monkeypatch, tmp_path):
     monkeypatch.setattr(_Test, "explain_crashes", lambda self: [])
     monkeypatch.setattr(sandbox, "versions", lambda: "unlatched 1, Docker 2")
     monkeypatch.setattr(sandbox, "image_digest", lambda image: "sha256:abc")
+    monkeypatch.setattr(sandbox, "was_downloaded", lambda image: "home" not in image)
 
-    def get_in(output, why="no login", interactive=False):
+    def get_in(output, why="no login", interactive=False, images=None, **more):
         Browser.why = why
         person = FakePerson(interactive=interactive)
         options = Options(login=("heron", "Walrus-9"), output=output)
-        images = {"web": ("giraffe-home-web", "sha256:123")}
+        images = images or {"web": ("giraffe-home-web", "sha256:123")}
         parts = SimpleNamespace(own=None, places={}, container_ports={}, way_out=lambda: None)
         parts.replayer = SimpleNamespace(limit=TimeLimit())
         private = [*private_values(COMPOSE), ("folder", "giraffe-home")]
         test = _Test(
             *(person, "0123456789ab", 4000, CANARY, options, [], [], images, parts),
             private=private,
+            **more,
         )
         test.changes = [Change("web", "volumes", "/home/giraffe is not mounted")]
         with contextlib.ExitStack() as stack:
@@ -329,6 +348,19 @@ def test_a_failed_login_leaves_a_file_that_can_be_shared(try_to_get_in, tmp_path
     assert "<login> has no <login>, but <our password> or <command>" in text
     assert "built with docker compose build, sha256:abc" in text
     assert "compose file: volumes" in text
+
+
+def test_the_name_of_an_image_of_someone_is_not_in_the_file(try_to_get_in, tmp_path):
+    names = ("smith-wiki", "ghcr.io/heron/diary", "home-made", "postgres:16")
+    images = {name: (name, name) for name in names}
+    with pytest.raises(SandboxError):
+        try_to_get_in(tmp_path, images=images, self_built={"smith-wiki"}, test_values=["heron"])
+    text = (tmp_path / "unlatched-help.md").read_text()
+    assert "postgres:16, sha256:abc" in text
+    assert "built with docker compose build, sha256:abc" in text
+    assert text.count(f"{OWN_IMAGE}, sha256:abc") == 2
+    for private_name in ("smith", "heron", "diary", "home-made"):
+        assert private_name not in text
 
 
 def test_a_person_who_takes_over_gets_the_file_too(try_to_get_in, tmp_path):

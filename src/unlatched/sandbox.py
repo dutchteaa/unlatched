@@ -188,6 +188,11 @@ def image_digest(image: str) -> str:
     return next((d.partition("@")[2] for d in found.get("RepoDigests") or []), found["Id"])
 
 
+def was_downloaded(image: str) -> bool:
+    """Tell if this image is from a registry. Newer versions of Docker can't always tell."""
+    return bool(json.loads(docker("image", "inspect", image))[0].get("RepoDigests"))
+
+
 # --- Reading the compose file -----------------------------------------------
 
 

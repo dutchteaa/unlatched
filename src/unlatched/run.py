@@ -17,6 +17,7 @@ from unlatched.automatic import AutomaticBrowser, SetupCode, StrangerCheck, find
 from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
 from unlatched.compose import (
+    HTTPS_PORTS,
     Change,
     ComposeError,
     RealAddress,
@@ -30,6 +31,7 @@ from unlatched.compose import (
     find_real_addresses,
     local_places,
     one_line,
+    only_docker_knows,
     other_ports,
     own_names,
     own_ports,
@@ -37,7 +39,7 @@ from unlatched.compose import (
     published_ports,
     untested_ports,
 )
-from unlatched.help import NAME, Facts, Private, help_text, image_name, without_details
+from unlatched.help import NAME, OWN_IMAGE, Facts, Private, help_text, image_name, without_details
 from unlatched.record import (
     AFTER_LOGOUT,
     BEFORE_LOGIN,
@@ -179,6 +181,8 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *(person, run_id, port, canary, options, logins, own_names(compose), images, parts),
             private=private,
             copies=built.copies,
+            self_built={n for n, s in parsed.project["services"].items() if s.get("build")},
+            test_values=parsed.test_env.values(),
         )
         report = test.run(compose_file, preview, started)
         finished = True
@@ -231,6 +235,8 @@ class Parts:
     The automatic browser can use all of them, because its container has a localhost of its own.
     """
 
+    on_https: list[str] | None = None  # the answer of `https`, once we asked
+
     def __init__(
         self, run_id: str, port: int, project: dict, entry: tuple[str, int], settings: str
     ):
@@ -270,15 +276,18 @@ class Parts:
         parts = {self.entry: "/", **{self.places[h]: f"http://{h}/" for h in self.ready}}
         answers = {part: self.replayer.get(address, []) for part, address in parts.items()}
         places = {self.url.removeprefix("http://"): self.entry, **self.places}
-        return [
+        self.on_https = [
             host
             for host, container in places.items()
             if (answer := answers.get(container)) and answer.header(HTTPS_HEADER)
         ]
+        return self.on_https
 
     def link(self, host: str) -> str:
         """Write this address the way the app itself uses it."""
-        return f"{'https' if host in self.https() else 'http'}://{host}"
+        # After the test we can't ask anymore: the proxy can be gone, and the report is worth more.
+        on_https = self.https() if self.on_https is None else self.on_https
+        return f"{'https' if host in on_https else 'http'}://{host}"
 
     @property
     def others(self) -> dict[str, tuple[str, int]]:
@@ -356,6 +365,8 @@ class _Test:
         *,
         private=(),
         copies=(),
+        self_built=(),
+        test_values=(),
     ):
         self.person = person
         self.run_id = run_id
@@ -367,6 +378,8 @@ class _Test:
         self.images = images  # by service
         self.parts = parts
         self.private = private  # what must not be in the help file, with a name for each value
+        self.self_built = self_built  # services with `build:` in the compose file
+        self.test_values = test_values  # from --env-file
         self.copies = copies  # the user's own files that the app can see
         self.changes: list[Change] = []  # what is different from the compose file
         self.explained: list[str] = []  # parts that stopped, and the user knows it
@@ -440,7 +453,7 @@ class _Test:
             crashed = []
             with limit.keep_results():
                 crashed = self.explain_crashes()
-            if visitor.not_reached:
+            if any(map(only_docker_knows, visitor.not_reached)):
                 limit.missed(CONTAINER)
             if self.has_stopped():
                 self.person.show(f"\nCareful: the test stopped early. {limit.error}")
@@ -575,13 +588,15 @@ class _Test:
                 files=[copy.source.read_text(errors="replace") for copy in self.copies],
                 ours=[browser.config["address"]],
             )
-            images = [
-                (
-                    "built with docker compose build" if shown != image else image_name(image),
-                    sandbox.image_digest(image),
-                )
-                for shown, image in self.images.values()
-            ]
+            images = []
+            for service, (shown, image) in self.images.items():
+                if service in self.self_built or shown != image:
+                    name = "built with docker compose build"
+                elif sandbox.was_downloaded(image):
+                    name = image_name(image, self.test_values)
+                else:
+                    name = OWN_IMAGE
+                images.append((name, sandbox.image_digest(image)))
             changed = sorted({change.key for change in self.changes})
             facts = Facts(sandbox.versions(), images, changed)
             text = help_text(facts, why, browser.steps, private)
@@ -897,6 +912,15 @@ def _choose_entry(person: Person, project: dict, options: Options) -> tuple[str,
         "Can't tell which part of the app to open. Choose it with --service and --port."
         + (f" Found: {names}." if names else "")
     )
+    if not person.interactive:
+        # Port 443 is often a proxy in front of the app. It can also be the app itself, so a person
+        # may choose, and a script can read here what we did.
+        plain = [c for c in candidates if c[1] not in HTTPS_PORTS]
+        if len(plain) == 1:
+            name, port = plain[0]
+            person.show(f"\nOpening {name} on port {port}. Found: {names}.")
+            person.show("If that is not the app, choose with --service and --port.")
+            return plain[0]
     if not candidates or not person.interactive:
         raise unclear
     person.show("\nWhich one do you open in the browser?")
