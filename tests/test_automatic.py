@@ -2045,7 +2045,8 @@ SMALL_PAGE = '''<p>No backups yet. Status: unknown. Too many rules. Try again la
 
 class Handler(Handler):
     def do_GET(self):
-        if self.path != "/logout" and self.user() not in (None, "unlatched"):
+        # The sign-up page suggests the name "owner", so that is the first account.
+        if self.path != "/logout" and self.user() not in (None, "owner"):
             self.answer(SMALL_PAGE)
         else:
             super().do_GET()
