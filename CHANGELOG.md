@@ -4,6 +4,7 @@
 
 - An app that stops answering, keeps returning errors, or starts refusing everything during the test no longer ends with "Nothing found". The report now marks the test as not complete (exit code `2`, unless something was found).
 - A lost answer or server error (`429` or `5xx`) no longer counts as a closed page, no longer causes a false "confirmed" finding, and makes a login or sign-up check say "not tested" instead of "refused".
+- An app that limits the number of requests, or shows an error or a message after a wrong login, is no longer reported as open to strangers.
 - Pages, folder listings, and well-known addresses that are packed in a way unlatched can't unpack now mark the test as not complete.
 - A public page that changes on every request is no longer reported as a session that still works after logging out, and pages whose login already ended before logout no longer count for the logout check.
 - Apps with `upgrade-insecure-requests` in a `<meta>` tag are now tested completely.

@@ -48,6 +48,8 @@ The automatic browser tries this, in this order:
 
 - Some apps want a new password right after the first login, or also a new name. Choose them, and use only those from then on, because the old ones don't work anymore.
 - **Are we in?** Compare the start page with what a new visitor gets. Keep that visit out of the recording.
+- An error (no answer, `429`, `5xx`) on our page or on the visitor's is no proof that we are in, and neither is an empty page or a short message on ours. It is also no proof that we are out. Then wait and compare again, and otherwise say that we can't tell.
+- `open()` in `browser.py` waits for a `429`, `502` or `503`, and follows `Retry-After`, up to 60 seconds in total for each visitor.
 - Some start pages are the same for everyone. Then compare the page where the login brought us, and be more careful there: a page about a wrong password can also look different for a visitor. In step 7, that would be a false alarm.
 - A page with a password field is a login page, unless you can also log out there. Then the field is for something else, such as a new email address.
 
@@ -259,7 +261,7 @@ The automatic browser does this with new cookies. It signs up before the logout,
 - **Sign-up:** making the first account is how many apps are set up. Only if a second visitor can make one too, it is a finding. Always **review**, because many apps are meant to work that way.
 - **Well-known logins**, such as `admin` / `admin`: **confirmed** if one still works after the setup. If the app made us choose a new password first, it doesn't work anymore, and that is how it should be.
 
-The stranger never uses our own name, password or setup code. With those it could end up in our account and look like someone new. If a login works, also try a made-up one: an app that accepts every login has open sign-up, not a well-known login. After a `429` or `5xx` (including on the login page), a login doesn't count as tried and sign-up is `"not tested: the app answered with an error"`.
+The stranger never uses our own name, password or setup code. With those it could end up in our account and look like someone new. If a login works, also try a made-up one: an app that accepts every login has open sign-up, not a well-known login. After a `429` or `5xx` on the form, or on a page that still gives one after waiting, a login doesn't count as tried and sign-up is `"not tested: the app answered with an error"`.
 
 ### 5. Another account
 
