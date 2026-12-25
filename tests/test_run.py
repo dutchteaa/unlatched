@@ -12,7 +12,7 @@ from conftest import TINY, FakePerson, docker_objects, eventually
 
 from unlatched import run, sandbox
 from unlatched.cli import _stoppable
-from unlatched.compose import RealAddress, one_line
+from unlatched.compose import ComposeError, RealAddress, one_line
 from unlatched.run import Options, run_app
 from unlatched.sandbox import Parsed, SandboxError
 
@@ -201,3 +201,24 @@ def test_text_is_on_one_line_everywhere(text, shown):
 
     assert one_line(text) == shown
     assert help.one_line is report.one_line is compose.one_line
+
+
+PORTS = {
+    "app": {"ports": [{"published": "3000", "target": 3000}]},
+    "front": {"ports": [{"published": "443", "target": 443}]},
+}
+
+
+def test_a_script_gets_the_only_port_with_plain_http():
+    person = FakePerson(interactive=False)
+    assert run._choose_entry(person, {"services": PORTS}, Options()) == ("app", 3000)
+    # It can be the wrong one, so say what the others are.
+    assert "front on port 443" in person.screen and "--service" in person.screen
+    two = {**PORTS, "admin": {"ports": [{"published": "8080", "target": 8080}]}}
+    with pytest.raises(ComposeError, match="Can't tell which part"):
+        run._choose_entry(person, {"services": two}, Options())
+
+
+def test_a_person_still_chooses_if_the_app_can_be_the_one_with_https():
+    person = FakePerson(answers=["2"])
+    assert run._choose_entry(person, {"services": PORTS}, Options()) == ("front", 443)

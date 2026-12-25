@@ -17,6 +17,7 @@ from unlatched.automatic import AutomaticBrowser, SetupCode, StrangerCheck, find
 from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
 from unlatched.compose import (
+    HTTPS_PORTS,
     Change,
     ComposeError,
     RealAddress,
@@ -30,8 +31,8 @@ from unlatched.compose import (
     find_real_addresses,
     local_places,
     one_line,
-    other_ports,
     only_docker_knows,
+    other_ports,
     own_names,
     own_ports,
     private_values,
@@ -898,6 +899,15 @@ def _choose_entry(person: Person, project: dict, options: Options) -> tuple[str,
         "Can't tell which part of the app to open. Choose it with --service and --port."
         + (f" Found: {names}." if names else "")
     )
+    if not person.interactive:
+        # Port 443 is often a proxy in front of the app. It can also be the app itself, so a person
+        # may choose, and a script can read here what we did.
+        plain = [c for c in candidates if c[1] not in HTTPS_PORTS]
+        if len(plain) == 1:
+            name, port = plain[0]
+            person.show(f"\nOpening {name} on port {port}. Found: {names}.")
+            person.show("If that is not the app, choose with --service and --port.")
+            return plain[0]
     if not candidates or not person.interactive:
         raise unclear
     person.show("\nWhich one do you open in the browser?")
