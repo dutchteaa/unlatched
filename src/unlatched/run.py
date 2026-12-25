@@ -233,6 +233,8 @@ class Parts:
     The automatic browser can use all of them, because its container has a localhost of its own.
     """
 
+    on_https: list[str] | None = None  # the answer of `https`, once we asked
+
     def __init__(
         self, run_id: str, port: int, project: dict, entry: tuple[str, int], settings: str
     ):
@@ -272,15 +274,18 @@ class Parts:
         parts = {self.entry: "/", **{self.places[h]: f"http://{h}/" for h in self.ready}}
         answers = {part: self.replayer.get(address, []) for part, address in parts.items()}
         places = {self.url.removeprefix("http://"): self.entry, **self.places}
-        return [
+        self.on_https = [
             host
             for host, container in places.items()
             if (answer := answers.get(container)) and answer.header(HTTPS_HEADER)
         ]
+        return self.on_https
 
     def link(self, host: str) -> str:
         """Write this address the way the app itself uses it."""
-        return f"{'https' if host in self.https() else 'http'}://{host}"
+        # After the test we can't ask anymore: the proxy can be gone, and the report is worth more.
+        on_https = self.https() if self.on_https is None else self.on_https
+        return f"{'https' if host in on_https else 'http'}://{host}"
 
     @property
     def others(self) -> dict[str, tuple[str, int]]:

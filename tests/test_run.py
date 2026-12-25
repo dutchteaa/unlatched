@@ -222,3 +222,17 @@ def test_a_script_gets_the_only_port_with_plain_http():
 def test_a_person_still_chooses_if_the_app_can_be_the_one_with_https():
     person = FakePerson(answers=["2"])
     assert run._choose_entry(person, {"services": PORTS}, Options()) == ("front", 443)
+
+
+def test_the_last_messages_need_no_answer_from_the_app(monkeypatch):
+    # With --keep, they come after the report. An error there would lose it.
+    monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
+    monkeypatch.setattr(run, "find_own_address", lambda *args: "localhost:3000")
+    parts = run.Parts("0123456789ab", 4000, {"services": PORTS}, ("app", 3000), "")
+    answer = SimpleNamespace(header=lambda name: "1")
+    monkeypatch.setattr(parts.replayer, "get", lambda *args: answer)
+    assert "localhost:3000" in parts.https()
+    parts.replayer.limit.stop("the proxy stopped")
+    parts.replayer.limit.error = SandboxError("gone")
+    monkeypatch.undo()
+    assert parts.link("localhost:3000") == "https://localhost:3000"
