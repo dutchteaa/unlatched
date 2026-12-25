@@ -524,6 +524,33 @@ def test_an_old_session_stays_a_finding_if_strangers_get_no_answer(web, answer):
     assert check_after_logout(replayer, first, [LOGOUT]).still_open == ["/notes/1"]
 
 
+@pytest.mark.parametrize("answer", NOTHING)
+@pytest.mark.parametrize("for_good", [True, False])
+def test_an_app_that_stops_between_the_headers_is_noticed(
+    web, tight_run, monkeypatch, answer, for_good
+):
+    def stops(*args, real=run.check_login_headers, **options):
+        me = web.pages["/me"]
+
+        def last_page(request):
+            if "X-Forwarded-For" not in request.headers:
+                return me(request)
+            if for_good:
+                web.pages, web.default = {}, answer
+            return answer
+
+        web.pages["/me"] = last_page
+        result = real(*args, **options)
+        assert (result.tried, result.unanswered) == (1, 1)
+        return result
+
+    monkeypatch.setattr(run, "check_login_headers", stops)
+    report = tight_run(False)
+    assert report.not_complete == [APP_SILENT] * for_good
+    assert (report.login_by_header == "not accepted") != for_good
+    assert Check.LOCAL_HEADER not in report.closed  # one page was never tested
+
+
 # --- A login that ends by itself --------------------------------------------
 
 
