@@ -80,6 +80,7 @@ PROXY_STOPPED = "the proxy of the sandbox stopped (a very large upload can cause
 UNREADABLE = "some pages are packed in a way that we can't open, so our text can be in them"
 LOGIN_ENDED = "the login already stopped working before the logout"
 APP_SILENT = "the app stopped answering during the test"
+APP_REFUSES = "the app started to refuse everything during the test"
 # We ask for pages that are not packed, but some apps don't listen. Of these we only open the first
 # two, and never two at once. Other words here, such as `utf-8`, are mistakes, and mean nothing.
 PACKERS = {"gzip", "deflate", "x-gzip", "x-deflate", "compress", "x-compress"}
@@ -518,8 +519,10 @@ class LoggedOutCheck:
     results: list[Result] = field(default_factory=list)
     protected: list[Protected] = field(default_factory=list)
     private: list[Private] = field(default_factory=list)
-    # What we asked without a login and did not get: the address and the headers.
+    # What we asked without a login: the address and the headers. First what we did not get, and
+    # then pages for visitors, such as the login page.
     refused: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
+    for_visitors: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
     skipped: Counter = field(default_factory=Counter)
     session_ended: bool = False
 
@@ -543,6 +546,7 @@ def check_logged_out(
 
     with replayer.limit.keep_results():
         pages = _KnownPages(replayer, before)
+        report.for_visitors = pages.for_visitors
         for phase, exchanges in recorded.items():
             if phase.account is None:
                 continue
@@ -655,6 +659,18 @@ def check_still_there(replayer: Replayer, first: LoggedOutCheck) -> None:
             replayer.limit.missed(APP_SILENT)
 
 
+def check_not_banned(replayer: Replayer, first: LoggedOutCheck) -> None:
+    """Look if visitors can still open the pages that are for them.
+
+    Some apps refuse everything from an address that asks for too much, or that tries too many
+    passwords. Then all other pages look closed too.
+    """
+    with replayer.limit.keep_results():
+        answers = [replayer.get(*request) for request in (first.for_visitors * 2)[:5]]
+        if answers and all(answer and answer.status == 403 for answer in answers):
+            replayer.limit.missed(APP_REFUSES)
+
+
 def before_login(recorded: Recorded) -> list[Exchange]:
     return [e for phase, group in recorded.items() if phase.name == BEFORE_LOGIN for e in group]
 
@@ -730,7 +746,8 @@ class _KnownPages:
     def __init__(self, replayer: Replayer, before: list[Exchange]):
         self.replayer = replayer
         self.cache: dict[tuple[str, str], list[Answer]] = {}
-        self.login_pages = []
+        self.login_pages: list[list[Answer]] = []
+        self.for_visitors = []  # the address and headers of these pages, if they really are open
         for path, exchange in {e.path: e for e in before}.items():
             kind = dict((n.lower(), v) for n, v in exchange.response_headers).get(
                 "content-type", ""
@@ -738,7 +755,8 @@ class _KnownPages:
             is_page = exchange.method == "GET" and exchange.status == 200 and "html" in kind
             if is_page and len(self.login_pages) < 5:
                 headers = without_login(exchange, [])
-                self._add(self.login_pages, [path, path], headers)
+                if self._add(self.login_pages, [path, path], headers):
+                    self.for_visitors.append((path, headers))
                 # Some login pages have the address you came from in them, in code. Asking for two
                 # made-up addresses shows which part that is, so we can ignore exactly that part.
                 more = path + ("&" if "?" in path else "?")
@@ -756,10 +774,12 @@ class _KnownPages:
             self._add(self.cache[key], made_up, headers)
         return [*self.login_pages, *self.cache[key]]
 
-    def _add(self, pages: list, paths: list[str], headers: list) -> None:
+    def _add(self, pages: list, paths: list[str], headers: list) -> bool:
+        """Request these and keep the answers. Return True if everyone can open them."""
         answers = [self.replayer.get(path, headers) for path in paths]
         if None not in answers:
             pages.append(answers)
+        return all(answer and answer.ok for answer in answers)
 
 
 # --- Check 2: open folder listings ------------------------------------------

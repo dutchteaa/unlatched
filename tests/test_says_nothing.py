@@ -15,6 +15,7 @@ from unlatched.classify import Verdict
 from unlatched.compare import Check
 from unlatched.record import Exchange
 from unlatched.replay import (
+    APP_REFUSES,
     APP_SILENT,
     UNREADABLE,
     Replayer,
@@ -22,6 +23,7 @@ from unlatched.replay import (
     check_listings,
     check_logged_out,
     check_login_headers,
+    check_not_banned,
     check_other_account,
     check_still_there,
     check_well_known,
@@ -246,6 +248,35 @@ def test_an_app_that_only_sends_visitors_to_its_login_can_stop_too(web):
     assert replayer.limit.not_complete == [APP_SILENT]
 
 
+HTML = {"started": 1.0, "response_headers": [("Content-Type", "text/html")]}
+BANNED = 403, {}, "too many wrong passwords"
+
+
+def test_an_app_that_refuses_everyone_from_some_moment_is_noticed(web):
+    # Many apps do this to an address that asks for too much, or tries too many passwords.
+    web.pages |= {"/login": "<h1>Log in</h1>", "/join": "<h1>Sign up</h1>"}
+    replayer = Replayer(web.url, SECRET, pause=0)
+    before = [get("/login", **HTML), get("/join", **HTML)]
+    first = check_logged_out(
+        replayer, {BEFORE: before, ALICE: [get("/", COOKIE)]}, canary=CANARY, started=time.time()
+    )
+    web.pages["/join"] = BANNED  # only this page is closed now
+    check_not_banned(replayer, first)
+    assert replayer.limit.not_complete == []
+    web.pages, web.default = {}, BANNED
+    check_not_banned(replayer, first)
+    assert replayer.limit.not_complete == [APP_REFUSES]
+
+
+def test_a_page_that_was_never_open_does_not_count(web):
+    web.pages["/login"] = BANNED
+    replayer = Replayer(web.url, SECRET, pause=0)
+    recorded = {BEFORE: [get("/login", **HTML)], ALICE: [get("/", COOKIE)]}
+    first = check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
+    check_not_banned(replayer, first)
+    assert replayer.limit.not_complete == []
+
+
 # --- Our text in the address ------------------------------------------------
 
 SEARCH = f"/search?q={CANARY}"
@@ -415,7 +446,9 @@ def tight_run(web, whole_run, monkeypatch):  # noqa: F811
                 done |= {"sign_up": "", "no_sign_up": REFUSED_SIGN_UP}
             return done
 
-        web.pages = {"/note": private, "/me": private}
+        web.pages = {"/note": private, "/me": private, "/": "<h1>Log in</h1>"}
+        opened = whole_run.recording.split()[ALICE]
+        whole_run.recording.split = lambda: {BEFORE: [get("/", **HTML)], ALICE: opened}
         monkeypatch.setattr(FakeBrowser, "do", do)
         return whole_run()[0]
 
@@ -477,3 +510,12 @@ def test_a_login_that_works_until_the_logout_is_tested(web):
     web.pages = dict.fromkeys(web.pages, REFUSED)
     logout = check_after_logout(replayer, first, [LOGOUT])
     assert (logout.tested, logout.still_open, logout.not_tested) == (2, [], None)
+
+
+@pytest.mark.parametrize("stops", ["second", "leave", "stranger"])
+def test_an_app_that_bans_us_is_never_a_clean_result(tight_run, stops):
+    report = tight_run(True, stops, BANNED)
+    assert report.not_complete == [APP_REFUSES] and report.incomplete
+    assert [f.check for f in report.findings] == [Check.SIGN_UP]
+    assert report.login_by_header.startswith("not tested")
+    assert not report.closed & {Check.LOGIN, Check.LOGIN_HEADER, Check.LOCAL_HEADER}

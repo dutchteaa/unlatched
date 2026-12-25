@@ -56,7 +56,9 @@ from unlatched.record import (
     what_is_missing,
 )
 from unlatched.replay import (
+    APP_REFUSES,
     APP_SILENT,
+    LoginHeaderCheck,
     LogoutCheck,
     OtherAccountCheck,
     Replayer,
@@ -66,6 +68,7 @@ from unlatched.replay import (
     check_listings,
     check_logged_out,
     check_login_headers,
+    check_not_banned,
     check_other_account,
     check_still_there,
     check_well_known,
@@ -466,8 +469,13 @@ class _Test:
             )
             if not login_headers.tried:  # otherwise the app answered until the end
                 check_still_there(replayer, logged_out)
-            if APP_SILENT in limit.not_complete and not (stranger.login or stranger.no_login):
-                stranger = replace(stranger, no_login=NOT_TESTED + APP_SILENT)
+            check_not_banned(replayer, logged_out)
+            # Then a login or a header that did not work was not really refused.
+            for reason in sorted({APP_SILENT, APP_REFUSES}.intersection(limit.not_complete)):
+                if not (stranger.login or stranger.no_login):
+                    stranger = replace(stranger, no_login=NOT_TESTED + reason)
+                if not (login_headers.user or login_headers.place or login_headers.not_tested):
+                    login_headers = LoginHeaderCheck(not_tested=reason)
             looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
             contacted = Contacted(looked_up, visitor.contacted)
             crashed = []
