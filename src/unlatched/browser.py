@@ -711,7 +711,7 @@ class Visitor:
         return clicked
 
     def passwords(self, page=None) -> int:
-        return len(self.password_fields(page, in_frames=True))
+        return len(self.password_fields(page, in_frames=self.login_in_frame))
 
     def here(self) -> str:
         """Return the address of this page, without the host if it is in the part that we open."""
@@ -750,7 +750,7 @@ class Visitor:
             first = None
         for info, field in fields:
             kind, name = info["kind"], info["name"].lower()
-            if not info["visible"] or info["search"] or CAPTCHA_FIELD.search(name):
+            if not info["visible"] or info["search"] or self.is_captcha(info):
                 continue
             with suppress(Exception):
                 if info is first:
@@ -887,7 +887,7 @@ class Visitor:
 
     def form_with_password(self):
         """Return the form around the password field, or the page if there is no form."""
-        for scope in (self.page, *self.own_frames()):
+        for scope in (self.page, *(self.own_frames() if self.login_in_frame else ())):
             for index in range(scope.locator("form").count()):
                 form = scope.locator("form").nth(index)
                 if self.password_fields(form):
@@ -1199,11 +1199,15 @@ class Visitor:
 
     def has_captcha(self) -> bool:
         """Tell if this page has a captcha. Never try to solve one."""
-        if any(info["visible"] and CAPTCHA_FIELD.search(info["name"]) for info, _ in self.fields()):
+        if any(info["visible"] and self.is_captcha(info) for info, _ in self.fields()):
             return True
         with suppress(Exception):
             return bool(self.page.evaluate(HAS_CAPTCHA))
         return False
+
+    def is_captcha(self, info: dict) -> bool:
+        """Tell if this field wants an answer. "I am not a robot" is only a box to tick."""
+        return info["kind"] != "checkbox" and bool(CAPTCHA_FIELD.search(info["name"]))
 
     def check_verify_email(self, before_url: str, before_lines: list[str]):
         """Notice when a submitted form leads to an email-verification or sign-in-link message."""
@@ -1358,7 +1362,7 @@ class Visitor:
         return found
 
     def asks_new_password(self) -> bool:
-        fields = self.password_fields(in_frames=True)
+        fields = self.password_fields(in_frames=self.login_in_frame)
         return len(fields) > 1 or any(NEW_PASSWORD.search(info["name"]) for info, _ in fields)
 
     changed = None  # the account that we had to give a new password
@@ -1432,16 +1436,44 @@ class Visitor:
         body = self.look(self.page)[1]
         return not has_login_link and bool(LOG_IN.search(body)) and not NOT_LOGIN_FORM.search(body)
 
+    # Frames only count if the login form itself is in one. Any page can have a frame with a
+    # password field, for example to open a locked note.
+    login_in_frame = False
+    other_login = None  # the page with a login that isn't a normal form, if there is no other one
+
+    def look_in_frames(self):
+        in_frame = not self.password_fields() and self.password_fields(in_frames=True)
+        self.login_in_frame = bool(in_frame)
+
+    def has_other_login(self) -> bool:
+        """Tell if this page has a login form in a frame, or one that asks for the name first."""
+        return bool(self.password_fields(in_frames=True)) or self.has_login_step()
+
     def go_to_login(self) -> bool:
+        if self.other_login and self.open(self.other_login) and self.has_other_login():
+            return True
         self.open("/")
-        if self.passwords() or self.has_login_step():
+        if self.passwords():
             return True
+        # A normal form is the best one, so look everywhere for that first. A form that only asks
+        # for a name or an email can also be there to join a waiting list.
+        others = [self.here()] if self.has_other_login() else []
         found = self.find(LOG_IN, avoid=OTHER_LOGIN)
-        if found and self.click(found[1]) and any(i["visible"] for i, _ in self.fields()):
-            return True
-        return any(
-            self.open(path) and (self.passwords() or self.has_login_step()) for path in LOGIN_PATHS
-        )
+        if found and self.click(found[1]):
+            self.look_in_frames()
+            if self.passwords() or any(i["visible"] for i, _ in self.fields()):
+                return True
+        for path in LOGIN_PATHS:
+            if self.open(path):
+                if self.passwords():
+                    return True
+                if self.has_other_login():
+                    others.append(self.here())
+        if not others or not self.open(others[0]):
+            return False
+        self.other_login = others[0]
+        self.look_in_frames()
+        return True
 
     tried_sign_up = False
 
@@ -1786,6 +1818,7 @@ class Visitor:
         other.endless, other.contacted = self.endless, self.contacted
         other.https, other.not_loaded = self.https, self.not_loaded
         other.not_reached = self.not_reached
+        other.other_login, other.login_in_frame = self.other_login, self.login_in_frame
         other.deadline = time.monotonic() + 90
         return other
 

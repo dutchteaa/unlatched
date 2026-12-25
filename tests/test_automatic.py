@@ -1325,6 +1325,8 @@ def test_verify_email_hint_never_skips_second_sign_up_try():
         # Normal sign-up and setup fields are not a captcha.
         ([field("username"), field("email", "email"), field("password", "password")], False, False),
         ([field("age", "number"), field("setup_token")], False, False),
+        # Only a box to tick. That is no puzzle.
+        ([field("human I am not a robot", "checkbox")], False, False),
     ],
 )
 def test_captcha_is_detected_and_normal_forms_are_not(fields, widget, expected):
@@ -1346,6 +1348,20 @@ def test_fill_leaves_captcha_field_empty():
     visitor.fields = lambda root: [(info, control(info["name"])) for info in infos]
     visitor.fill(None, "text")
     assert filled == {"user": "me", "password": "p"}
+
+
+def test_an_ordinary_box_about_robots_is_ticked():
+    ticked = []
+    visitor = object.__new__(browser.Visitor)
+    visitor.setup_code, visitor.taken = "", set()
+    robot = field("human I am not a robot", "checkbox", required=True, checked=False)
+    news = field("news Send me news", "checkbox", required=False, checked=False)
+    visitor.fields = lambda root: [
+        (info, SimpleNamespace(check=lambda force, name=info["name"]: ticked.append(name)))
+        for info in (robot, news)
+    ]
+    visitor.fill(None, "text")
+    assert ticked == ["human I am not a robot"]
 
 
 @pytest.mark.parametrize("accepted", [True, False])
@@ -1695,6 +1711,67 @@ def test_go_to_login_finds_a_two_step_page_and_ignores_a_newsletter():
     assert visitor.go_to_login() is False
 
 
+def site(pages, clicks=None):
+    """A visitor of an app with these pages. `clicks`: where each of the buttons leads to."""
+    visitor, clicks = page_with(), clicks or {}
+
+    def open_page(address):
+        empty = {"title": "Not found", "fields": [], "controls": [], "framed": []}
+        page = empty | pages.get(address, {})
+        words = " ".join([page["title"], *(info["label"] for info in page["controls"])])
+        visitor.page = SimpleNamespace(url=visitor.base + address, title=lambda: page["title"])
+        visitor.page.frames = [visitor.page, SimpleNamespace(url=visitor.base + "/frame")]
+        visitor.look = lambda _: (address, words)
+        visitor.controls = lambda root=None: [(info, info["label"]) for info in page["controls"]]
+        visitor.fields = lambda root=None: [
+            (info, None) for info in page["framed" if root in visitor.page.frames[1:] else "fields"]
+        ]
+        return address in pages
+
+    visitor.open = open_page
+    visitor.click = lambda label: open_page(clicks.get(label, "/gone")) or True
+    return visitor
+
+
+ASKS_NAME = {"title": "Sign in", "fields": [field("user")], "controls": [control("Next", True)]}
+WAITING_LIST = {
+    "title": "Notes",
+    "fields": [field("email", "email")],
+    "controls": [control("Request access", True), control("Log in")],
+}
+FORM = {"title": "Notes", "fields": [field("user"), field("password", "password")]}
+
+
+@pytest.mark.parametrize(
+    ("pages", "clicks", "where", "in_frame"),
+    [
+        # A form for a waiting list, and a button that opens the real login.
+        ({"/": WAITING_LIST, "/dialog": FORM}, {"Log in": "/dialog"}, "/dialog", False),
+        # The first page only asks for a name, but there is a normal form too.
+        ({"/": ASKS_NAME, "/admin": FORM}, {}, "/admin", False),
+        ({"/login": ASKS_NAME, "/admin": FORM}, {}, "/admin", False),
+        ({"/": {"framed": [field("pin", "password")]}, "/login": FORM}, {}, "/login", False),
+        # Without a normal form.
+        ({"/": ASKS_NAME}, {}, "/", False),
+        ({"/": {}, "/signin": ASKS_NAME}, {}, "/signin", False),
+        ({"/": {}, "/login": {"framed": [field("password", "password")]}}, {}, "/login", True),
+        (
+            {"/": {"controls": [control("Log in")]}, "/a": {"framed": FORM["fields"]}},
+            {"Log in": "/a"},
+            "/a",
+            True,
+        ),
+        ({"/": {}}, {}, None, False),
+    ],
+)
+def test_a_normal_login_form_comes_first(pages, clicks, where, in_frame):
+    visitor = site(pages, clicks)
+    for _ in range(2):  # the second time, it knows the way
+        assert visitor.go_to_login() is bool(where)
+        assert not where or visitor.here() == where
+        assert visitor.login_in_frame is in_frame
+
+
 def test_a_two_step_login_submits_both_steps_and_stops_if_step_two_never_appears():
     visitor = FakePages(form("user"), form("password"))
     assert visitor.log_in("alice@example.com", "secret")
@@ -1766,6 +1843,13 @@ def test_login_form_in_own_iframe_is_found_and_foreign_frames_are_ignored():
 
     visitor.fields = fake_fields
     assert visitor.own_frames() == [own_frame]
+    # As long as the login itself is not in a frame, a field there says nothing.
+    visitor.find = lambda *_, **__: None
+    assert visitor.passwords() == 0
+    assert not visitor.wants_password()
+    assert visitor.form_with_password() == top.body
+    visitor.look_in_frames()
+    assert visitor.wants_password()
     assert visitor.passwords() == 1
     assert visitor.form_with_password() == own_form
     # A same-origin iframe without a <form> falls back to that frame's body.
