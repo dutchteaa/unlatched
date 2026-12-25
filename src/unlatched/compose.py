@@ -11,7 +11,7 @@ import re
 import socket
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
-from ipaddress import IPv4Interface
+from ipaddress import IPv4Interface, IPv6Address
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -346,12 +346,21 @@ def _gives_power(key: str, value) -> bool:
 
 
 def is_an_address(name: str) -> bool:
-    """Tell if Linux reads this name as an address, such as `127.1` or `2886795265`."""
-    if "localhost" in name.lower().split("."):  # also `localhost.localdomain`
+    """Tell if Linux reads this name as an address, such as `127.1`, `2886795265` or `[::1]`."""
+    host = name.rstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if "localhost" in host.lower().split("."):  # also `localhost.localdomain`
         return True
     try:
-        socket.inet_aton(name)
+        socket.inet_aton(host)
+        return True
     except OSError:
+        pass
+    try:
+        # IPv6 addresses can carry a zone id after `%`, such as `fe80::1%25eth0`.
+        IPv6Address(host.partition("%")[0])
+    except ValueError:
         return False
     return True
 
@@ -362,7 +371,8 @@ def only_docker_knows(address: str) -> bool:
     A name with a dot can also be a public one that is in the compose file as an alias. At home,
     the browser then goes to that place, as with every other server on the internet.
     """
-    name = urlsplit(address).hostname or ""
+    # A trailing dot (`notes.`) is the DNS root, not a public domain.
+    name = (urlsplit(address).hostname or "").strip(".")
     return "." not in name or is_an_address(name)
 
 
