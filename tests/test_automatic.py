@@ -1814,6 +1814,33 @@ def test_a_slow_page_gets_its_time():
     assert visitor.waited < 5000
 
 
+@pytest.mark.parametrize(("dynamic", "waits"), [(False, False), (True, True)])
+def test_a_static_empty_page_does_not_wait_for_scripts_that_are_not_there(dynamic, waits):
+    # After a refused login on `02-popup`, GET /login returns a plain-text 401 with no scripts.
+    visitor = Unsteady({"/login": ("Unauthorized", "Unauthorized")}, ours=[401], theirs=[401])
+    visitor.to_click = 0
+    visitor.page.evaluate = lambda script: dynamic
+    new_context = visitor.new_context
+
+    def context_with_eval():
+        ctx = new_context()
+        new_page = ctx.new_page
+
+        def page_with_eval():
+            page = new_page()
+            page.evaluate = lambda script: dynamic
+            return page
+
+        ctx.new_page = page_with_eval
+        return ctx
+
+    visitor.new_context = context_with_eval
+    assert visitor.logged_in("/login") is False
+    assert bool(visitor.waited) is waits
+    if waits:
+        assert visitor.waited >= 20_000
+
+
 class Answers:
     """A page of the browser that gets these answers, one after another."""
 

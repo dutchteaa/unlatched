@@ -1118,8 +1118,26 @@ class Visitor:
         """Count what you can click on or fill in."""
         return sum(info["visible"] for info, _ in [*self.controls(page), *self.fields(page)])
 
+    def can_load_more(self, page) -> bool:
+        """Tell if this page has scripts, frames or a refresh tag that can still change it.
+
+        A static answer such as a plain-text 401 can never fill itself in by waiting.
+        """
+        if not hasattr(page, "evaluate"):
+            return True
+        with suppress(Exception):
+            return bool(
+                page.evaluate(
+                    "() => !!document.querySelector("
+                    "'script, meta[http-equiv=refresh i], iframe, [onload]')"
+                )
+            )
+        return True
+
     def wait_for_content(self, page):
         """Some pages are empty at first, until a slow part of the app has answered."""
+        if not self.can_load_more(page):
+            return
         for _ in range(20):
             if self.count_shown(page) or not self.is_small(page):
                 break
