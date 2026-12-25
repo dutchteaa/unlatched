@@ -4,7 +4,7 @@ Status: built. `CLAUDE.md` describes how it works now, under check 6.
 
 Different from this plan:
 
-- Other ports: check 6 now also takes a quick look at the 13 fixed addresses on every other web port in the compose file, not only the ports that the pages use. The report says which ports only got this quick look (`well_known_only_ports` in JSON), and skips the usual ports of databases and ports that seem to only speak HTTPS. Since 0.3.0, ports that only speak HTTPS are asked too (except `443` and `8443` next to another web port of the same service).
+- Other ports: check 6 now also takes a quick look at the 13 fixed addresses on every other web port in the compose file, not only the ports that the pages use (also ports that only speak HTTPS). The report says which ports only got this quick look (`well_known_only_ports` in JSON), and skips the usual ports of databases, as well as `443` and `8443` next to another web port of the same service.
 
 ## Why
 

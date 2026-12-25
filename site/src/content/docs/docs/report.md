@@ -92,10 +92,11 @@ Send them the address, the `curl` command and the version of the app. Until ther
 That is good news, but it doesn't mean the app is safe. It means nothing was found in the requests that were tested. The end of the report shows how many that were, and what was skipped:
 
 ```text
-Tested without a login: 1 public before login, 5 protected, 3 came with the app, 5
-confirmed, 1 review
+Tested without a login: 1 public before login, 13 protected, 3 came with the app
 Skipped: 8 can change something
+After logout: the old session stopped working (9 pages tested)
 Well-known logins: none of the 4 we tried works
+Login by header: not accepted
 Sign-up as a stranger: could not create a second account
 Second account: not tested: could not create a second account
 Well-known addresses: none of the 13 answered
