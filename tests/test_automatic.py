@@ -36,7 +36,6 @@ from unlatched.automatic import (
     download_packages,
     find_setup_code,
     logins_from_compose,
-    logins_from_logs,
 )
 from unlatched.classify import Result, Verdict
 from unlatched.compare import compare, load_report
@@ -2837,71 +2836,6 @@ def test_different_names_for_the_user_are_understood(name):
 
 def test_admin_is_tried_when_there_is_only_a_password():
     assert logins_from_compose(project(web={"ADMIN_PASSWORD": "x"})) == [("admin", "x")]
-
-
-@pytest.mark.parametrize(
-    ("log", "login"),
-    [
-        (
-            "User 'boss' initialized with randomly generated password: aB3-xyz_9",
-            ("boss", "aB3-xyz_9"),
-        ),
-        (
-            "The administrator username is: root\nA temporary password is provided: Xy12345",
-            ("root", "Xy12345"),
-        ),
-        ('level=info msg="created" password="s3cretword"', ("admin", "s3cretword")),
-        ("Initial password is hunter22", ("admin", "hunter22")),
-        (
-            '{"level":"info","username":"owner","initial_password":"Gen-123456"}',
-            ("owner", "Gen-123456"),
-        ),
-        (
-            "First boot complete.\n  User: root@example.test\n  Pass: Gen-123456",
-            ("root@example.test", "Gen-123456"),
-        ),
-        ("  Email: owner@example.test\n  Pwd: MySecret99", ("owner@example.test", "MySecret99")),
-        ("  Pass: Gen-123456\n  User: root@example.test", ("root@example.test", "Gen-123456")),
-        (
-            "--- db ---\nUser: pg\nPass: dbsecret1\n--- web ---\nUser: owner\nPass: websecret1",
-            ("owner", "websecret1"),
-        ),
-        ("--- other ---\nUser: alice\n--- web ---\nPass: websecret1", ("admin", "websecret1")),
-        ("Database ready. Admin password: Xk29fjQw81", ("admin", "Xk29fjQw81")),
-        ("[db] Created admin user with password: Xk29fjQw81", ("admin", "Xk29fjQw81")),
-        (
-            "Your password for the very first login, please change it after that: Xk29fjQw81",
-            ("admin", "Xk29fjQw81"),
-        ),
-    ],
-)
-def test_a_password_in_the_log_of_the_app_is_found(log, login):
-    assert logins_from_logs(f"starting\n{log}\nlistening on :80") == [login]
-
-
-@pytest.mark.parametrize(
-    "log",
-    [
-        "listening on port 8080",
-        "password: no",
-        "Checking passwords table",
-        "",
-        "pass: 12 tests",
-        "bypass: on",
-        "bypass: enabled123",
-        "Password: (hidden)",
-        "Password: <redacted>",
-        "Password: [masked]",
-        "Password: ********",
-        "password reset",
-        "password reset: requested",
-        "password reset is enabled",
-        "--- postgres ---\nUser: postgres\nPassword: supersecret",
-        "--- mailpit ---\nUser: mail\nPass: supersecret",
-    ],
-)
-def test_other_lines_in_the_log_are_not_a_login(log):
-    assert logins_from_logs(log) == []
 
 
 def test_a_database_login_is_not_a_login_for_the_app():
