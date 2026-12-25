@@ -142,13 +142,14 @@ OTHER_CODE = re.compile(
 )
 # How forms that change a password name their fields.
 OLD_PASSWORD = re.compile(
-    r"current|existing|\bold\b|huidig|bestaand|\boude?\b"
-    r"|aktuell|bisherig|\balt(e[rsn]?)?\b|actuel|existant|ancien|actual|existente|anterior|antigu",
+    r"current|existing|old|huidig|bestaand|aktuell|bisherig|actuel|existant|ancien"
+    r"|actual|existente|anterior|antigu"
+    r"|(?<![a-z])(oude?|alt(e[rsn]?)?)(?:(?![a-z])|(?-i:(?=[A-Z])))",
     re.I,
 )
 NEW_PASSWORD = re.compile(
     r"new|confirm|repeat|again|nieuw|bevestig|herhaal"
-    r"|\bneu|best[äa]tig|wiederhol|nouve|r[ée]p[ée]t|nuev|repet",
+    r"|(?<![a-z])neu|best[äa]tig|wiederhol|nouve|r[ée]p[ée]t|nuev|repet",
     re.I,
 )
 # First step of a two-step login asks for an email or name, not a search or a newsletter.
