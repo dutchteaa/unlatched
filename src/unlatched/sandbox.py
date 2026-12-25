@@ -174,7 +174,7 @@ def _clean_environment():
 def has_image(image: str) -> bool:
     result = _run(["docker", "image", "inspect", image])
     if result.returncode:
-        if problem := _docker_access_error(getattr(result, "stderr", "") or ""):
+        if problem := _docker_access_error(result.stderr):
             raise SandboxError(problem)
         return False
     return True

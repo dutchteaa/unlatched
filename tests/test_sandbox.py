@@ -71,7 +71,7 @@ def test_an_image_is_never_downloaded_from_an_address(monkeypatch, hosts, image)
 
     def run(args, **options):
         commands.append(args[1])
-        return SimpleNamespace(returncode=1 if args[1] == "image" else 0)
+        return SimpleNamespace(returncode=1 if args[1] == "image" else 0, stderr="")
 
     monkeypatch.setattr(sandbox, "_run", run)
     with pytest.raises(SandboxError, match="docker pull"):
@@ -96,7 +96,7 @@ def test_an_image_from_a_registry_with_a_name_is_downloaded(monkeypatch, hosts, 
 
     def run(args, **options):
         commands.append(args)
-        return SimpleNamespace(returncode=1 if args[1] == "image" else 0)
+        return SimpleNamespace(returncode=1 if args[1] == "image" else 0, stderr="")
 
     monkeypatch.setattr(sandbox, "_run", run)
     sandbox.pull_images([image])
@@ -110,7 +110,9 @@ def test_this_computers_name_is_refused_even_without_hosts_file(monkeypatch, tmp
     monkeypatch.setattr(
         sandbox,
         "_run",
-        lambda args, **options: commands.append(args[1]) or SimpleNamespace(returncode=1),
+        lambda args, **options: (
+            commands.append(args[1]) or SimpleNamespace(returncode=1, stderr="")
+        ),
     )
     with pytest.raises(SandboxError, match="docker pull"):
         sandbox.pull_images(["this-box:5000/app"])
