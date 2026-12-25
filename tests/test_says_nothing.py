@@ -450,6 +450,7 @@ def test_an_app_that_packs_its_refusals_is_a_complete_test(web, status):
     refused = status, {"Content-Encoding": "br"}, BODY
     web.default = refused
     web.pages["/files/a.txt"] = page("mine", stranger=refused)
+    web.pages["/.env"] = status, {"Content-Encoding": "br"}, b"another page"
     first, listings, well_known, reasons = look_around(web)
     assert verdicts(first) == {"/files/a.txt": Verdict.PROTECTED}
     assert (listings.closed, len(well_known.closed), well_known.asked) == (["/files/"], 13, 13)
