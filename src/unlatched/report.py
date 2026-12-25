@@ -245,9 +245,11 @@ def build_report(
     passwords: Iterable[str] = (),
     kept: bool = False,
 ) -> Report:
-    names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
-    # An app chooses its own code, also one that looks like an address.
-    codes = {s: n for s, n in names.items() if s and not s.lower().startswith(("/", "http"))}
+    # `passwords` already passed `private_passwords` with recorded addresses. An app chooses its own
+    # setup code, also one that looks like an address.
+    codes = {password: "<your-password>" for password in passwords if password}
+    if setup_code and not setup_code.lower().startswith(("/", "http")):
+        codes[setup_code] = "<setup-code>"
     stranger = _hide(stranger, codes)
     login = _other_login(others.credential)
     by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]

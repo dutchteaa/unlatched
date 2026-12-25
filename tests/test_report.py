@@ -1053,6 +1053,15 @@ def test_a_password_that_we_used_is_never_in_the_report(write):
     assert "0123456789ab" not in text
 
 
+@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
+@pytest.mark.parametrize("secret", ["/S3cret99", "http!S3cr3t99"])
+def test_a_private_password_starting_with_slash_or_http_is_hidden(write, secret):
+    page = result(f"/ready{secret}", Verdict.CONFIRMED, f"contains {secret}")
+    text = write(report([page], logout=LogoutCheck(not_tested=f"no {secret}"), passwords={secret}))
+    assert secret not in text
+    assert "<your-password>" in text
+
+
 @pytest.mark.parametrize("broken", ["unlatched-report.md", "unlatched-report.json"])
 def test_one_report_that_can_not_be_saved_does_not_stop_the_other(tmp_path, broken):
     (tmp_path / broken / "full").mkdir(parents=True)
