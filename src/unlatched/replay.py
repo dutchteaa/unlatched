@@ -78,6 +78,7 @@ Recorded = dict[Phase, list[Exchange]]
 TIME_IS_UP = "the time for this test was up"
 PROXY_STOPPED = "the proxy of the sandbox stopped (a very large upload can cause that)"
 UNREADABLE = "some pages are packed in a way that we can't open, so our text can be in them"
+APP_SILENT = "the app stopped answering during the test"
 # We ask for pages that are not packed, but some apps don't listen. Of these we only open the first
 # two, and never two at once. Other words here, such as `utf-8`, are mistakes, and mean nothing.
 PACKERS = {"gzip", "deflate", "x-gzip", "x-deflate", "compress", "x-compress"}
@@ -511,6 +512,8 @@ class LoggedOutCheck:
     results: list[Result] = field(default_factory=list)
     protected: list[Protected] = field(default_factory=list)
     private: list[Private] = field(default_factory=list)
+    # What we asked without a login and did not get: the address and the headers.
+    refused: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
     skipped: Counter = field(default_factory=Counter)
     session_ended: bool = False
 
@@ -567,6 +570,8 @@ def check_logged_out(
                     # Since then, our text can be on it. That can't be in a file of the app itself.
                     if not came_with_the_app(anonymous, started):
                         replayer.limit.missed(UNREADABLE)
+                if result.verdict == Verdict.PROTECTED:
+                    report.refused.append((path, headers))
                 if result.verdict == Verdict.PROTECTED and control.ok:
                     if control.unreadable:
                         replayer.limit.missed(UNREADABLE)
@@ -594,13 +599,18 @@ def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
 
     The logout check compares with these. With old samples, a page such as "2 members" would look
     like a session that ended.
+
+    This is also the last time that we ask something with a login that has to work. So here we
+    notice an app that lost its database, but can still refuse strangers.
     """
-    with replayer.limit.keep_results():
-        for page in replayer.limit.each(first.private):
+    limit, answered = replayer.limit, False
+    with limit.keep_results():
+        for page in limit.each(first.private):
             samples = []
             for _ in range(2):
                 headers = page.session.headers(page.exchange)
                 sample = replayer.get(page.exchange.path, headers)
+                answered = answered or not says_nothing(sample)
                 if sample is None or sample.status != page.samples[0].status:
                     first.session_ended = True
                     break
@@ -608,6 +618,27 @@ def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
                 samples.append(sample)
             else:
                 page.samples[:] = samples
+        if first.private and not answered and not limit.stopped:
+            # One lost answer proves nothing, so ask once more.
+            page = first.private[0]
+            sample = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+            if says_nothing(sample):
+                limit.missed(APP_SILENT)
+            else:
+                page.session.learn(sample.headers)
+
+
+def check_still_there(replayer: Replayer, first: LoggedOutCheck) -> None:
+    """Look if the app still refuses what it refused before. If not, the test is not complete.
+
+    An app can also stop without an error, or answer "too many requests" to everything. Then all
+    pages look closed, or were not tested, and nothing else would say so.
+    """
+    with replayer.limit.keep_results():
+        # More than one request, because one lost answer proves nothing.
+        requests = (first.refused * 2)[:3]
+        if requests and all(says_nothing(replayer.get(*request)) for request in requests):
+            replayer.limit.missed(APP_SILENT)
 
 
 def before_login(recorded: Recorded) -> list[Exchange]:

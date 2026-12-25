@@ -7,11 +7,15 @@ import gzip
 import time
 
 import pytest
+from test_limits import FakeBrowser, whole_run  # noqa: F401
 from test_replay import ALICE, BEFORE, CANARY, COOKIE, SECRET, App, check, get, verdicts
 
+from unlatched.browser import REFUSED as REFUSED_SIGN_UP
 from unlatched.classify import Verdict
+from unlatched.compare import Check
 from unlatched.record import Exchange
 from unlatched.replay import (
+    APP_SILENT,
     UNREADABLE,
     Replayer,
     check_after_logout,
@@ -19,7 +23,9 @@ from unlatched.replay import (
     check_logged_out,
     check_login_headers,
     check_other_account,
+    check_still_there,
     check_well_known,
+    look_again,
 )
 
 LOGOUT = Exchange(started=31, method="POST", path="/logout", status=302)
@@ -143,6 +149,64 @@ def test_our_text_on_an_error_page_is_still_a_leak(web):
         (500, {}, f"debug: {CANARY}") if "Remote-User" in r.headers else REFUSED
     )
     assert headers(replayer, first).user.paths == ["/notes/1"]
+
+
+# --- An app that stops ------------------------------------------------------
+
+
+@pytest.mark.parametrize("answer", NOTHING)
+def test_an_app_that_stopped_answering_makes_the_run_incomplete(web, answer):
+    replayer, first = first_check(web, "/", "/notes/1")
+    look_again(replayer, first)
+    check_still_there(replayer, first)
+    assert replayer.limit.not_complete == []
+    web.pages, web.default = {}, answer
+    look_again(replayer, first)
+    assert replayer.limit.not_complete == [APP_SILENT]
+    replayer.limit.not_complete.clear()
+    check_still_there(replayer, first)
+    assert replayer.limit.not_complete == [APP_SILENT]
+
+
+def test_an_app_without_its_database_can_still_refuse_strangers(web):
+    replayer, first = first_check(web, "/", "/notes/1")
+    web.pages = dict.fromkeys(web.pages, page((500, {}, "no database")))
+    look_again(replayer, first)
+    assert replayer.limit.not_complete == [APP_SILENT]
+
+
+@pytest.mark.parametrize("answer", NOTHING)
+def test_one_lost_answer_is_not_an_app_that_stopped(web, answer):
+    replayer, first = first_check(web, "/notes/1")
+    real, left = web.pages["/notes/1"], []
+    web.pages["/notes/1"] = lambda request: left.pop() if left else real(request)
+    for ask in (look_again, check_still_there):
+        left[:] = lost(answer)
+        ask(replayer, first)
+        assert not left
+    assert replayer.limit.not_complete == []
+
+
+@pytest.mark.parametrize("answer", [REFUSED, (404, {}, ""), (302, {"Location": "/login"}, "")])
+def test_an_app_that_ends_the_session_did_not_stop(web, answer):
+    replayer, first = first_check(web, "/notes/1")
+    web.pages, web.default = {}, answer
+    look_again(replayer, first)
+    check_still_there(replayer, first)
+    assert first.session_ended
+    assert replayer.limit.not_complete == []
+
+
+def test_an_app_that_only_sends_visitors_to_its_login_can_stop_too(web):
+    # This page is a redirect for everyone, so no other check uses it.
+    web.pages["/home"] = 302, {"Location": "/notes"}, ""
+    replayer, first = first_check(web, "/home")
+    assert verdicts(first) == {"/home": Verdict.PROTECTED} and not first.protected
+    check_still_there(replayer, first)
+    assert replayer.limit.not_complete == []
+    web.pages["/home"] = NOTHING[0]
+    check_still_there(replayer, first)
+    assert replayer.limit.not_complete == [APP_SILENT]
 
 
 # --- Our text in the address ------------------------------------------------
@@ -279,3 +343,58 @@ def test_a_packed_page_that_changes_does_not_prove_that_the_session_ended(web):
     assert check_after_logout(replayer, first, [LOGOUT]).still_open == ["/notes/1"]
     web.pages["/notes/1"] = REFUSED
     assert check_after_logout(replayer, first, [LOGOUT]).tested == 1
+
+
+# --- A whole run ------------------------------------------------------------
+
+
+@pytest.fixture
+def tight_run(web, whole_run, monkeypatch):  # noqa: F811
+    """A run on an app without mistakes. `stops` says before which command it stops, and how."""
+
+    def start(sign_up, stops=None, answer=None):
+        ended = []
+
+        def private(request):
+            cookie = request.headers.get("Cookie", "")
+            if "session=other" in cookie:
+                return "welcome guest"
+            return CANARY if "session=s1" in cookie and not ended else REFUSED
+
+        def do(self, command, asked=FakeBrowser.do, **values):
+            if command == stops:
+                web.pages, web.default = {}, answer
+            if command == "leave":
+                ended.append(True)
+            done = asked(self, command, **values)
+            if command == "second" and not sign_up:
+                done |= {"sign_up": "", "no_sign_up": REFUSED_SIGN_UP}
+            return done
+
+        web.pages = {"/note": private, "/me": private}
+        monkeypatch.setattr(FakeBrowser, "do", do)
+        return whole_run()[0]
+
+    return start
+
+
+@pytest.mark.parametrize("answer", NOTHING)
+@pytest.mark.parametrize("stops", ["second", "leave", "stranger"])
+@pytest.mark.parametrize("sign_up", [True, False])
+def test_an_app_that_stops_halfway_is_never_a_clean_result(tight_run, answer, stops, sign_up):
+    report = tight_run(sign_up, stops, answer)
+    assert report.not_complete == [APP_SILENT] and report.incomplete
+    assert [f.check for f in report.findings] == [Check.SIGN_UP] * sign_up
+    # It did not refuse a login or a new account, because it did not even look at it.
+    assert not report.closed & {Check.LOGIN, Check.LOGIN_HEADER, Check.LOCAL_HEADER}
+    assert (Check.LOGOUT in report.closed) == (stops == "stranger")
+    assert (Check.SIGN_UP in report.closed) == (not sign_up and stops != "second")
+
+
+@pytest.mark.parametrize("sign_up", [True, False])
+def test_an_app_that_keeps_working_is_a_complete_test(tight_run, sign_up):
+    report = tight_run(sign_up)
+    assert report.not_complete == []
+    assert [f.check for f in report.findings] == [Check.SIGN_UP] * sign_up
+    closed = {Check.LOGIN, Check.LOGOUT, Check.LOGIN_HEADER, Check.LOCAL_HEADER}
+    assert closed <= report.closed

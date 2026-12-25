@@ -56,6 +56,7 @@ from unlatched.record import (
     what_is_missing,
 )
 from unlatched.replay import (
+    APP_SILENT,
     LogoutCheck,
     OtherAccountCheck,
     Replayer,
@@ -66,6 +67,7 @@ from unlatched.replay import (
     check_logged_out,
     check_login_headers,
     check_other_account,
+    check_still_there,
     check_well_known,
     find_own_address,
     find_way_out,
@@ -423,8 +425,11 @@ class _Test:
             if stranger.sign_up:
                 second = self.recorded_now()
                 others = check_other_account(replayer, logged_out, second, canary=self.canary)
-                look_again(replayer, logged_out)
-            else:
+            # Also if there is no second account: this is how we know that the app still works.
+            look_again(replayer, logged_out)
+            if not stranger.sign_up:
+                if APP_SILENT in limit.not_complete:
+                    stranger = not_tested(APP_SILENT)
                 why = stranger.no_sign_up.removeprefix(NOT_TESTED)
                 others = OtherAccountCheck(not_tested=why)
 
@@ -448,6 +453,10 @@ class _Test:
             login_headers = check_login_headers(
                 replayer, logged_out, visitor.names, canary=self.canary
             )
+            if not login_headers.tried:  # otherwise the app answered until the end
+                check_still_there(replayer, logged_out)
+            if APP_SILENT in limit.not_complete and not (stranger.login or stranger.no_login):
+                stranger = replace(stranger, no_login=NOT_TESTED + APP_SILENT)
             looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
             contacted = Contacted(looked_up, visitor.contacted)
             crashed = []
