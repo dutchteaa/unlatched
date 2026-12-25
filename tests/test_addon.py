@@ -288,6 +288,51 @@ def test_without_the_network_of_the_app_there_is_no_proxy(proxy, monkeypatch):
         Unlatched()
 
 
+# --- What the browser sends -------------------------------------------------
+
+
+def upload(proxy, *parts, path="/files", **headers):
+    """Send this in parts, like mitmproxy. Return what the app gets, and what we record."""
+    flow, _ = ask(proxy, HOST, "POST", path=path, **headers)
+    passed_on = [flow.request.stream(part) for part in [*parts, b""]]
+    lines = [json.loads(line) for line in Path(proxy.recording.name).read_text().splitlines()]
+    known = {}
+    for line in lines:
+        known.update(line)
+    return b"".join(passed_on), known
+
+
+def test_an_upload_is_passed_on_in_parts(proxy):
+    half = len(CANARY) // 2
+    parts = b"a" * 1000, CANARY[:half].encode(), CANARY[half:].encode(), b"b" * 1000
+    received, known = upload(proxy, *parts)
+    assert received == b"".join(parts)
+    assert known["canary_sent"]
+    assert (known["method"], known["path"], known["started"]) == ("POST", "/files", 1.0)
+
+
+def test_an_upload_without_the_canary_is_nothing_special(proxy):
+    assert not upload(proxy, b"abc", CANARY[:-1].encode())[1]["canary_sent"]
+    assert upload(proxy, b"abc", path=f"/files/{CANARY}")[1]["canary_sent"]
+
+
+def test_an_upload_that_is_packed_is_looked_at_too(proxy):
+    # We can only unpack it in one piece, so mitmproxy keeps this one.
+    flow, _ = ask(proxy, HOST, "POST", **{"Content-Encoding": "gzip"})
+    assert not getattr(flow.request, "stream", None)
+    flow.request.get_content = lambda strict: f"text={CANARY}".encode()
+    proxy.request(flow)
+    assert json.loads(Path(proxy.recording.name).read_text().splitlines()[-1])["canary_sent"]
+
+
+@pytest.mark.parametrize(("host", "path"), [("evil.example", "/"), (HOST, "/__unlatched__/x")])
+def test_what_is_not_for_the_app_never_starts_to_leave(proxy, host, path):
+    flow, recorded = ask(proxy, host, "POST", path=path)
+    assert not getattr(flow.request, "stream", None)
+    assert flow.response.status_code in (403, 404)
+    assert recorded == []
+
+
 # --- HTTPS containers -------------------------------------------------------
 
 

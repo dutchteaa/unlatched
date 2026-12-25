@@ -94,6 +94,20 @@ def test_the_canary_is_noticed_in_both_directions(tiny):
     assert (received.canary_sent, received.canary_received) == (False, True)
 
 
+def test_an_upload_can_be_larger_than_the_memory_of_our_proxy(run_id):
+    from conftest import start
+
+    url, proxy = start(run_id), container(run_id, "unlatched-proxy")
+    docker("update", "--memory", "256m", "--memory-swap", "256m", proxy)
+    mb = 1024 * 1024
+    parts = (b"x" * mb if number else CANARY.encode().ljust(mb) for number in reversed(range(400)))
+    length = {"Content-Length": str(400 * mb)}
+    answer = httpx.post(f"{url}/logout", content=parts, headers=length, timeout=60)
+    assert answer.status_code == 303
+    assert recorded(run_id, "/logout").canary_sent
+    assert sandbox.proxy_runs(run_id)
+
+
 def test_live_updates_are_not_held_back(tiny):
     run_id, url = tiny
     httpx.post(f"{url}/note", content=CANARY)

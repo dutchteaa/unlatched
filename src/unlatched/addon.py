@@ -306,12 +306,9 @@ class Unlatched:
             flow.request.scheme = "https"
         # Compressed responses would hide the canary from us.
         flow.request.headers["Accept-Encoding"] = "identity"
-
-    def request(self, flow):
-        if flow.metadata["ours"]:
-            self.serve_our_file(flow)
-            return
-        body = flow.request.get_content(strict=False) or b""
+        if ours:
+            return  # `request` answers these, so they never go to the app
+        # Not in `request`, because an upload is already on its way to the app by then.
         self.record(
             flow,
             started=flow.request.timestamp_start,
@@ -319,7 +316,7 @@ class Unlatched:
             # In full for another part of the app, because both can have the same path.
             path=flow.metadata["part"] + flow.request.path,
             request_headers=list(flow.request.headers.items(multi=True)),
-            canary_sent=self.canary in flow.request.path or self.canary.encode() in body,
+            canary_sent=self.canary in flow.request.path,
         )
         if flow.metadata["https"]:
             # The app thinks it is on https:// and may refuse forms from http://. Rewrite after
@@ -332,6 +329,18 @@ class Unlatched:
                     flow.request.headers[name] = _rewrite_scheme(
                         flow.request.headers[name], "http", "https", hosts
                     )
+        # Without this, mitmproxy keeps a whole upload in its memory, and a very large one stops it.
+        # A packed one can only be searched in one piece.
+        if "Content-Encoding" not in flow.request.headers:
+            flow.request.stream = self.search(flow, "canary_sent", Scanner(self.canary))
+
+    def request(self, flow):
+        if flow.metadata["ours"]:
+            self.serve_our_file(flow)
+            return
+        # Only the ones that we didn't pass on in parts are still here.
+        if self.canary.encode() in (flow.request.get_content(strict=False) or b""):
+            self.record(flow, canary_sent=True)
 
     def serve_our_file(self, flow):
         from mitmproxy import http  # only exists inside the proxy container
@@ -413,13 +422,17 @@ class Unlatched:
             return
         # Without this, mitmproxy waits for the whole response and live updates never arrive.
         scanner = flow.metadata["scanner"] = Scanner(self.canary)
+        flow.response.stream = self.search(flow, "canary_received", scanner)
+
+    def search(self, flow, name, scanner):
+        """Return what mitmproxy has to do with each part: pass it on, and look for the canary."""
 
         def pass_on(chunk):
             if scanner.found_in(chunk):
-                self.record(flow, canary_received=True)
+                self.record(flow, **{name: True})
             return chunk
 
-        flow.response.stream = pass_on
+        return pass_on
 
     def replace(self, flow, status, page, **headers):
         """Send this page and not the one of the app. That one can be endless, so never keep it."""
