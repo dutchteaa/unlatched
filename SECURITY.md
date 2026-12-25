@@ -4,7 +4,7 @@
 
 **Please don't open a public issue.** [Report it privately on GitHub](https://github.com/dutchteaa/unlatched/security/advisories/new) instead.
 
-Tell what you did, what happened, and which versions of unlatched (`unlatched --version`) and Docker (`docker version`) you used. A small compose file that shows the problem helps a lot.
+Tell what you did, what happened, and which versions of unlatched (`unlatched --version`), Docker (`docker --version`) and Compose (`docker compose version`) you used. A small compose file that shows the problem helps a lot.
 
 These are examples of what we want to know:
 

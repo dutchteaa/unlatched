@@ -27,3 +27,27 @@ def test_the_docs_have_every_option_and_no_others():
 def test_the_example_on_the_site_has_no_folders_of_a_real_computer():
     for file in (ROOT / "site/src/data").iterdir():
         assert "/home/" not in file.read_text()
+
+
+def test_issue_forms_block_blank_issues_and_warn_about_real_app_findings():
+    import yaml
+
+    templates = ROOT / ".github/ISSUE_TEMPLATE"
+    config = yaml.safe_load((templates / "config.yml").read_text())
+    assert config["blank_issues_enabled"] is False
+    forms = sorted(p for p in templates.glob("*.yml") if p.name != "config.yml")
+    assert len(forms) >= 2  # bug form plus idea/question form so nothing is lost
+    for path in forms:
+        form = yaml.safe_load(path.read_text())
+        checks = [
+            opt
+            for item in form["body"]
+            if item["type"] == "checkboxes"
+            for opt in item["attributes"]["options"]
+        ]
+        assert any(opt.get("required") and "real app" in opt["label"].lower() for opt in checks), (
+            path.name
+        )
+    bug_text = (templates / "bug.yml").read_text()
+    assert "--keep" in bug_text
+    assert "docker compose version" in bug_text

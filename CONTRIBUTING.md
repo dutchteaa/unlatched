@@ -12,8 +12,10 @@ Found a way around the sandbox, or another security problem in unlatched itself?
 [Fill in the form](https://github.com/dutchteaa/unlatched/issues/new?template=bug.yml). It asks for:
 
 - What you did, and what you expected.
-- The message on your screen, without passwords, your own addresses and what unlatched found.
-- Your version of unlatched (`unlatched --version`) and of Docker (`docker version`).
+- The message on your screen, without passwords, keys, your own addresses and what unlatched found.
+- Your version of unlatched (`unlatched --version`), Docker (`docker --version`) and Compose (`docker compose version`).
+
+Think a finding is a mistake? Check it yourself first with `--keep`. If it might still be real, don't name the app and the address together in a public issue.
 
 Is an app hard to get into? Then paste `unlatched-help.md` into the form (read it first to check that nothing private is in it), or describe its login page, such as "the password field is on a second page".
 
