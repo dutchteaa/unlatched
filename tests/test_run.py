@@ -409,6 +409,33 @@ def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
     assert "Likely cause: variables without a value (API_SECRET)" in person.screen
     assert "OTHER" not in person.screen.split("Likely cause:")[1]
 
+    # A line about something else that is wrong is no reason to blame the variable.
+    sock = [
+        Change("web", "volumes", "/var/run/docker.sock is removed", warning=True, host_power=True)
+    ]
+    denied = "open /var/run/docker.sock: permission denied"
+    for var, log in (
+        ("DEBUG", f"[DEBUG] {denied}"),
+        ("HOST", f"Listening on HOST 0.0.0.0\n{denied}"),
+        ("DEBUG", f"[DEBUG] {denied}\nDEBUG is not set"),  # what the log says goes first
+        ("HOST", "Listening on HOST 0.0.0.0\nthe disk is empty"),
+        ("DEBUG", "[DEBUG] the cache is empty"),
+    ):
+        monkeypatch.setattr(sandbox, "app_logs", lambda *args, _log=log, **kw: _log)
+        person = FakePerson()
+        run._explain_failure(person, "0123456789ab", sock, blank_variables=[var])
+        assert "Likely cause: web  volumes: /var/run/docker.sock" in person.screen, log
+        assert "variables without a value" not in person.screen, log
+    for log in (
+        "API_SECRET must be set",
+        "missing variable: API_SECRET",
+        "no value for API_SECRET",
+    ):
+        monkeypatch.setattr(sandbox, "app_logs", lambda *args, _log=log, **kw: _log)
+        person = FakePerson()
+        run._explain_failure(person, "0123456789ab", sock, blank_variables=["API_SECRET"])
+        assert "Likely cause: variables without a value (API_SECRET)" in person.screen, log
+
     # When another cause matches and the log does not name a blank variable, keep that cause.
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "db: connection refused")
     person = FakePerson()
