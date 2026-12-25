@@ -53,7 +53,7 @@ Yes, just run unlatched there. With `--manual`, it prints the command that makes
 
 Not directly. It needs Linux and the normal Docker Engine. A virtual machine with Linux works. If you start it in Windows itself, it only tells you this.
 
-Docker Desktop and rootless Docker don't work either (unlatched says so before it downloads anything), and neither does Docker on another computer (stopped early when detected, or by the sandbox check before the app starts). If you also have the normal Docker Engine on the same machine, start unlatched like this:
+Docker Desktop, rootless Docker and Docker on another computer don't work either. unlatched can't check there if the app is isolated. For Docker Desktop and rootless Docker, it says so before it downloads anything; for Docker on another computer, it stops either then or before the app starts. If you also have the normal Docker Engine on the same machine, start unlatched like this:
 
 ```bash
 DOCKER_HOST= DOCKER_CONTEXT=default unlatched docker-compose.yml

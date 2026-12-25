@@ -4,15 +4,16 @@
 
 - The automatic browser can also read Dutch, German, French and Spanish pages.
 - Gets into more apps: two-step login pages (name first, password next), login forms inside an iframe, and buttons that only show an icon.
-- A login that only asks for a name, and then for a code from an email, doesn't count as a login anymore.
+- Sends forms without a button with Enter, as in many to-do lists, also when the field isn't in a form.
 - Waits up to 45 seconds when a starting app answers with a `500` error or a page that keeps reloading itself, and says so while waiting.
-- Finds more passwords that apps print in their log (such as `Pass:` or with the name on another line), and skips passwords of a database or mail server.
-- When the browser can't get in, it gives matching advice, and says when it sees email verification, a captcha or only errors.
-- unlatched doesn't solve captchas (an answer, a picture or a sum), and leaves a captcha field that it recognises empty.
+- Finds more passwords that apps print in their log (such as `Pass:` or with the name on another line), and skips passwords of a database or mail server (unless that is the app you test).
+- A login that only asks for a name, and then for a code from an email, doesn't count as a login anymore, and a sign-up without a password only counts if the app clearly shows that it worked.
+- When the browser can't get in, it gives matching advice, and says when it sees email verification, a captcha or only errors. unlatched doesn't solve captchas (an answer, a picture or a sum), and leaves a captcha field that it recognises empty.
 - Stops before downloading anything for rootless Docker and Docker Desktop (and usually for Docker on another computer, or else before the app starts), and gives clear errors when Docker or Compose is missing, stopped or denied.
 - On Windows itself, prints one sentence with exit code `2` instead of a Python error with exit code `1`.
 - Reports put findings anyone can reach from outside first, show the `--keep` note before the first command, wrap to your screen width, and distinguish findings from the number of tested requests.
-- Adds a short reminder under "Nothing found", warns when an app uses live connections and at most 2 private pages were found, and stops suggesting `--service` and `--port` for database or UDP ports.
+- When nothing is found, the result line also says if our test text could not be saved, and adds a short reminder of what isn't tested.
+- Warns when an app uses live connections and at most 2 private pages were found, and stops suggesting `--service` and `--port` for database or UDP ports.
 - Tells you when saving a report replaces an earlier one, and shows the image name and a progress message while downloading without a terminal.
 - Before starting, warns to check copied small files for passwords or keys, confirms which `--env-file` was loaded, and shows `(it is a folder)` for mounted folders.
 - Gives plain errors for missing files, folders and bad YAML, and only blames a blank variable on startup failure when the log says something is wrong with it.
