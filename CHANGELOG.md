@@ -1,6 +1,6 @@
 # Changelog
 
-**0.5.0 - not released yet**
+## 0.5.0 - 2026-12-25
 
 - The automatic browser can also read Dutch, German, French and Spanish pages.
 - Gets into more apps: two-step login pages (name first, password next), login forms inside an iframe, and buttons that only show an icon.
