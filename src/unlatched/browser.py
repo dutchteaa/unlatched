@@ -23,6 +23,9 @@ def words(text: str) -> str:
 
     Without the ends, "thema" is also in "mathematics". An id has other ends than a sentence, such
     as in "altes_passwort" and "altesPasswort". Leave out words that are English too.
+
+    German and Dutch also glue words together: "Kontolöschung". So a part that no English word has
+    in it, such as "lösch", is not in here but next to it, and may be anywhere.
     """
     letter, new_word = r"[^\W\d_]", r"(?-i:(?<=[a-z])(?=[A-Z]))"
     return rf"(?:(?<!{letter})|{new_word})(?:{text})(?:(?!{letter})|{new_word})"
@@ -53,11 +56,10 @@ LOG_OUT = re.compile(
     re.I,
 )
 MENU = re.compile(
-    r"account|profile|user|avatar|menu|settings|"
+    r"account|profile|user|avatar|menu|settings|gebruiker|benutzer|konto|utilisateur|usuario|"
     + words(
-        r"profiel|gebruiker\w*|instellingen|konto\w*|profil|benutzer\w*|men[üú]|einstellungen"
-        r"|compte|utilisateur|param[èe]tres|r[ée]glages|cuenta|perfil|usuario|configuraci[óo]n"
-        r"|ajustes"
+        r"profiel|instellingen|profil|men[üú]|einstellungen|compte|param[èe]tres|r[ée]glages"
+        r"|cuenta|perfil|configuraci[óo]n|ajustes"
     ),
     re.I,
 )
@@ -66,20 +68,22 @@ MENU = re.compile(
 # (English) and no "herstellen" (German: make).
 DANGER = re.compile(
     r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear|purge"
-    r"|shut ?down|restart|reboot|leave|archive|block|close\b.{0,12}\baccount|"
+    r"|shut ?down|restart|reboot|leave|archive|block|close\b.{0,12}\baccount"
+    r"|verwijder|weggooi|opschon|ontkoppel|loskoppel|uitschakel|vernietig|herstart|blokke"
+    r"|l[öo]sch|entfern|zerst[öo]r|zur[üu]cksetz|deaktivier|widerruf|ausschalt|neustart|archivier"
+    # Not "Ankündigung" (an announcement), "Verkündigung" or "entsperren" (to unlock).
+    r"|(?<!an)(?<!ver)kündig|(?<!ent)sperr(en|ung)"
+    r"|supprim|r[ée]initialis|d[ée]sactiv|eliminaci[óo]n|"
     + words(
-        r"verwijder\w*|wis|wissen|prullenbak|weggooi\w*|opschon\w*|ontkoppel\w*|loskoppel\w*"
-        r"|deactiveer|deactiveren|uitschakel\w*|intrekken|de-?install?e\w*|leegmak\w*|afsluit\w*"
-        r"|herstart\w*|verlaat|verlaten|archiveer|archiveren|blokkeer|blokkeren|opheffen|opzeggen"
-        r"|vernietig\w*|terugzetten|account\s+sluiten|sluit\w*\b.{0,12}\baccount"
-        r"|(ge)?l[öo]sch\w*|entfern\w*|zerst[öo]r\w*|papierkorb|müll|m[üu]ll(eimer|tonne)"
-        r"|zur[üu]cksetz\w*|deaktivier\w*|widerruf\w*|leeren|herunterfahr\w*|ausschalt\w*"
-        r"|neu ?start\w*|verlass\w*|archivier\w*|sperr\w*|blockier\w*|k[üu]ndig\w*|verwerf\w*"
-        r"|trenn\w*|konto\s+schlie[ßs]\w*|schlie[ßs]\w*\b.{0,12}\bkonto"
-        r"|supprim\w*|effacer|effacez|d[ée]trui\w*|corbeille|r[ée]initialis\w*|d[ée]sactiv\w*"
-        r"|r[ée]voqu\w*|d[ée]sinstall\w*|vider|purger|[ée]teindre|arr[êe]ter|red[ée]marr\w*"
-        r"|quitter|bloquer|cl[ôo]tur\w*|r[ée]sili(er|ez|ation)|retirer|enlev\w*|jeter"
-        r"|d[ée]sabonn\w*|fermer\b.{0,12}\bcompte"
+        r"wis|wissen|prullenbak|deactiveer|deactiveren|intrekken|de-?install?e\w*|leegmak\w*"
+        r"|afsluit\w*|verlaat|verlaten|archiveer|archiveren|opheffen|opzeggen|terugzetten"
+        r"|account\s+sluiten|sluit\w*\b.{0,12}\baccount"
+        r"|papierkorb|müll|m[üu]ll(eimer|tonne)|leeren|herunterfahr\w*|neu start\w*|verlass\w*"
+        r"|sperr\w*|kundig\w*|verwerf\w*|trenn\w*|konto\s+schlie[ßs]\w*"
+        r"|schlie[ßs]\w*\b.{0,12}\bkonto"
+        r"|effac(er|ez|ement)|d[ée]trui\w*|corbeille|r[ée]voqu\w*|d[ée]sinstall\w*|vider|purger"
+        r"|[ée]teindre|arr[êe]ter|red[ée]marr\w*|quitter|bloquer|cl[ôo]tur\w*"
+        r"|r[ée]sili(er|ez|ation)|retirer|enlev\w*|jeter|d[ée]sabonn\w*|fermer\b.{0,12}\bcompte"
         r"|eliminar\w*|elimina|borrar?|destruir|destruye|papelera|restablec\w*|reinici\w*"
         r"|inhabilit\w*|revocar|desinstal\w*|vaciar|vac[ií]a|limpiar|apagar|abandonar|archivar"
         r"|bloquear|quitar|suprimir|dar de baja|descartar?|desvincul\w*|anular"
@@ -188,7 +192,9 @@ OTHER_CODE = re.compile(
 )
 # How forms that change a password name their fields.
 OLD_PASSWORD = re.compile(
-    r"current|existing|old|"
+    r"current|existing|old"
+    r"|(huidige?|bestaande?|oude?)wachtwoord|(aktuelles|bisheriges|altes)(passwort|kennwort)"
+    r"|motdepasse(actuel|existant)|ancienmotdepasse|"
     + words(
         r"huidige?|bestaande?|oude?|aktuelle[sn]?|bisherige[sn]?|alte[sn]?|passwort[ _-]?alt"
         r"|actuel|existant|ancien|(contrase[ñn]a|password|clave)[ _-]?(actual|anterior|antigua)"
@@ -196,43 +202,38 @@ OLD_PASSWORD = re.compile(
     re.I,
 )
 NEW_PASSWORD = re.compile(
-    r"new|confirm|repeat|again|"
-    + words(
-        r"nieuwe?|bevestig\w*|herhaal|herhalen|neue?[sn]?|best[äa]tig\w*|wiederhol\w*"
-        r"|nouveau|nouvel|r[ée]p[ée]te[rz]|nuev[oa]|repetir|repit[ae]"
-    ),
+    r"new|confirm|repeat|again"
+    r"|bevestig|herhaal|herhal(en|ing)|wiederhol|best(ä|ae?)tig"
+    r"|nieuwe?wachtwoord|neues(passwort|kennwort)|nouveaumotdepasse|nuevacontrase[ñn]a|"
+    + words(r"nieuwe?|neue?[sn]?|nouveau|nouvel|r[ée]p[ée]te[rz]|nuev[oa]|repetir|repit[ae]"),
     re.I,
 )
 # First step of a two-step login asks for an email or name, not a search or a newsletter.
 LOGIN_FIELD = re.compile(
-    r"mail|user|login|account|identifier|"
-    + words(r"gebruiker\w*|benutzer\w*|utilisateur|usuario|identifiant|konto|compte|cuenta|correo"),
+    r"mail|user|login|account|identifier"
+    r"|gebruiker|benutzer|utilisateur|usuario|identifiant|konto|cuenta|correo|" + words("compte"),
     re.I,
 )
 NOT_LOGIN_FORM = re.compile(
-    r"newsletter|subscrib|mailing|updates|contact|comment|feedback|"
-    + words(
-        r"nieuwsbrief|abonner\w*|abonnier\w*|bolet[íi]n|suscrib\w*|kontakt\w*|kommentar\w*"
-        r"|commentaires?|comentarios?"
-    ),
+    r"newsletter|subscrib|mailing|updates|contact|comment|feedback"
+    r"|nieuwsbrief|abonner|abonnier|kontakt|kommentar|bolet[íi]n|suscrib|comentario",
     re.I,
 )
 # What to fill in, and which boxes to tick.
 TERMS = re.compile(
-    r"agree|terms|accept|privacy|consent|bedingungen|"
+    r"agree|terms|accept|privacy|consent"
+    r"|voorwaarden|toestemming|bedingungen|zustimm|datenschutz|"
     + words(
-        r"akkoord|voorwaarden|toestemming|zustimm\w*|datenschutz\w*|einverstanden"
-        r"|conditions (d|g[ée]n)\w*|confidentialit[ée]|acepto|aceptar|t[ée]rminos|condiciones"
-        r"|privacidad"
+        r"akkoord|einverstanden|conditions (d|g[ée]n)\w*|confidentialit[ée]|acepto|aceptar"
+        r"|t[ée]rminos|condiciones|privacidad"
     ),
     re.I,
 )
 WEB_ADDRESS = re.compile(
-    r"\burl\b|website|link|" + words(r"webseite|site web|sitio web|enlace"), re.I
+    r"\burl\b|website|link|webseite|" + words(r"site web|sitio web|enlace"), re.I
 )
 USER_NAME = re.compile(
-    r"user|login|nick|" + words(r"gebruiker\w*|benutzer\w*|utilisateur|usuario|identifiant|pseudo"),
-    re.I,
+    r"user|login|nick|gebruiker|benutzer|utilisateur|usuario|" + words(r"identifiant|pseudo"), re.I
 )
 ANY_NAME = re.compile(rf"{USER_NAME.pattern}|name|mail|naam|" + words(r"nom|nombre|correo"), re.I)
 # Also used in JavaScript, so keep it simple. "Such as" is no search field.

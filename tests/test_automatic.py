@@ -519,6 +519,45 @@ def test_words_that_are_nearly_the_same(pattern, good, bad):
         assert not pattern.search(label), label
 
 
+@pytest.mark.parametrize(
+    ("pattern", "good", "bad"),
+    [
+        (
+            browser.DANGER,
+            "Kontolöschung Datenlöschung Datenbanklöschung Accountverwijdering Benutzerentfernung"
+            " Passwortzurücksetzung Kontodeaktivierung Serverneustart Kontokündigung Kontosperrung"
+            " Accountblokkering unwiderruflich Eliminación Effacement",
+            "Ankündigung Vorankündigung Verkündigung Entsperren",
+        ),
+        (
+            browser.OLD_PASSWORD,
+            "huidigwachtwoord oudwachtwoord aktuellespasswort altespasswort motdepasseactuel"
+            " ancienmotdepasse contrasenaactual",
+            "neuespasswort nieuwwachtwoord nouveaumotdepasse nuevacontrasena passwort wachtwoord",
+        ),
+        (
+            browser.NEW_PASSWORD,
+            "neuespasswort nieuwwachtwoord nouveaumotdepasse nuevacontrasena passwortwiederholen"
+            " passwortwiederholung passwortbestaetigen wachtwoordherhalen bevestigwachtwoord",
+            "altespasswort huidigwachtwoord motdepasseactuel contrasenaactual passwort wachtwoord",
+        ),
+        (
+            browser.LOGIN_FIELD,
+            "nomutilisateur nombreusuario correoelectronico kundenkonto Kontoname",
+            "titel nachricht",
+        ),
+        (browser.USER_NAME, "nomutilisateur nombreusuario firmenbenutzer", "titel vorname"),
+        (browser.TERMS, "Gebruiksvoorwaarden Nutzungsbedingungen", "Nieuwsbrief"),
+        (browser.NOT_LOGIN_FORM, "Kontaktformular Kundenkontakt", "Kundenkonto"),
+    ],
+)
+def test_words_that_are_glued_together(pattern, good, bad):
+    for word in good.split():
+        assert pattern.search(word), word
+    for word in bad.split():
+        assert not pattern.search(word), word
+
+
 def test_a_long_name_of_a_field_is_not_slow():
     started = time.perf_counter()
     for piece in ("aB", "a", "a_", "konto ", "schließen ", "Fermer ", "verwijder", "conditions "):
