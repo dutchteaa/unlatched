@@ -3,6 +3,7 @@
 import contextlib
 import getpass
 import os
+import re
 import shlex
 import signal
 import time
@@ -1085,7 +1086,8 @@ def _explain_failure(
     logs = sandbox.app_logs(run_id, only=only)
     person.show(f"\nThe last messages from the app:\n{logs}")
     blank = list(blank_variables)
-    named = [name for name in blank if name in logs]
+    # Match whole variable names only, so `PORT` does not match `IMPORT` or `DB` match `DBG`.
+    named = [name for name in blank if re.search(rf"\b{re.escape(name)}\b", logs)]
     if named:
         person.show(
             f"\nLikely cause: variables without a value ({', '.join(named)}). "
@@ -1095,8 +1097,8 @@ def _explain_failure(
         person.show(f"\nLikely cause: {cause.service}  {cause.key}: {cause.what}")
     elif blank:
         person.show(
-            f"\nLikely cause: variables without a value ({', '.join(blank)}). "
-            "Pass test values with --env-file."
+            f"\nThese variables have no value: {', '.join(blank)}. "
+            "If the app needs them, pass test values with --env-file."
         )
 
 

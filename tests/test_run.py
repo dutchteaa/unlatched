@@ -361,14 +361,23 @@ def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
     assert f"Using test values from: {test_env}" in person.screen
     assert "pass test values with" not in person.screen
 
-    # If startup fails with blank variables and no other warning, blame the blank variables.
-    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "--- web ---\n")
+    # If startup fails with blank variables and no other warning, state it as a fact, not a cause.
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "db: connection refused")
     person = FakePerson()
-    run._explain_failure(person, "0123456789ab", normal, blank_variables=["API_SECRET"])
-    assert "Likely cause: variables without a value (API_SECRET)" in person.screen
+    run._explain_failure(person, "0123456789ab", normal, blank_variables=["TZ"])
+    assert "Likely cause" not in person.screen
+    assert "These variables have no value: TZ." in person.screen
     assert "--env-file" in person.screen
 
-    # If the log names a blank variable, blame it even when another warning exists.
+    # Whole-word match only: PORT is not in IMPORT, DB is not in DBG.
+    for var, log in (("PORT", "cannot IMPORT module foo"), ("DB", "DBG start / out of memory")):
+        monkeypatch.setattr(sandbox, "app_logs", lambda *args, _log=log, **kw: _log)
+        person = FakePerson()
+        run._explain_failure(person, "0123456789ab", normal, blank_variables=[var])
+        assert "Likely cause" not in person.screen
+        assert f"These variables have no value: {var}." in person.screen
+
+    # If the log names a blank variable as a whole word, blame it even when another warning exists.
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "ERROR: API_SECRET is empty")
     person = FakePerson()
     run._explain_failure(
@@ -377,11 +386,19 @@ def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
     assert "Likely cause: variables without a value (API_SECRET)" in person.screen
     assert "OTHER" not in person.screen.split("Likely cause:")[1]
 
+    # When another cause matches and the log does not name a blank variable, keep that cause.
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "db: connection refused")
+    person = FakePerson()
+    run._explain_failure(person, "0123456789ab", env_change, blank_variables=["TZ"])
+    assert "Likely cause: web  env_file:" in person.screen
+    assert "These variables have no value" not in person.screen
+
     # Without blank variables or warnings, stay silent.
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "something failed")
     person = FakePerson()
     run._explain_failure(person, "0123456789ab", normal, blank_variables=[])
     assert "Likely cause" not in person.screen
+    assert "These variables have no value" not in person.screen
 
 
 def test_ssh_tunnel_explains_what_to_replace_if_the_address_is_internal(monkeypatch):
