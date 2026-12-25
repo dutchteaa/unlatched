@@ -218,6 +218,10 @@ OTHER_CODE = re.compile(
     ),
     re.I,
 )
+# Other names for the field with a code from an email. That is not the code of a setup.
+MAILED_CODE = re.compile(
+    r"(?<![a-z])(otp|pin)(?![a-z])|\bdigits?\b|cijfers|ziffern|chiffres|d[íi]gitos", re.I
+)
 # How forms that change a password name their fields.
 OLD_PASSWORD = re.compile(
     r"current|existing|old"
@@ -287,11 +291,11 @@ VERIFY_EMAIL_TEXT = re.compile(
     r"\bverif(y|ied|ication)\b.{0,30}\b(e-?mail|inbox|address|link|account)\b"
     r"|\b(confirmation|activation)\s+(link|e-?mail)\b"
     r"|\b(e-?mail|address)\b.{0,20}\b(verif(y|ied|ication)|unverified|not verified)\b"
-    r"|\bcheck your (inbox|e-?mail)\b"
+    r"|\bcheck your (inbox|(e-?)?mail)\b"
     r"|\bsent\b.{0,30}\b(sign[ -]?in|log[ -]?in|magic|verif\w*|confirm\w*|activat\w*)\s+link\b"
     r"|\bverifieer\b.{0,25}\be-?mail"
     r"|\b(bevestigingslink|bevestigingsmail)\b"
-    r"|\bcontroleer\b.{0,25}\b(inbox|e-?mail|postvak)\b"
+    r"|\bcontroleer\b.{0,25}\b(inbox|(e-?)?mail|postvak)\b"
     r"|\be-?mail(-adresse)?\b.{0,20}\b(verifizier|nicht best[äa]tigt)"
     r"|\b(best[äa]tigungslink|best[äa]tigungs-?e-?mail|postfach pr[üu]fen)\b"
     r"|\bv[ée]rifi(er|ez)\b.{0,25}\b(e-?mail|courriel|bo[îi]te)\b"
@@ -376,6 +380,7 @@ READ_FIELDS = (
     value: e.type === 'password' ? '' : e.value || '',
     empty: e.isContentEditable ? !e.innerText.trim() : !e.value,
     required: !!e.required, checked: !!e.checked, accept: e.accept || '',
+    short: e.maxLength > 0 && e.maxLength <= 8,
     search: e.type === 'search' || e.getAttribute('role') === 'searchbox' || e.name === 'q'
       || /"""
     + SEARCH
@@ -1095,19 +1100,56 @@ class Visitor:
         self.unclear |= not got_in and None in answers and not self.app_failed
         return got_in
 
-    def let_in(self, with_password: bool) -> bool:
+    def let_in(self, with_password: bool, new_account: bool = False) -> bool:
         """Tell the same after a whole login or sign-up. Without a password, the answer is no.
 
         A page that asks for the code from an email is also only for us, and later it would still
-        look like a login.
+        look like a login. But some apps really make a new account with only a name.
         """
         home = self.home
         got_in = self.got_in()
-        if got_in and not with_password:
+        if got_in and not with_password and not (new_account and self.only_we_can_log_out()):
             self.unclear, self.home = True, home
             self.forget()
             return False
         return got_in
+
+    def only_we_can_log_out(self) -> bool:
+        """Look for the strongest proof that we are in, on a page that wants nothing more from us.
+
+        "Check your mail" can have a button to log out too.
+        """
+        self.open(self.home)
+        self.wait_for_content(self.page)
+        if self.is_down() or self.must_finish():
+            return False
+        stranger = self.new_context()
+        stranger.route("**/*", self.keep_out)
+        try:
+            page = stranger.new_page()
+            self.open(self.home, page)
+            if self.is_down():
+                return False
+            self.wait_for_content(page)
+            # In words that we don't know, it can still be a message.
+            if self.is_small(self.page) and not self.new_fields(page):
+                return False
+            return bool(self.shows_log_out(self.page)) and not self.shows_log_out(page)
+        finally:
+            stranger.close()
+
+    def shows_log_out(self, page) -> bool:
+        found = self.find(SURE_LOG_OUT, page, visible=False) or self.find_log_out(page, sure=True)
+        return bool(found)
+
+    def must_finish(self) -> bool:
+        """Tell if the app first wants a code, or a click on a link in an email."""
+        fields = [info for info, _ in self.fields() if info["visible"]]
+        if any(info.get("short") or MAILED_CODE.search(info["name"]) for info in fields):
+            return True
+        words = " ".join([urlsplit(self.page.url).path, *self.lines()])
+        asks = self.wants_email_verification or VERIFY_EMAIL_TEXT.search(words)
+        return bool(asks) or self.asks_for_code()
 
     def wants_password(self) -> bool:
         """Tell if this page is for logging in, or for choosing a new password.
@@ -1648,7 +1690,7 @@ class Visitor:
                 break
             if self.find(LOG_OUT, visible=False):
                 break
-        return self.let_in(with_password=secret)
+        return self.let_in(with_password=secret, new_account=True)
 
     def fill_and_send(self, root):
         self.fill(root, self.full_name)

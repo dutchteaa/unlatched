@@ -449,6 +449,7 @@ ONLY_ENGLISH = {
     r"|dismiss)\b",
     "NOT_SEND": r"cancel|back|show|hide|forgot|help|language|theme",
     "CODE": r"secret|token|code",
+    "MAILED_CODE": r"(?<![a-z])(otp|pin)(?![a-z])|\bdigits?\b",
     "OTHER_CODE": r"post|zip|country|\barea|phone|currency|language|promo|coupon",
     "OLD_PASSWORD": r"current|existing|old",
     "NEW_PASSWORD": r"new|confirm|repeat|again",
@@ -2240,10 +2241,51 @@ def test_a_sign_up_without_a_password_is_never_an_account(asks, code, works):
         return True
 
     visitor.got_in = got_in
+    visitor.only_we_can_log_out = lambda: False
     assert visitor.sign_up() is works
     assert visitor.unclear is not works
     assert visitor.home == ("/join/check" if works else "/")
     assert cleared == ([] if works else ["cookies"])
+
+
+LONG = "These are the notes of the whole family, sorted by the day on which we wrote them. " * 5
+MAIL = "Check your mail. We sent you a link."
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "asks", "works"),
+    [
+        (f"Your notes. {LONG} Log out", f"Notes. {LONG} Sign up", [], True),
+        (f"Uw notities. {LONG} Uitloggen", f"Notities. {LONG} Registreren", [], True),
+        ("Your notes. Log out", "Notes. Sign up", [field("title")], True),
+        # Without a way to log out, or with one that everybody has, it proves nothing.
+        (f"Your notes. {LONG}", f"Notes. {LONG} Sign up", [field("title")], False),
+        (f"Notas. {LONG} Salir", f"Notes. {LONG} Sign up", [field("title")], False),
+        (f"Your notes. {LONG} Log out", f"Notes. {LONG} Log out", [field("title")], False),
+        # The app still wants something from us, and then we are not in yet.
+        (f"{MAIL} {LONG} Log out", f"Notes. {LONG} Sign up", [field("title")], False),
+        (f"Controleer je mail. {LONG} Log out", f"Notes. {LONG}", [field("title")], False),
+        (f"Notes. {LONG} Log out", f"Notes. {LONG}", [field("otp 6 digits")], False),
+        (f"Notes. {LONG} Log out", f"Notes. {LONG}", [field("a 6 Ziffern")], False),
+        (f"Notes. {LONG} Log out", f"Notes. {LONG}", [field("code")], False),
+        (f"Notes. {LONG} Log out", f"Notes. {LONG}", [field("", short=True)] * 6, False),
+        # Nobody knows all words for that, so a message is no proof.
+        ("Bijna klaar. Er is een bericht onderweg. Log out", f"Notes. {LONG}", [], False),
+    ],
+)
+def test_a_new_account_without_a_password_needs_the_strongest_proof(ours, theirs, asks, works):
+    visitor = Compared("/", {"/": (ours, theirs)})
+    visitor.to_click = 3
+    visitor.lines = lambda: [ours]
+    visitor.fields = lambda page=None: [(i, None) for i in asks if page in (None, visitor.page)]
+    visitor.got_in = lambda: True
+    visitor.forget = lambda: None
+    assert visitor.let_in(with_password=False, new_account=True) is works
+    assert visitor.unclear is not works
+    # A login that never asked for the password is still no login.
+    visitor.unclear = False
+    assert not visitor.let_in(with_password=False)
+    assert visitor.unclear
 
 
 def test_login_form_in_own_iframe_is_found_and_foreign_frames_are_ignored():
@@ -3856,6 +3898,88 @@ def test_a_setup_that_asks_for_a_code_from_a_file_is_tested_completely(monkeypat
     assert len(code) > 20
     for text in (person.screen, to_text(report), to_markdown(report), to_json(report)):
         assert code not in text
+
+
+# To get in, you only need a name. The app has no password anywhere.
+ONLY_A_NAME = """
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+
+LISTS = {}
+LONG = "<p>Keep a list of everything that you still have to do this week.</p>" * 6
+START = LONG + "<a href=/join>Sign up</a>"
+JOIN = "<form method=post><input name=name placeholder='Your name'><button>Sign up</button></form>"
+LINKS = "<a href=/list>My list</a> <a href=/logout>Log out</a>"
+INSIDE = LONG + '<form method=post action=/add><input name=item><button>Add</button></form>'
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self, item=None):
+        who = self.headers.get("Cookie", "").partition("who=")[2]
+        if self.path == "/logout":
+            LISTS.pop(who, None)
+            self.answer(to="/", cookie="who=; Max-Age=0")
+        elif who in LISTS:
+            LISTS[who] += item or []
+            self.answer("<h1>Your list</h1>" + INSIDE + " ".join(LISTS[who]) + LINKS)
+        elif self.path == "/join" and item:
+            LISTS[new := secrets.token_hex(16)] = []
+            self.answer(to="/", cookie=f"who={new}; HttpOnly")
+        elif self.path in ("/", "/join"):
+            self.answer(START if self.path == "/" else JOIN)
+        else:
+            self.answer(to="/")
+
+    def do_POST(self):
+        form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        self.do_GET([value for values in form.values() for value in values])
+
+    def answer(self, page="", to=None, cookie=None):
+        data = f"<title>To do</title>{page}".encode()
+        self.send_response(303 if to else 200)
+        for name, value in {"Location": to, "Set-Cookie": cookie}.items():
+            if value:
+                self.send_header(name, value)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+ThreadingHTTPServer(("", 8000), Handler).serve_forever()
+"""
+
+
+def only_a_name(folder, inside=None):
+    server = ONLY_A_NAME
+    if inside:
+        server = server.replace("\nclass Handler", f"\nINSIDE = {inside!r}\n\n\nclass Handler", 1)
+    (folder / "server.py").write_text(server)
+    compose = (APPS / "awkward" / "docker-compose.yml").read_text()
+    (folder / "docker-compose.yml").write_text(compose)
+    return folder / "docker-compose.yml"
+
+
+@pytest.mark.docker
+def test_an_app_that_only_wants_a_name_is_tested_completely(tmp_path):
+    person = FakePerson(interactive=False)
+    report = run_app(only_a_name(tmp_path), person)
+    assert "created an account" in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert [(f.title, f.verdict.name) for f in report.findings] == [
+        ("Strangers can create an account", "REVIEW")
+    ]
+
+
+@pytest.mark.docker
+def test_an_app_that_first_wants_a_click_in_an_email_did_not_let_us_in(tmp_path):
+    waiting = (
+        "<h1>Check your mail</h1><p>We sent you a link.</p>" + "<p>It can take a while.</p>" * 9
+    )
+    with pytest.raises(SandboxError, match="verify your email address"):
+        run_app(only_a_name(tmp_path, inside=waiting), FakePerson(interactive=False))
 
 
 # After each wrong login and each refused sign-up, the app is too busy for the next two pages.
