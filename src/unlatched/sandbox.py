@@ -13,8 +13,10 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
+import threading
 import time
 import zlib
 from collections.abc import Callable, Container
@@ -56,6 +58,7 @@ START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every par
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
 START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
 START_PAGE_TIMEOUT = 2  # seconds. Stop peeking at a trickling body and treat the app as ready
+PULL_HEARTBEAT = 15  # seconds. Without a terminal, `docker pull` is silent during big layers
 NO_DOCKER = "Docker is not installed, or not in PATH. Install Docker to run unlatched."
 NO_COMPOSE = (
     "Docker Compose is not installed. Install the Docker Compose plugin (`docker compose`)."
@@ -220,8 +223,27 @@ def _is_local_name(name: str) -> bool:
     return False
 
 
-def pull_images(images: list[str]) -> None:
+def _pull(image: str, say: Callable[[str], None]) -> subprocess.CompletedProcess:
+    if sys.stdout.isatty():
+        return _run(["docker", "pull", image], show=True)
+    done = threading.Event()
+
+    def beat() -> None:
+        while not done.wait(PULL_HEARTBEAT):
+            say("Still downloading...")
+
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    try:
+        return _run(["docker", "pull", image], show=True)
+    finally:
+        done.set()
+        thread.join(timeout=1)
+
+
+def pull_images(images: list[str], tell: Callable[[str], None] | None = None) -> None:
     """Pull with the user's normal Docker login, because `compose up` won't have access to it."""
+    say = tell or (lambda _: None)
     for image in dict.fromkeys(images):
         if has_image(image):
             continue
@@ -235,7 +257,8 @@ def pull_images(images: list[str]) -> None:
                 "registry, and that can be anything in your own network. If it is your own "
                 f"registry, run `docker pull {image}` yourself first."
             )
-        if _run(["docker", "pull", image], show=True).returncode:
+        say(f"Downloading {image}...")
+        if _pull(image, say).returncode:
             hint = (
                 ""
                 if "@sha256:" in image

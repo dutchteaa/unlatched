@@ -843,3 +843,20 @@ def test_wrong_path_folder_and_bad_yaml_give_plain_errors(tmp_path):
         sandbox.parse_compose(broken)
     assert '"broken.yml"' in str(error.value)
     assert "<unicode string>" not in str(error.value)
+
+
+def test_slow_image_download_tells_what_it_is_doing_without_a_terminal(monkeypatch):
+    monkeypatch.setattr(sandbox, "PULL_HEARTBEAT", 0.05)
+    monkeypatch.setattr(sandbox.sys.stdout, "isatty", lambda: False)
+
+    def slow_pull(args, **options):
+        if args[1] == "image":
+            return SimpleNamespace(returncode=1, stdout="", stderr="No such image")
+        time.sleep(0.16)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(sandbox, "_run", slow_pull)
+    messages = []
+    sandbox.pull_images(["me/app:1"], tell=messages.append)
+    assert messages[0] == "Downloading me/app:1..."
+    assert "Still downloading..." in messages[1:]
