@@ -1021,9 +1021,10 @@ class Compared(browser.Visitor):
         return pattern.search(self.look(page or self.page)[1])
 
     to_click = 9  # links and buttons on every page
+    user, email, names = "me", "me@example.com", ()
 
     def controls(self, page=None):
-        return [({"visible": True}, None)] * self.to_click
+        return [({"visible": True, "label": "Rooms", "menu": False}, None)] * self.to_click
 
     def fields(self, page=None):
         return []
@@ -1103,6 +1104,13 @@ def test_after_a_bad_moment_the_app_did_look_at_the_login():
         ("Invalid credentials", 1, None),
         ("Too many attempts", 2, None),
         ("Something went wrong. Retry", 1, None),
+        ("Unknown user", 1, None),
+        ("Your account is disabled", 1, None),
+        ("Login failed", 1, None),
+        # The same words about something else.
+        ("No backups yet. Status: unknown. Users", 3, True),
+        ("Last backup: failed. Notifications: disabled.", 1, True),
+        ("Last error: none. Updates: unavailable", 2, True),
         # The same words on a page where you can do things are about something else.
         ("Queries blocked, accounts locked", 9, True),
         ("My rooms", 1, True),
@@ -1207,6 +1215,108 @@ def test_waiting_until_the_app_wants_to_answer(answers, waits, status):
     assert visitor.status == status
 
 
+def test_a_button_about_old_logins_is_not_for_logging_in():
+    assert Compared("/", {"/": ("Sign in history", "Sign in")}).logged_in() is True
+    assert Compared("/home", {"/home": ("Sign-in methods", "Sign in")}).got_in() is True
+    assert Compared("/", {"/": ("Sign in", "Log in")}).logged_in() is False
+
+
+class WithMenu(Unsteady):
+    """The page is only a message, but has a button that opens a menu. `menus` is ours, theirs."""
+
+    def __init__(self, menus):
+        super().__init__({"/": ("Too many notes", "password")})
+        self.menus, self.opened, self.deadline = menus, set(), time.monotonic() + 60
+
+    def controls(self, page=None):
+        number = (page or self.page).number
+        info = {"visible": True, "label": "Menu", "menu": True, "href": None}
+        return [(info, number)]
+
+    def click(self, control, sends=False):
+        self.opened.add(control)
+        return True
+
+    def find(self, pattern, page=None, visible=True):
+        page = page or self.page
+        if page.number in self.opened and pattern.search(self.menus[page.number]):
+            return {}, None
+        return super().find(pattern, page, visible)
+
+
+@pytest.mark.parametrize(
+    ("menus", "answer"),
+    [
+        (("Log out", "Help"), True),
+        (("Help", "Help"), None),
+        (("Log out", "Log out"), None),  # it is there for everyone
+    ],
+)
+def test_a_small_page_can_have_its_logout_in_a_menu(menus, answer):
+    visitor = WithMenu(menus)
+    visitor.new_context = lambda: SimpleNamespace(
+        new_page=lambda: SimpleNamespace(url="", number=1, keyboard=MagicMock()),
+        close=lambda: None,
+        route=lambda *_: None,
+    )
+    visitor.page.keyboard = MagicMock()
+    assert visitor.logged_in() is answer
+
+
+def test_a_menu_that_leads_to_another_page_proves_nothing():
+    visitor = WithMenu(("Log out", "Help"))
+    visitor.pages["/other"] = ("Log out", "Log out")
+    visitor.new_context = lambda: SimpleNamespace(
+        new_page=lambda: SimpleNamespace(url="", number=1, keyboard=MagicMock()),
+        close=lambda: None,
+        route=lambda *_: None,
+    )
+
+    def leave_the_page(control, sends=False):
+        if not control:
+            visitor.page.url = visitor.base + "/other"
+        return True
+
+    visitor.click = leave_the_page
+    visitor.page.keyboard = MagicMock()
+    assert visitor.logged_in() is None
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_the_name_of_a_login_can_be_on_its_menu(works):
+    visitor = FakePages(form("user", "password"))
+    seen = []
+
+    def got_in():
+        seen.append(visitor.known_as())
+        return works
+
+    visitor.got_in = got_in
+    assert visitor.log_in("admin", "admin") is works
+    assert seen == [["admin"]]
+    assert visitor.known_as() == (["admin"] if works else [])
+
+
+@pytest.mark.parametrize(
+    ("landed", "home", "there", "answer", "unclear"),
+    [
+        ("/desk", False, True, True, False),
+        ("/desk", None, True, True, False),
+        ("/desk", False, None, False, True),
+        ("/desk", None, False, False, True),
+        ("/desk", False, False, False, False),
+        ("/", None, None, False, True),
+        ("/", False, None, False, False),
+        ("/", True, None, True, False),
+    ],
+)
+def test_getting_in_remembers_that_we_could_not_tell(landed, home, there, answer, unclear):
+    visitor = Compared(landed, {"/desk": ("My rooms", "")})
+    visitor.logged_in = lambda landed=None: there if landed else home
+    assert visitor.got_in() is answer
+    assert visitor.unclear is unclear
+
+
 @pytest.mark.parametrize(
     ("logged_in", "why"),
     [
@@ -1220,7 +1330,8 @@ def test_a_logout_that_we_can_not_see_is_not_tested(logged_in, why):
     visitor.open = visitor.click = lambda *_: True
     visitor.clear_the_way = lambda: None
     visitor.page = SimpleNamespace(locator=lambda _: "dialog")
-    visitor.find = lambda pattern, root=None: None if root else ({}, None)
+    visitor.user, visitor.email, visitor.names = "me", "me@example.com", []
+    visitor.find = lambda pattern, root=None: None if root == "dialog" else ({}, None)
     visitor.logged_in = lambda: logged_in
     answer = visitor.leave()
     assert (answer["ok"], answer.get("why")) == (not why, why)
@@ -1303,6 +1414,7 @@ def other(how=None, sign_up_page="/signup", login_page="/login", logins=(), acce
         login_page=login_page,
         create_account=lambda: how,
         app_failed=False,
+        unclear=False,
         go_to_login=lambda: bool(login_page),
         log_in=lambda user, password: accepts_all or (user, password) in logins,
         look_around=lambda: looked.append(sign_up_page),
@@ -1388,6 +1500,75 @@ def test_a_missing_page_is_not_the_same_as_being_refused():
     answer = visitor_with(nothing).stranger()
     assert answer["no_login"] == "not tested: found no login page"
     assert answer["tried"] == 0
+
+
+UNCLEAR = "the app did not show if"
+
+
+def unclear(guest, *answers):
+    """Let nobody tell if a login or sign-up worked. True: it was unclear this time."""
+    answers = list(answers)
+
+    def look(*_):
+        guest.unclear = answers.pop(0) or guest.unclear
+
+    guest.log_in = guest.create_account = look
+    return guest
+
+
+def test_a_login_that_we_can_not_judge_is_not_refused():
+    answer = visitor_with(unclear(other(), True, False)).stranger()
+    assert answer["no_login"] == f"not tested: {UNCLEAR} admin / admin works"
+    assert answer["tried"] == 1
+    answer = visitor_with(unclear(other(), False, True)).stranger()
+    assert answer["no_login"] == f"not tested: {UNCLEAR} admin / changeme works"
+    answer = visitor_with(unclear(other(), True, True)).stranger()
+    assert answer["no_login"] == f"not tested: {UNCLEAR} admin / admin works"
+    assert answer["tried"] == 0
+    # The other side: it did show that.
+    answer = visitor_with(unclear(other(), False, False)).stranger()
+    assert (answer["tried"], answer["no_login"]) == (2, "")
+
+
+def test_a_later_login_that_works_is_still_found():
+    guest = unclear(other(), True)
+    first = guest.log_in
+    guest.log_in = lambda user, password: password == "changeme" or first()
+    answer = visitor_with(guest, other()).stranger()
+    assert (answer["login"], answer["no_login"]) == ("admin / changeme", "")
+
+
+def test_a_second_account_that_we_can_not_judge_is_not_refused():
+    answer = visitor_with(unclear(other(), True)).second_account()
+    assert answer["no_sign_up"] == f"not tested: {UNCLEAR} it made a second account"
+    answer = visitor_with(unclear(other(), False)).second_account()
+    assert answer["no_sign_up"] == "could not create a second account"
+
+
+def test_a_made_up_login_that_we_can_not_judge_did_not_get_in():
+    known = other(logins=[("admin", "admin")])
+    answer = visitor_with(known, unclear(other(), True, True)).stranger()
+    # This login did work, whatever the made-up one does.
+    assert answer["login"] == "admin / admin"
+    assert "sign_up" not in answer
+
+
+@pytest.mark.parametrize(
+    ("unclear", "why"),
+    [
+        (False, "the app did not accept this --user and --password"),
+        (True, f"{UNCLEAR} this --user and --password works"),
+    ],
+)
+def test_our_own_login_that_we_can_not_judge_is_not_refused(unclear, why):
+    visitor = object.__new__(browser.Visitor)
+    visitor.given_logins, visitor.only_given = [("me", "mine")], True
+
+    def log_in(*_):
+        visitor.unclear = unclear
+
+    visitor.log_in = log_in
+    assert visitor.find_a_way_in() == {"ok": False, "why": why}
 
 
 def failing(guest, *answers):
@@ -1833,6 +2014,42 @@ def test_an_app_that_is_busy_does_not_let_strangers_in(tmp_path):
     report = run_app(tmp_path / "docker-compose.yml", FakePerson(interactive=False))
     assert report.findings == []
     assert "every name" not in report.logins
+
+
+# Everyone can sign up and `admin` / `admin` works, but those accounts get a very small page. Its
+# menu is only made when you open it.
+SMALL = """
+USERS["admin"] = "admin"
+SMALL_PAGE = '''<p>No backups yet. Status: unknown. Too many rules. Try again later.</p>
+<button onclick="menu.innerHTML = '<a href=/logout>Log out</a>'">Menu</button><p id=menu></p>'''
+
+
+class Handler(Handler):
+    def do_GET(self):
+        if self.path != "/logout" and self.user() not in (None, "unlatched"):
+            self.answer(SMALL_PAGE)
+        else:
+            super().do_GET()
+
+
+server = ThreadingHTTPServer("""
+
+
+@pytest.mark.docker
+def test_a_stranger_with_a_very_small_page_is_noticed(tmp_path):
+    server = (TIGHT.parent / "server.py").read_text()
+    before, start_server, after = server.partition("server = ThreadingHTTPServer(")
+    assert start_server
+    (tmp_path / "server.py").write_text(before + SMALL + after)
+    # The first account can be made, although `admin` is there already.
+    settings = (TIGHT.parent / "open-sign-up.yml").read_text()
+    (tmp_path / "docker-compose.yml").write_text(settings)
+    report = run_app(tmp_path / "docker-compose.yml", FakePerson(interactive=False))
+    assert report.canary_seen
+    assert {(f.title, f.verdict.name) for f in report.findings} == {
+        ("Anyone can log in with a well-known name and password", "CONFIRMED"),
+        ("Strangers can create an account", "REVIEW"),
+    }
 
 
 @pytest.mark.docker
