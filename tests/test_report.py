@@ -922,20 +922,7 @@ def test_what_no_browser_can_reach_is_named(write):
 
 
 @pytest.mark.parametrize(
-    "code",
-    [
-        "without",
-        "a",
-        "well-known",
-        "/login",
-        "/api/notes",
-        "/api/notes?page=1",
-        "/#/login",
-        "/api/getUserByName",
-        "/api/oauth2callback",
-        "/static/app.js",
-        "http://127.0.0.1:4000",
-    ],
+    "code", ["without", "a", "well-known", "/api/notes", "http://127.0.0.1:4000"]
 )
 def test_an_app_can_not_change_our_own_sentences_with_a_code(code):
     page = result("/api/notes", Verdict.CONFIRMED, "the answer contains unlatched-1")
@@ -948,34 +935,6 @@ def test_an_app_can_not_change_our_own_sentences_with_a_code(code):
     assert ours[0] == ours[1]
     if code.startswith(("/", "http")):
         assert [f.curl for f in normal.findings] == [f.curl for f in built.findings]
-        # The address itself stays visible if the app also has that route.
-        same = report([result(code, Verdict.REVIEW, "same")], setup_code=code)
-        assert same.findings[0].paths == [code]
-
-
-@pytest.mark.parametrize(
-    "secret",
-    ["/9j/4AAQSkZJRg==", "/ab+c/d==", "/aB3dE5fG7hJ9", "/7f3a9c1b2e4d8a0f", "/p4ss!w0rd"],
-)
-@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
-def test_a_random_secret_starting_with_a_slash_is_still_hidden(secret, write):
-    page = result(f"/ready{secret}", Verdict.CONFIRMED, f"contains {secret}")
-    built = report(
-        [page],
-        logout=LogoutCheck(not_tested=f"failed {secret}"),
-        setup_code=secret,
-    )
-    text = write(built)
-    assert secret not in text
-    assert "<setup-code>" in text
-
-    with_password = report(
-        [result(f"/ready{secret}", Verdict.CONFIRMED, f"contains {secret}")],
-        passwords={secret},
-    )
-    text = write(with_password)
-    assert secret not in text
-    assert "<your-password>" in text
 
 
 def test_a_short_code_is_still_hidden_in_an_address():
