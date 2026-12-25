@@ -19,7 +19,10 @@ from unlatched.compare import FORMAT, Check, Comparison, Page
 from unlatched.compose import Change, one_line, only_docker_knows
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
+    APP_REFUSES,
+    APP_SILENT,
     OUR_PASSWORD,
+    UNREADABLE,
     Believed,
     ListingCheck,
     LoggedOutCheck,
@@ -317,7 +320,15 @@ def build_report(
             *_pages(Check.OTHER_ACCOUNT, others.results, others.closed),
             *_pages(Check.WELL_KNOWN, well_known.results, well_known.closed),
         ],
-        closed=_closed(logged_out, logout, stranger, others, login_headers),
+        closed=_closed(
+            logged_out,
+            logout,
+            stranger,
+            others,
+            login_headers,
+            not_complete=not_complete,
+            crashed=crashed,
+        ),
         images=images,
         kept=kept,
     )
@@ -403,12 +414,22 @@ def _closed(
     stranger: StrangerCheck,
     others: OtherAccountCheck,
     headers: LoginHeaderCheck,
+    *,
+    not_complete: Iterable[str] = (),
+    crashed: Iterable[str] = (),
 ) -> set[Check]:
     """List the checks of the whole app that really asked everything, and found nothing."""
-    asked_all = headers.tried and not headers.unanswered
+    missed = set(not_complete)
+    if missed & {APP_SILENT, APP_REFUSES}:
+        # If the app stopped answering or started refusing everything, nothing is proven closed.
+        return set()
+    readable = UNREADABLE not in missed
+    running = not crashed
+    asked_all = headers.tried and not headers.unanswered and readable and running
     closed = {
-        # If the session ended by itself, the logout did not do that.
+        # If the session ended by itself or a part crashed, the logout did not close it.
         Check.LOGOUT: logout.tested
+        and running
         and not (logout.still_open or logout.unanswered or logged_out.session_ended),
         # Only if we tried them all. The one that worked last time can be the last one. If every
         # login works, `no_login` says that.
@@ -416,7 +437,10 @@ def _closed(
         and stranger.tried >= len(COMMON_LOGINS),
         # Only if it was refused. Not finding the page can be our own mistake.
         Check.SIGN_UP: stranger.no_sign_up == REFUSED,
-        Check.SHARING: others.tested and not (others.results or others.unanswered),
+        Check.SHARING: others.tested
+        and readable
+        and running
+        and not (others.results or others.unanswered),
         # Only with our own name. That can be the only one that works.
         Check.LOGIN_HEADER: asked_all and not headers.user and not headers.only_admin,
         Check.LOCAL_HEADER: asked_all and not headers.place,

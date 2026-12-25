@@ -17,6 +17,10 @@ from unlatched.compare import Check, Comparison, OldFinding
 from unlatched.compose import Change
 from unlatched.record import Contacted
 from unlatched.replay import (
+    APP_REFUSES,
+    APP_SILENT,
+    LOGIN_ENDED,
+    UNREADABLE,
     Believed,
     ListingCheck,
     LoggedOutCheck,
@@ -902,6 +906,16 @@ def test_a_run_that_was_cut_short_is_not_a_clean_result(write):
         write(report([LEAK], not_complete=built.not_complete)).split()
     )
     assert json.loads(to_json(built))["not_complete"] == built.not_complete
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
+@pytest.mark.parametrize("reason", [APP_SILENT, APP_REFUSES, UNREADABLE])
+def test_new_incomplete_reasons_fit_in_every_format(write, reason):
+    built = report([FINE], not_complete=[reason], logout=LogoutCheck(not_tested=LOGIN_ENDED))
+    text = " ".join(write(built).split())
+    assert f"not complete: {reason}." in text
+    assert f"not tested: {LOGIN_ENDED}" in text
+    assert built.incomplete
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])

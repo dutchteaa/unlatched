@@ -19,8 +19,11 @@ from test_report import (
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED
 from unlatched.classify import Verdict
-from unlatched.compare import OLD_PACKED, ReportError, compare, load_report, place
+from unlatched.compare import OLD_PACKED, Check, ReportError, compare, load_report, place
 from unlatched.replay import (
+    APP_REFUSES,
+    APP_SILENT,
+    LOGIN_ENDED,
     PROXY_STOPPED,
     UNREADABLE,
     ListingCheck,
@@ -369,8 +372,26 @@ def test_checks_that_the_earlier_run_did_not_finish_are_not_blamed_on_an_update(
         assert blamed not in to_text(compared(partial, new))
 
     # Edge cases: session ended before logout, every login worked, no login page.
-    ended = saved(report([FINE], session_ended=True))
+    ended = saved(report([FINE], session_ended=True, logout=LogoutCheck(not_tested=LOGIN_ENDED)))
     assert blamed in to_text(compared(ended, logout))
+    ended_closed = saved(report([FINE], session_ended=True))
+    assert blamed in to_text(compared(ended_closed, logout))
+    # If the app stopped answering or started refusing everything, any check can look closed.
+    for reason in (APP_SILENT, APP_REFUSES):
+        broken = saved(report([FINE], stranger=CLOSED, others=others(), not_complete=[reason]))
+        for new in all_cases:
+            assert blamed in to_text(compared(broken, new))
+        # And in the other direction, such a run never marks an old finding gone.
+        now = report([FINE], stranger=CLOSED, others=others(), not_complete=[reason])
+        assert now.closed == set()
+    # Unreadable pages or a crash in this run never mark private-page findings gone either.
+    unreadable_now = report([FINE], stranger=CLOSED, others=others(), not_complete=[UNREADABLE])
+    assert {Check.SHARING, Check.LOGIN_HEADER, Check.LOCAL_HEADER}.isdisjoint(unreadable_now.closed)
+    assert Check.LOGOUT in unreadable_now.closed
+    crashed_now = report([FINE], stranger=CLOSED, others=others(), crashed=["db"])
+    assert {Check.LOGOUT, Check.SHARING, Check.LOGIN_HEADER, Check.LOCAL_HEADER}.isdisjoint(
+        crashed_now.closed
+    )
     every = saved(
         report(
             [FINE],

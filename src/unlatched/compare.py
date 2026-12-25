@@ -14,7 +14,7 @@ from unlatched.automatic import COMMON_LOGINS
 from unlatched.browser import shape
 from unlatched.classify import Verdict
 from unlatched.record import split_address
-from unlatched.replay import UNREADABLE
+from unlatched.replay import APP_REFUSES, APP_SILENT, UNREADABLE
 
 FORMAT = 2  # of the JSON report. Raise it when older reports can't be read the same way anymore
 # Reports from 0.3.0 used this text before `UNREADABLE` replaced it.
@@ -134,13 +134,17 @@ def load_report(path: Path) -> OldReport:
 
 def _not_done(data: dict) -> set[Check]:
     """List the whole-app checks that the earlier run did not finish."""
+    not_complete = set(data.get("not_complete") or ())
+    if not_complete & {APP_SILENT, APP_REFUSES}:
+        # If the app stopped answering or started refusing everything, any check can look closed.
+        return set(WHOLE_APP)
     logout = str(data.get("after_logout") or "")
     logins = str(data.get("well_known_logins") or "")
     sign_up = str(data.get("sign_up") or "")
     others = str(data.get("other_accounts") or "")
     headers = str(data.get("login_by_header") or "")
     crashed = bool(data.get("crashed"))
-    packed = bool({UNREADABLE, OLD_PACKED}.intersection(data.get("not_complete") or ()))
+    packed = bool(not_complete & {UNREADABLE, OLD_PACKED})
     tried_user = headers == "not accepted" or (
         headers.startswith("works with")
         and (
