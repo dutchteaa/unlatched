@@ -287,6 +287,17 @@ def test_a_check_that_the_earlier_run_did_not_have_is_not_blamed_on_an_update(sa
     assert blamed not in to_text(
         compared(saved(with_headers(only_admin=True)), with_headers(place=FROM_HERE))
     )
+    # In --manual, a local header working still means user headers only tried admin.
+    manual_local = saved(
+        report(
+            [FINE],
+            opened_by="you, in your own browser",
+            login_headers=LoginHeaderCheck(tried=1, only_admin=True, place=FROM_HERE),
+        )
+    )
+    assert blamed in to_text(compared(manual_local, with_headers(user=REMOTE_USER)))
+    auto_local = saved(with_headers(place=FROM_HERE))
+    assert blamed not in to_text(compared(auto_local, with_headers(user=REMOTE_USER)))
 
 
 def test_checks_that_the_earlier_run_did_not_finish_are_not_blamed_on_an_update(saved):
