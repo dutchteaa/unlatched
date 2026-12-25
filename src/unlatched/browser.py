@@ -188,6 +188,30 @@ FIELDS = "input, textarea, select, [contenteditable=true], [contenteditable='']"
 REFUSED = "could not create a second account"
 APP_FAILED = "not tested: the app answered with an error"
 UNCLEAR = "the app did not show if"  # and then what we tried
+VERIFY_EMAIL = "the app wants to verify your email address, and no email can arrive in the sandbox"
+CAPTCHA = "the sign-up page has a captcha"
+ONLY_ERRORS = "the app only answered with errors"
+
+VERIFY_EMAIL_TEXT = re.compile(
+    r"\b(verif(y|ied|ication)|confirm(ation)?|activat(e|ion))\b.{0,30}"
+    r"\b(e-?mail|inbox|address|link|account)\b"
+    r"|\b(e-?mail|address)\b.{0,20}"
+    r"\b(verif(y|ied|ication)|unverified|not verified|confirm(ed|ation)?)\b"
+    r"|\bcheck your (inbox|e-?mail)\b"
+    r"|\bsent\b.{0,30}\b(sign[ -]?in|log[ -]?in|magic|verif\w*|confirm\w*|activat\w*)\s+link\b"
+    r"|\b(bevestig|verifieer)\b.{0,25}\be-?mail"
+    r"|\bcontroleer\b.{0,25}\b(inbox|e-?mail|postvak)\b"
+    r"|\be-?mail(-adresse)?\b.{0,20}\b(best[äa]tig|nicht best[äa]tigt)"
+    r"|\b(best[äa]tigungslink|postfach pr[üu]fen)\b"
+    r"|\b(v[ée]rifi(er|ez)|confirm(er|ez))\b.{0,25}\b(e-?mail|courriel|bo[îi]te)\b"
+    r"|\b(verifica(r)?|confirma(r)?|revisa)\b.{0,25}\b(correo|bandeja)\b",
+    re.I,
+)
+CAPTCHA_FIELD = re.compile(
+    r"captcha|turnstile|altcha|not a robot|are you (a )?(human|robot)"
+    r"|\b\d+\s*[+\-×*]\s*\d+\s*=?\s*\?",
+    re.I,
+)
 
 VISIBLE = """
 const visible = e => {
@@ -267,6 +291,20 @@ READ_ERRORS = (
 READ_POLICY = """() => [
   ...document.querySelectorAll("meta[http-equiv=content-security-policy i]")
 ].some(e => /upgrade-insecure-requests/i.test(e.content))"""
+
+# Visible captcha widget on a sign-up page. We never try to solve one.
+HAS_CAPTCHA = (
+    "() => {"
+    + VISIBLE
+    + """
+  const sel = [
+    "[class*=captcha i]", "[id*=captcha i]", "[data-sitekey]", "altcha-widget",
+    "iframe[src*=captcha i]", "iframe[src*=turnstile i]",
+    "img[src*=captcha i]", "img[alt*=captcha i]",
+  ].join(", ");
+  return [...document.querySelectorAll(sel)].some(e => visible(e));
+}"""
+)
 
 
 # This container is on the network of the app, but a page may not use that. The browser of the user
@@ -375,6 +413,10 @@ class Visitor:
     sent = ()  # the addresses that got the last form, and their status
     status = 200  # of the last answer to `open`, and 0 if there was none
     app_failed = False  # True: it gave an error instead of a page, or for something that we sent
+    got_error = False  # True: at least one open() got 0, 429 or 5xx
+    got_page = False  # True: at least one open() got a real answer (< 500 and != 429)
+    wants_email_verification = False  # True: after submitting, it asked to verify an email
+    saw_captcha = False  # True: the sign-up page had a captcha (never solved)
     unclear = False  # True: after a login or a sign-up, we could not tell if it worked
     pages_left = False  # True: there was no time to open every page
     noting = False  # tell each step, for the file that people can share when we can't get in
@@ -545,6 +587,10 @@ class Visitor:
         if not self.is_down():
             self.app_failed = failed_before  # it only failed for a moment
         if page == self.page:
+            if self.is_down():
+                self.got_error = True
+            else:
+                self.got_page = True
             status = answer and answer.status
             blocked = answer and answer.headers.get("x-unlatched-blocked")
             self.note(opened=address, status=status, blocked=blocked, error=error)
@@ -1091,13 +1137,39 @@ class Visitor:
             why += f". It needs {place}, and a browser normally can't reach a container"
         return {"ok": False, "why": why}
 
+    def has_captcha(self) -> bool:
+        """Tell if this page has a captcha. Never try to solve one."""
+        if any(info["visible"] and CAPTCHA_FIELD.search(info["name"]) for info, _ in self.fields()):
+            return True
+        with suppress(Exception):
+            return bool(self.page.evaluate(HAS_CAPTCHA))
+        return False
+
+    def check_verify_email(self, before_url: str, before_lines: list[str]):
+        """Notice when a submitted form leads to an email-verification or sign-in-link message."""
+        after_url = getattr(getattr(self, "page", None), "url", "")
+        if after_url != before_url and not self.passwords():
+            path, body = self.look(self.page)
+            if VERIFY_EMAIL_TEXT.search(f"{path} {body}"):
+                self.wants_email_verification = True
+                return
+        added = [line for line in self.lines() if line.strip() and line not in before_lines]
+        if added and VERIFY_EMAIL_TEXT.search(" ".join(added)):
+            self.wants_email_verification = True
+
     def find_a_way_in(self) -> dict:
         self.deadline = time.monotonic() + 180
+        self.got_error = self.got_page = False
+        self.wants_email_verification = self.saw_captcha = False
         for user, password in self.given_logins:
             self.note(tries="a login that we got, or that we found in the settings or the log")
             if self.log_in(user, password):
                 return {"ok": True, "how": f"logged in as {user}"}
         if self.only_given:
+            if self.got_error and not self.got_page:
+                return {"ok": False, "why": ONLY_ERRORS}
+            if self.wants_email_verification:
+                return {"ok": False, "why": VERIFY_EMAIL}
             why = "the app did not accept this --user and --password"
             if self.unclear or self.app_failed:
                 why = f"{UNCLEAR} this --user and --password works"
@@ -1114,6 +1186,12 @@ class Visitor:
                 return {"ok": True, "how": f"logged in with the well-known login {user}/{password}"}
         if self.logged_in():
             return {"ok": True, "how": "got in"}
+        if self.got_error and not self.got_page:
+            return {"ok": False, "why": ONLY_ERRORS}
+        if self.wants_email_verification:
+            return {"ok": False, "why": VERIFY_EMAIL}
+        if self.saw_captcha:
+            return {"ok": False, "why": CAPTCHA}
         if self.unclear:
             return {"ok": False, "why": f"{UNCLEAR} a login or a new account works"}
         if self.asks_for_code() and not self.find(LOG_IN):
@@ -1131,13 +1209,13 @@ class Visitor:
         if self.sign_up():
             return "created an account"
         # That can have been a setup page, which leads to the sign-up page.
-        if self.tried_sign_up:
+        if self.tried_sign_up and not self.saw_captcha and not self.wants_email_verification:
             self.wait_for_restart()
             if self.sign_up():
                 return "created an account"
         for user in dict.fromkeys([*self.names, self.user, self.email]):
             # Some apps ask to log in after signing up. Without a sign-up this can't work.
-            if self.tried_sign_up and self.log_in(user, self.password):
+            if self.tried_sign_up and not self.saw_captcha and self.log_in(user, self.password):
                 return "created an account and logged in"
         return None
 
@@ -1175,9 +1253,11 @@ class Visitor:
         root = self.form_with_password()
         if not self.passwords():
             # Some apps ask for the name first and the password on the next page.
+            before_url, before_lines = self.page.url, self.lines()
             self.fill(root, user, user=user)
             self.send(root)
             if not self.passwords():
+                self.check_verify_email(before_url, before_lines)
                 before, self.account = self.account, user
                 if self.got_in():
                     return True
@@ -1185,8 +1265,11 @@ class Visitor:
                 return False
             root = self.form_with_password()
         asked = self.asks_new_password()
+        before_url, before_lines = self.page.url, self.lines()
         self.fill(root, user, user=user, password=password)
         self.send(root)
+        # Check before got_in() navigates back to "/".
+        self.check_verify_email(before_url, before_lines)
         # With our own password, this account doesn't need a new one.
         if self.asks_new_password() and not asked and password != self.password:
             return self.change_password(user, password)
@@ -1294,9 +1377,14 @@ class Visitor:
         self.tried_sign_up = True
         self.sign_up_page = self.here()
         for _ in range(8):  # some apps have a setup with several pages
+            if self.has_captcha():
+                self.saw_captcha = True
+                return False
             before = self.look(self.page), self.page.url
+            before_lines = self.lines()
             root = self.form_with_password() if self.passwords() else self.page.locator("body")
             self.fill_and_send(root)
+            self.check_verify_email(before[1], before_lines)
             now = self.look(self.page), self.page.url
             if now == before or not self.time_left():
                 break
@@ -1633,7 +1721,9 @@ class Visitor:
         elif guest.sign_up_page:
             # An app that fails did not refuse anything, and "can't tell" is not a "no".
             answer["no_sign_up"] = APP_FAILED if guest.app_failed else REFUSED
-            if guest.unclear:
+            if getattr(guest, "saw_captcha", False):
+                answer["no_sign_up"] = f"not tested: {CAPTCHA}"
+            elif guest.unclear:
                 answer["no_sign_up"] = f"not tested: {UNCLEAR} it made a second account"
         else:
             answer["no_sign_up"] = "found no sign-up page"

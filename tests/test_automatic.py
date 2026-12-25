@@ -1080,6 +1080,163 @@ def test_a_setup_code_that_we_do_not_have_is_explained():
     assert "its log may say where it is" in answer["why"]
 
 
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (
+            {"got_error": True, "got_page": False},
+            "the app only answered with errors",
+        ),
+        (
+            {"got_error": True, "got_page": True},
+            "found no login or sign-up page",
+        ),
+        (
+            {"wants_email_verification": True},
+            "the app wants to verify your email address, and no email can arrive in the sandbox",
+        ),
+        (
+            {"saw_captcha": True},
+            "the sign-up page has a captcha",
+        ),
+    ],
+)
+def test_fixed_reasons_are_returned_when_entry_fails(flags, expected):
+    visitor = object.__new__(browser.Visitor)
+    visitor.given_logins, visitor.common_logins, visitor.only_given = [], [], False
+    visitor.use_filled_in_login = visitor.logged_in = lambda: False
+    visitor.find = lambda pattern, *_, **__: None
+    visitor.fields = visitor.controls = lambda root=None: []
+    visitor.missing = visitor.not_loaded = visitor.not_reached = set()
+
+    def create():
+        for name, value in flags.items():
+            setattr(visitor, name, value)
+        return None
+
+    visitor.create_account = create
+    answer = visitor.enter()
+    assert answer == {"ok": False, "why": expected}
+
+
+@pytest.mark.parametrize(
+    ("before_url", "after_url", "before_lines", "after_lines", "passwords", "expected"),
+    [
+        (
+            "http://a/register",
+            "http://a/verify-email",
+            ["Sign up"],
+            ["Verify your email", "Check your inbox for a confirmation link."],
+            0,
+            True,
+        ),
+        (
+            "http://a/login",
+            "http://a/sent",
+            ["Sign in"],
+            ["Check your email", "We sent a one-time sign-in link to your inbox."],
+            0,
+            True,
+        ),
+        (
+            "http://a/login",
+            "http://a/login",
+            ["Log in", "Username", "Password"],
+            ["Log in", "Please verify your email address first.", "Username", "Password"],
+            1,
+            True,
+        ),
+        (
+            "http://a/register",
+            "http://a/verify",
+            ["Registreren"],
+            ["Bevestig je e-mailadres om door te gaan."],
+            0,
+            True,
+        ),
+        (
+            "http://a/register",
+            "http://a/verify",
+            ["Registrieren"],
+            ["Bitte E-Mail-Adresse bestätigen."],
+            0,
+            True,
+        ),
+        # Static "Confirm your email" field label on a refused sign-up is not email verification.
+        (
+            "http://a/register",
+            "http://a/register",
+            ["Sign up", "Email", "Confirm your email", "Password"],
+            ["Sign up", "Username already taken", "Email", "Confirm your email", "Password"],
+            1,
+            False,
+        ),
+        (
+            "http://a/login",
+            "http://a/login",
+            ["Log in", "Email", "Password"],
+            ["Log in", "Wrong email or password", "Email", "Password"],
+            1,
+            False,
+        ),
+    ],
+)
+def test_verify_email_detection_only_matches_real_verification_answers(
+    before_url, after_url, before_lines, after_lines, passwords, expected
+):
+    visitor = object.__new__(browser.Visitor)
+    visitor.wants_email_verification = False
+    visitor.page = SimpleNamespace(url=after_url)
+    visitor.lines = lambda: after_lines
+    visitor.look = lambda page: (after_url.removeprefix("http://a"), " ".join(after_lines))
+    visitor.passwords = lambda page=None: passwords
+    visitor.check_verify_email(before_url, before_lines)
+    assert visitor.wants_email_verification is expected
+
+
+@pytest.mark.parametrize(
+    ("fields", "widget", "expected"),
+    [
+        ([field("captcha")], False, True),
+        ([field("What is 4 + 3? Answer")], False, True),
+        ([field("cf-turnstile-response")], False, True),
+        ([field("username"), field("password", "password")], True, True),
+        # Normal sign-up and setup fields are not a captcha.
+        ([field("username"), field("email", "email"), field("password", "password")], False, False),
+        ([field("age", "number"), field("setup_token")], False, False),
+    ],
+)
+def test_captcha_is_detected_and_normal_forms_are_not(fields, widget, expected):
+    visitor = object.__new__(browser.Visitor)
+    visitor.fields = lambda root=None: [(info, None) for info in fields]
+    visitor.page = SimpleNamespace(evaluate=lambda script: widget)
+    assert visitor.has_captcha() is expected
+
+
+def test_sign_up_stops_without_submitting_when_a_captcha_is_present():
+    submitted = []
+    visitor = object.__new__(browser.Visitor)
+    visitor.base = "http://127.0.0.1:1"
+    visitor.page = SimpleNamespace(url="http://127.0.0.1:1/register", evaluate=lambda _: False)
+    visitor.go_to_sign_up = lambda: True
+    visitor.fields = lambda root=None: [(field("What is 4 + 3? captcha"), None)]
+    visitor.fill_and_send = lambda root: submitted.append(root)
+    assert visitor.sign_up() is False
+    assert visitor.saw_captcha is True
+    assert submitted == []
+
+
+def test_open_tracks_whether_the_app_only_answered_with_errors():
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.patience = "http://127.0.0.1:1", 60
+    visitor.page = Answers((500, ""), (200, ""))
+    visitor.settle = lambda page: None
+    visitor.open("/")
+    assert (visitor.got_error, visitor.got_page) == (True, False)
+    visitor.open("/")
+    assert (visitor.got_error, visitor.got_page) == (True, True)
+
+
 def test_the_setup_code_is_remembered_but_not_shown(monkeypatch):
     # Some apps remove the file after their setup, but the code can still be in their addresses.
     found = [SetupCode("c0de-1234", "web-1", "/data/code"), SetupCode()]
