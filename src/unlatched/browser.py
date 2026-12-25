@@ -802,7 +802,7 @@ class Visitor:
             # visitor has to log in first.
             refused = status >= 400 and status not in (404, self.status)
             logins = self.logins(self.page)
-            # We are out if we still get the same button to log in as a visitor, or nothing else.
+            # We are out if we still get the same buttons to log in as a visitor, or nothing else.
             # Another link with such words can also be for who is in, such as "Login settings".
             only_logins = logins and len(logins) == self.count_shown(self.page)
             out = not refused and (self.same_login(page) or only_logins)
@@ -828,7 +828,12 @@ class Visitor:
         return [info["label"].lower() for info, _ in self.find_all(LOG_IN, page)]
 
     def same_login(self, page) -> bool:
-        return not set(self.logins(self.page)).isdisjoint(self.logins(page))
+        """Tell if we still get everything with which a visitor can log in.
+
+        One of them is not enough: "Login help" can be at the bottom of every page.
+        """
+        theirs = set(self.logins(page))
+        return bool(theirs) and theirs <= set(self.logins(self.page))
 
     def new_fields(self, page) -> bool:
         """Tell if we can fill in something that a visitor can't. A message doesn't have that."""

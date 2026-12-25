@@ -1392,6 +1392,18 @@ def test_who_still_gets_the_same_login_button_is_out(ours, to_click, landed):
     assert visitor.logged_in(landed) is False
 
 
+@pytest.mark.parametrize("landed", [None, "/"])
+def test_a_login_link_for_everyone_does_not_mean_that_we_are_out(landed):
+    # "Login help" is at the bottom of every page. Only a visitor also gets "Log in".
+    links = dict.fromkeys(("Kitchen", "Garden", "Attic", "Hall", "Login help"), "/kitchen")
+    private = {"/kitchen": ("Kitchen, Login help", "password, Log in, Login help")}
+    start = {"/": ("Rooms, Login help", "Welcome, Log in, Login help")}
+    assert WithLinks(links, start | private).logged_in(landed) is True
+    # After a refused login, we still get both.
+    start = {"/": ("Unknown name, Log in, Login help", "Welcome, Log in, Login help")}
+    assert WithLinks(links, start | private).logged_in(landed) is False
+
+
 def test_a_refused_login_costs_no_extra_visits():
     # Most logins that we try are refused, and an app can block who asks too much.
     links = dict.fromkeys(("Kitchen", "Garden", "Attic", "Hall", "Log in"), "/kitchen")
