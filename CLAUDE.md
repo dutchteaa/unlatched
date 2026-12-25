@@ -58,7 +58,7 @@ The automatic browser tries this, in this order:
 - Look for a normal login form everywhere first. Only without one: a login form in a same-origin iframe, or a two-step login that asks for the name or email first. A login without a password never counts: a page that asks for a code from an email is also only for us (mark unclear and forget cookies and storage).
 - The browser can also read Dutch, German, French and Spanish pages. Non-English words use whole-word boundaries (`words()`), except glued German and Dutch parts that don't appear in English words.
 - Icon-only buttons are only clicked after controls with words, using safe clues (`hint`), and never if a clue matches `OTHER_ICON` or `DANGER` (for forms we filled ourselves and links, only `REMOVES` or `LOG_OUT`).
-- When getting in fails, `browser.py` returns fixed reasons (`VERIFY_EMAIL`, `CAPTCHA`, `ONLY_ERRORS`, plus `NO_LOGIN`, `NEED_CODE`, `NO_START`, `BAD_LOGIN`) matched by `LOGIN_ADVICE` in `run.py` ("Could not verify" or a password line after login is not email verification). An ordinary checkbox ("I am not a robot") gets ticked; any captcha asking for an answer, a picture or a sum is left alone.
+- When getting in fails, `browser.py` returns fixed reasons (`VERIFY_EMAIL`, `CAPTCHA`, `ONLY_ERRORS`, plus `NO_LOGIN`, `NEED_CODE`, `NO_START`, `BAD_LOGIN`) matched by `LOGIN_ADVICE` in `run.py` ("Could not verify" or a password line after login is not email verification). unlatched doesn't solve captchas (an answer, a picture or a sum) and leaves recognised captcha fields empty; an ordinary checkbox ("I am not a robot") only gets ticked if the form marks it `required`.
 
 ## Stack
 
@@ -111,6 +111,7 @@ tests/
   apps/picky/      nobody can get in; repeats settings and input, for tests of help.py
   apps/tiny/       for the tests of the sandbox and the recorder
   data/            an earlier report on `leaky`, for the tests of `--compare`
+  in_parts.py      runs tests in parts at the same time, for the slow ones on GitHub
   test_logins_in_logs.py  tests for finding logins in container logs
 docs/plans/        ideas that were worked out first, and what became different
 docs/              the page on PyPI (pypi.md) and the design of the website
@@ -141,7 +142,7 @@ This network setup was tested on Docker 29.10 and works:
 
 - Every app container gets `cap_drop: [NET_RAW]`. The host always has an IPv6 link-local address (`fe80::`) on the bridge once a container joins, and with Docker's default capabilities a raw packet from the app reaches it, even with IPv6 off in the container.
 
-`check_docker()` stops before the question (and before downloading anything) if Docker is rootless, is Docker Desktop, or runs on another computer. An address such as `tcp://127.0.0.1` can be this computer, so also compare the hostname. Missing Docker or Compose, denied permission, and an unreachable daemon also stop with clear messages, removing the empty run folder if Docker was never touched.
+`check_docker()` stops before the question (and before downloading anything) if Docker is rootless or Docker Desktop, and for Docker on another computer when the endpoint isn't a Unix socket and the hostname differs (an address such as `tcp://127.0.0.1` can be this computer, so compare the hostname; if another computer has the same hostname or a forwarded socket, `check_isolation()` still stops before the app starts). Missing Docker or Compose, denied permission, and an unreachable daemon also stop with clear messages, removing the empty run folder if Docker was never touched.
 
 At startup, create a throwaway network with these options, attach a container, and check the host's addresses on its bridge (`br-` plus the first 12 characters of the network ID). Any IPv4 address or any IPv6 address outside `fe80::/10` is a failure, and so is a bridge we can't find. An idle bridge shows no address at all, so the check means nothing without a container. Don't rely on `docker network create` failing: Docker 26.1 accepts `isolated` without an error and ignores it. If the check fails, stop and explain that Docker needs updating. Don't fall back to a weaker setup. Distro packages can be too old for it.
 
