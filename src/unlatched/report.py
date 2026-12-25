@@ -436,6 +436,9 @@ def _closed(
     return {check for check, is_closed in closed.items() if is_closed}
 
 
+START_YOURSELF = "start the app yourself"
+
+
 def _as_a_stranger(
     stranger: StrangerCheck, url: str, own: str, https: Iterable[str]
 ) -> list[Finding]:
@@ -447,7 +450,7 @@ def _as_a_stranger(
             return f"open {url}{path}"
         # In the user's own browser, the sandbox can't be on the address of the app itself.
         scheme = "https" if (part or own) in https else "http"
-        return f"start the app yourself, open {scheme}://{part or own}{path}"
+        return f"{START_YOURSELF}, open {scheme}://{part or own}{path}"
 
     findings = []
     if stranger.login:
@@ -754,7 +757,7 @@ USE_KEEP = f"{KEEP} Use --keep to leave it on."
 
 def _uses_sandbox(findings: Iterable[Finding]) -> bool:
     """Tell if any finding has a command or address that runs against the sandbox."""
-    return any(f.curl or not f.steps.startswith("start the app yourself") for f in findings)
+    return any(f.curl or not f.steps.startswith(START_YOURSELF) for f in findings)
 
 
 # --- Formats ----------------------------------------------------------------
