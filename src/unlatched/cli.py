@@ -171,13 +171,21 @@ def run(
             compare=load_report(compare) if compare else None,
         )
         report = run_app(compose_file, Prompts(yes), options)
+        existed = any(
+            (output / name).exists() for name in ("unlatched-report.md", "unlatched-report.json")
+        )
         try:
             saved = " and ".join(map(str, save_report(report, output)))
         except OSError as error:
             why = str(error) if error.strerror else "the folder changed at the same moment"
             typer.echo(f"\nCould not save the report: {printable(why)}", err=True)
         else:
-            typer.echo(f"\nSaved as {printable(saved)}")
+            note = (
+                " (replaced the earlier report; use --output to keep separate runs)"
+                if existed
+                else ""
+            )
+            typer.echo(f"\nSaved as {printable(saved)}{note}")
         if report.found:
             raise typer.Exit(1)
         if report.incomplete:

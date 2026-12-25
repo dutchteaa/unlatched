@@ -338,6 +338,19 @@ def test_unreachable_or_denied_docker_says_it_once_and_leaves_no_folder(
     assert not state_dir.exists() or not list(state_dir.iterdir())
 
 
+def test_overwriting_an_earlier_report_is_mentioned(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "run_app", lambda *args: report([FINE]))
+    args = ["a.yml", "--yes", "--output", str(tmp_path)]
+    first = CliRunner().invoke(app, args)
+    assert first.exit_code == 0
+    assert "Saved as" in first.output
+    assert "replaced" not in first.output
+    second = CliRunner().invoke(app, args)
+    assert second.exit_code == 0
+    assert "replaced the earlier report" in second.output
+    assert "--output" in second.output
+
+
 @pytest.mark.parametrize(
     ("connection", "command"),
     [
