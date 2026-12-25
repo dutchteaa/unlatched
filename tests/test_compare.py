@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from test_report import (
@@ -18,10 +19,10 @@ from test_report import (
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED
 from unlatched.classify import Verdict
-from unlatched.compare import ReportError, compare, load_report, place
+from unlatched.compare import OLD_PACKED, ReportError, compare, load_report, place
 from unlatched.replay import (
-    PACKED_TWICE,
     PROXY_STOPPED,
+    UNREADABLE,
     ListingCheck,
     LoginHeaderCheck,
     LogoutCheck,
@@ -345,12 +346,14 @@ def test_checks_that_the_earlier_run_did_not_finish_are_not_blamed_on_an_update(
     for new in (login, sign_up):
         assert blamed not in to_text(compared(crashed, new))
 
-    # Packed-twice pages hide our test text from sharing and header checks, not from logout/login.
-    packed = saved(report([FINE], stranger=CLOSED, others=others(), not_complete=[PACKED_TWICE]))
-    for new in (sharing, user_header, local_header):
-        assert blamed in to_text(compared(packed, new))
-    for new in (logout, login, sign_up):
-        assert blamed not in to_text(compared(packed, new))
+    # Unreadable pages (both 0.4.0 UNREADABLE and 0.3.0 OLD_PACKED) hide our test text from
+    # sharing and header checks, not from logout/login/sign-up.
+    for reason in (UNREADABLE, OLD_PACKED):
+        packed = saved(report([FINE], stranger=CLOSED, others=others(), not_complete=[reason]))
+        for new in (sharing, user_header, local_header):
+            assert blamed in to_text(compared(packed, new))
+        for new in (logout, login, sign_up):
+            assert blamed not in to_text(compared(packed, new))
 
     # A complete earlier run that skipped individual checks warns for those checks only.
     partial = saved(
@@ -394,6 +397,24 @@ def test_checks_that_the_earlier_run_did_not_finish_are_not_blamed_on_an_update(
         )
     )
     assert blamed not in to_text(compared(no_signup_page, sign_up))
+
+
+def test_a_030_report_with_the_old_packed_twice_text_still_warns(tmp_path):
+    blamed = "The earlier run did not do this test"
+    data = json.loads((Path(__file__).parent / "data" / "leaky-report.json").read_text())
+    data["findings"] = []
+    data["other_accounts"] = "could not open any of the 3 private pages with our test text"
+    data["login_by_header"] = "not accepted"
+    data["not_complete"] = [OLD_PACKED]
+    old_file = tmp_path / "old-030.json"
+    old_file.write_text(json.dumps(data))
+    old = load_report(old_file)
+
+    sharing = report([FINE], others=others(result("/notes/1", REVIEW, "came across it")))
+    for new in (sharing, with_headers(user=REMOTE_USER), with_headers(place=FROM_HERE)):
+        assert blamed in to_text(compared(old, new))
+    logout = report([FINE], logout=LogoutCheck(tested=1, still_open=["/me"]))
+    assert blamed not in to_text(compared(old, logout))
 
 
 def test_everything_is_new_after_a_clean_report(saved):

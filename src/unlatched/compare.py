@@ -14,9 +14,11 @@ from unlatched.automatic import COMMON_LOGINS
 from unlatched.browser import shape
 from unlatched.classify import Verdict
 from unlatched.record import split_address
-from unlatched.replay import PACKED_TWICE
+from unlatched.replay import UNREADABLE
 
 FORMAT = 2  # of the JSON report. Raise it when older reports can't be read the same way anymore
+# Reports from 0.3.0 used this text before `UNREADABLE` replaced it.
+OLD_PACKED = "some private pages are packed twice, so we can't look for our text in them"
 
 
 class Check(StrEnum):
@@ -138,7 +140,7 @@ def _not_done(data: dict) -> set[Check]:
     others = str(data.get("other_accounts") or "")
     headers = str(data.get("login_by_header") or "")
     crashed = bool(data.get("crashed"))
-    packed = PACKED_TWICE in (data.get("not_complete") or ())
+    packed = bool({UNREADABLE, OLD_PACKED}.intersection(data.get("not_complete") or ()))
     tried_user = headers == "not accepted" or (
         headers.startswith("works with")
         and (
