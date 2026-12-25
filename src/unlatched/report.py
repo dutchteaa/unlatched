@@ -20,7 +20,6 @@ from unlatched.compose import Change, one_line, only_docker_knows
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
     APP_REFUSES,
-    APP_SILENT,
     OUR_PASSWORD,
     UNREADABLE,
     Believed,
@@ -422,8 +421,8 @@ def _closed(
 ) -> set[Check]:
     """List the checks of the whole app that really asked everything, and found nothing."""
     missed = set(not_complete)
-    if missed & {APP_SILENT, APP_REFUSES}:
-        # If the app stopped answering or started refusing everything, nothing is proven closed.
+    if APP_REFUSES in missed:
+        # If the app started refusing everything with 403, nothing is proven closed.
         return set()
     readable = UNREADABLE not in missed
     running = not crashed

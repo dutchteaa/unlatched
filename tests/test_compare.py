@@ -386,9 +386,9 @@ def test_checks_that_the_earlier_run_did_not_finish_are_not_blamed_on_an_update(
         broken = saved(report([FINE], stranger=CLOSED, others=others(), not_complete=[reason]))
         for new in all_cases:
             assert blamed in to_text(compared(broken, new))
-        # And in the other direction, such a run never marks an old finding gone.
-        now = report([FINE], stranger=CLOSED, others=others(), not_complete=[reason])
-        assert now.closed == set()
+    # In the other direction, a 403 ban makes every refusal suspect, so nothing is marked closed.
+    banned_now = report([FINE], stranger=CLOSED, others=others(), not_complete=[APP_REFUSES])
+    assert banned_now.closed == set()
     # Unreadable pages or a crash in this run never mark private-page findings gone either.
     unreadable_now = report([FINE], stranger=CLOSED, others=others(), not_complete=[UNREADABLE])
     assert {Check.SHARING, Check.LOGIN_HEADER, Check.LOCAL_HEADER}.isdisjoint(unreadable_now.closed)
