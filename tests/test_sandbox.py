@@ -691,3 +691,45 @@ def test_the_sandbox_never_gets_a_port_from_the_compose_file(monkeypatch):
     server = SimpleNamespace(getsockname=lambda: ("127.0.0.1", next(ports)))
     monkeypatch.setattr(socket, "create_server", lambda *_: contextlib.nullcontext(server))
     assert sandbox.free_port(avoid={8000, 8001}) == 40000
+
+
+def test_missing_docker_gives_a_clear_error(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    def missing(*args, **options):
+        raise FileNotFoundError(2, "No such file or directory", args[0][0])
+
+    monkeypatch.setattr(sandbox.subprocess, "Popen", missing)
+    with pytest.raises(SandboxError, match="Docker is not installed"):
+        sandbox.docker("ps")
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services: {web: {image: a}}\n")
+    with pytest.raises(SandboxError, match="Docker is not installed"):
+        sandbox.parse_compose(compose)
+    # Other commands keep their own error, such as `ip` in `_host_addresses`.
+    with pytest.raises(FileNotFoundError):
+        sandbox._run(["ip", "address"])
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "docker: 'compose' is not a docker command.\nSee 'docker --help'",
+        "unknown command: docker compose",
+    ],
+)
+def test_missing_compose_plugin_gives_a_clear_error(monkeypatch, tmp_path, stderr):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(
+        sandbox,
+        "_run",
+        lambda args, **options: SimpleNamespace(returncode=1, stdout="", stderr=stderr),
+    )
+    compose = tmp_path / "docker-compose.yml"
+    compose.write_text("services: {web: {image: a}}\n")
+    with pytest.raises(SandboxError, match="Docker Compose is not installed"):
+        sandbox.parse_compose(compose)
+    with pytest.raises(SandboxError, match="Docker Compose is not installed"):
+        sandbox.docker("compose", "version")

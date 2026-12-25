@@ -275,6 +275,27 @@ def test_options_work_before_the_file_name():
     assert "gone.yml" in result.output
 
 
+def test_missing_docker_gives_one_clear_message_for_run_and_clean(
+    compose_file, monkeypatch, state_dir, tmp_path
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    def missing(*args, **options):
+        raise FileNotFoundError(2, "No such file or directory", args[0][0])
+
+    monkeypatch.setattr(sandbox.subprocess, "Popen", missing)
+    path = compose_file({"web": {"image": "a"}})
+    for args in ([str(path), "--yes"], ["clean"]):
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 2
+        assert "Docker is not installed" in result.output
+        assert "Traceback" not in result.output
+        assert "FileNotFoundError" not in result.output
+        assert "Nothing to remove" not in result.output
+    assert not state_dir.exists() or not list(state_dir.iterdir())
+
+
 @pytest.mark.parametrize(
     ("connection", "command"),
     [

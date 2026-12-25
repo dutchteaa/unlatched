@@ -55,6 +55,16 @@ MAX_LOG_LINE = 2000  # characters
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
 START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
+NO_DOCKER = "Docker is not installed, or not in PATH. Install Docker to run unlatched."
+NO_COMPOSE = (
+    "Docker Compose is not installed. Install the Docker Compose plugin (`docker compose`)."
+)
+
+
+def _compose_missing(stderr: str) -> bool:
+    return bool(
+        re.search(r"'compose' is not a docker command|unknown command.*compose", stderr, re.I)
+    )
 
 
 class SandboxError(Exception):
@@ -69,15 +79,21 @@ def _run(
 ) -> subprocess.CompletedProcess:
     """Run a command. Its own session keeps Ctrl+C from also killing a cleanup command."""
     pipe = None if show else subprocess.PIPE
-    with subprocess.Popen(
-        args,
-        env=env,
-        stdout=pipe,
-        stderr=pipe,
-        encoding="utf-8",
-        errors="replace",  # app logs can contain anything
-        start_new_session=True,
-    ) as process:
+    try:
+        process = subprocess.Popen(
+            args,
+            env=env,
+            stdout=pipe,
+            stderr=pipe,
+            encoding="utf-8",
+            errors="replace",  # app logs can contain anything
+            start_new_session=True,
+        )
+    except FileNotFoundError:
+        if args and args[0] == "docker":
+            raise SandboxError(NO_DOCKER) from None
+        raise
+    with process:
         try:
             output, error = process.communicate(timeout=timeout)
         except BaseException as problem:
@@ -94,7 +110,10 @@ def _run(
 def docker(*args: str) -> str:
     result = _run(["docker", *args])
     if result.returncode:
-        raise SandboxError(f"`docker {args[0]}` failed: {result.stderr.strip()}")
+        stderr = result.stderr.strip()
+        if args[:1] == ("compose",) and _compose_missing(stderr):
+            raise SandboxError(NO_COMPOSE)
+        raise SandboxError(f"`docker {args[0]}` failed: {stderr}")
     return result.stdout.strip()
 
 
@@ -237,6 +256,8 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
             command += ["-f", str(file), "config", "--format", "json", *args]
             result = _run(command, env=env)
             if result.returncode:
+                if _compose_missing(result.stderr):
+                    raise SandboxError(NO_COMPOSE)
                 raise ComposeError(f"Compose can't read this file:\n{result.stderr.strip()}")
             return json.loads(result.stdout or "null") or {}
 
@@ -512,6 +533,8 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
         def up(*args: str) -> None:
             result = _run([*command, *args], env=env, timeout=START_TIMEOUT)
             if result.returncode:
+                if _compose_missing(result.stderr):
+                    raise SandboxError(NO_COMPOSE)
                 raise SandboxError(f"The app did not start:\n{result.stderr.strip()}")
 
         # Docker chooses the address of our DNS server, because a fixed one can be in use on the
