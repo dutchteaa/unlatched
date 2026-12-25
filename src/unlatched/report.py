@@ -569,11 +569,10 @@ def _conclusion(report: Report) -> str:
             f"Nothing found in the {report.tested} requests we tested, but the test is not "
             f"complete: {why}."
         )
-    if other := [*report.well_known_only_ports, *report.untested_ports]:
-        what = "another port was" if len(other) == 1 else "other ports were"
+    if report.well_known_only_ports:
         return (
-            f"Nothing found in the {report.tested} requests we tested, but {what} not tested: "
-            f"{_first(other)}."
+            f"Nothing found in the {report.tested} requests we tested, "
+            f"but we only took a quick look at {_first(report.well_known_only_ports)}."
         )
     return f"Nothing found in the {report.tested} requests we tested."
 
