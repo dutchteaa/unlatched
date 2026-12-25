@@ -7,9 +7,9 @@
 - A login that only asks for a name, and then for a code from an email, doesn't count as a login anymore.
 - Waits up to 45 seconds when a starting app answers with a `500` error or a page that keeps reloading itself, and says so while waiting.
 - Finds more passwords that apps print in their log (such as `Pass:` or with the name on another line), and skips passwords of a database or mail server.
-- When the browser can't get in, it now says when the app wants to verify an email address, has a captcha, or only answers with errors, and gives matching advice.
-- Leaves a captcha alone when it asks for an answer, a picture or a sum, and says so.
-- Stops before downloading anything if you use rootless Docker, Docker Desktop or Docker on another computer, and gives clear errors when Docker or Compose is missing, stopped or denied.
+- When the browser can't get in, it gives matching advice, and says when it sees email verification, a captcha or only errors.
+- unlatched doesn't solve captchas (an answer, a picture or a sum), and leaves a captcha field that it recognises empty.
+- Stops before downloading anything for rootless Docker and Docker Desktop (and usually for Docker on another computer, or else before the app starts), and gives clear errors when Docker or Compose is missing, stopped or denied.
 - On Windows itself, prints one sentence with exit code `2` instead of a Python error with exit code `1`.
 - Reports put findings anyone can reach from outside first, show the `--keep` note before the first command, wrap to your screen width, and distinguish findings from the number of tested requests.
 - Adds a short reminder under "Nothing found", warns when an app uses live connections and at most 2 private pages were found, and stops suggesting `--service` and `--port` for database or UDP ports.
