@@ -606,7 +606,10 @@ def test_a_file_outside_the_folder_is_not_copied(build, tmp_path):
 
 def test_a_folder_is_not_mounted(build, folder):
     (folder / "photos").mkdir()
-    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "photos")]}))
+    sandbox = build({"volumes": [bind(folder / "photos")]})
+    assert_replaced_by_an_empty_volume(sandbox)
+    assert "it is a folder" in change(sandbox, "volumes").what
+    assert "regular file" not in change(sandbox, "volumes").what
 
 
 def test_a_big_file_is_not_copied(build, folder):
@@ -620,7 +623,9 @@ def test_a_missing_file_becomes_an_empty_volume(build, folder):
 
 def test_a_pipe_is_not_copied(build, folder):
     os.mkfifo(folder / "pipe")
-    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "pipe")]}))
+    sandbox = build({"volumes": [bind(folder / "pipe")]})
+    assert_replaced_by_an_empty_volume(sandbox)
+    assert "it is not a regular file" in change(sandbox, "volumes").what
 
 
 ENV_FILES = [".env", ".env.local", "prod.env", ".envrc", ".env-prod", ".env_live", "env", ".ENV"]
