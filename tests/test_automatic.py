@@ -322,6 +322,11 @@ def test_localized_fields_are_filled_with_matching_values():
     assert visitor.value_for("text", "titel", "t", None, None) == "t"
 
 
+def test_probed_paths_stay_short_so_english_apps_are_not_slowed_down():
+    assert len(browser.LOGIN_PATHS) == 6
+    assert len(browser.SIGNUP_PATHS) == 6
+
+
 def test_pages_that_are_all_alike_have_the_same_shape():
     shape = browser.shape
     assert shape("http://a/notes/12") == shape("http://a/notes/345")

@@ -164,30 +164,8 @@ NOT_LOGIN_FORM = re.compile(
     re.I,
 )
 
-LOGIN_PATHS = (
-    "/login",
-    "/signin",
-    "/auth/login",
-    "/user/login",
-    "/admin",
-    "/account/login",
-    "/inloggen",
-    "/anmelden",
-    "/connexion",
-    "/entrar",
-)
-SIGNUP_PATHS = (
-    "/signup",
-    "/register",
-    "/setup",
-    "/install",
-    "/auth/register",
-    "/auth/signup",
-    "/registreren",
-    "/registrieren",
-    "/inscription",
-    "/registro",
-)
+LOGIN_PATHS = ("/login", "/signin", "/auth/login", "/user/login", "/admin", "/account/login")
+SIGNUP_PATHS = ("/signup", "/register", "/setup", "/install", "/auth/register", "/auth/signup")
 
 CONTROLS = (
     "a, button, summary, input[type=submit], input[type=button], [role=button], "
