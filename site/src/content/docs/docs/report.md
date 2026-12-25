@@ -10,9 +10,9 @@ CONFIRMED: Anyone can list the uploaded files
   The app shows a list of files in this folder, including the one we uploaded. That
   makes private files easy to find.
 
-  What we saw: the list of files contains 14ed8b4ac271.txt
+  What we saw: the list of files contains d88fddf7f259.txt
     /files/
-  Try it: curl http://127.0.0.1:43937/files/
+  Try it: curl http://127.0.0.1:33885/files/
 ```
 
 ## Confirmed or review
