@@ -127,24 +127,36 @@ def _comes_from_an_address(image: str) -> bool:
     if not slash or not re.search(r"[.:A-Z]|^localhost$", server):
         return False  # then it is from Docker Hub, and the first part is only a name
     name = server.partition(":")[0]
-    return server.startswith("[") or is_an_address(name) or _leads_to_this_computer(name)
+    return server.startswith("[") or is_an_address(name) or _is_local_name(name)
 
 
-def _leads_to_this_computer(name: str) -> bool:
-    """Tell if this name means the computer itself, such as `ip6-localhost`.
+def _own_names() -> set[str]:
+    """Return this computer's own hostname, both full and short."""
+    name = socket.gethostname().rstrip(".").lower()
+    return {name, name.partition(".")[0]} - {""}
+
+
+def _is_local_name(name: str) -> bool:
+    """Tell if this name means this computer or a private address in `/etc/hosts`.
 
     We don't ask a DNS server. Any other name is in the list of changes, so the user saw it.
     """
+    wanted = name.rstrip(".").lower()
+    if not wanted:
+        return False
+    if wanted in _own_names():
+        return True
     try:
         lines = HOSTS.read_text(errors="replace").lower().splitlines()
     except OSError:
         return False
     for line in lines:
         address, *names = line.partition("#")[0].split() or [""]
-        if name.lower() in names:
+        if wanted in (entry.rstrip(".") for entry in names):
             with contextlib.suppress(ValueError):  # not a real address
                 found = ipaddress.ip_address(address)
-                if found.is_loopback or found.is_unspecified:
+                found = getattr(found, "ipv4_mapped", None) or found
+                if not found.is_global or found.is_multicast:
                     return True
     return False
 
@@ -160,9 +172,9 @@ def pull_images(images: list[str]) -> None:
             )
         if _comes_from_an_address(image):
             raise SandboxError(
-                f"The image {image} comes from an address instead of a website, and that can be "
-                "anything in your own network. If it is your own registry, run `docker pull "
-                f"{image}` yourself first."
+                f"The image {image} comes from an address or a local name instead of a public "
+                "registry, and that can be anything in your own network. If it is your own "
+                f"registry, run `docker pull {image}` yourself first."
             )
         if _run(["docker", "pull", image], show=True).returncode:
             hint = (
