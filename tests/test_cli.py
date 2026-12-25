@@ -64,7 +64,8 @@ def test_a_login_from_the_test_values_is_tried(tmp_path, compose_file, monkeypat
     for step in ("check_isolation", "start", "wait_until_ready"):
         monkeypatch.setattr(sandbox, step, lambda *args, **_: None)
     monkeypatch.setattr(run.Replayer, "get", lambda *args: None)  # there is no proxy
-    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "")
+    monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [("web-1", "web")])
+    monkeypatch.setattr(sandbox, "container_log", lambda *args, **_: "Admin password: made-up-1")
     seen = []
     monkeypatch.setattr(
         run, "_Test", lambda *args, **values: seen.extend([args[5], values]) or 1 / 0
@@ -72,7 +73,7 @@ def test_a_login_from_the_test_values_is_tried(tmp_path, compose_file, monkeypat
     with pytest.raises(ZeroDivisionError):
         run_app(path, FakePerson(), Options(env_file=tmp_path / "test.env"))
     logins, others = seen
-    assert logins == [("boss", "a$b")]
+    assert logins == [("boss", "a$b"), ("admin", "made-up-1")]
     # The help file may not have the name of an own image, or a value from --env-file.
     assert others["self_built"] == {"web"}
     assert "boss" in others["test_values"]

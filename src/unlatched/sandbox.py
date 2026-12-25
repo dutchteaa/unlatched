@@ -745,12 +745,13 @@ def wait_until_ready(
     first_reloading = None
     last_answered = False
     while time.monotonic() < deadline:
-        last_answered = False
         with contextlib.suppress(httpx.TransportError):
             # trust_env=False: never send this through a proxy from the user's settings. And only
             # peek at small HTML pages, because an answer can be endless.
             options = {"timeout": 5, "trust_env": False, "headers": headers}
             with httpx.stream("GET", url, **options) as response:
+                # Not earlier: an app that is only too slow for this try is still there.
+                last_answered = False
                 status, server = response.status_code, response.headers.get("Server", "")
                 if response.headers.get(ANSWER_HEADER) == ours:
                     if status == 500:
@@ -903,6 +904,13 @@ def likely_cause(logs: str, changes: list[Change]) -> Change | None:
     """Guess which removed setting the app misses. It is a hint, so it may be wrong."""
     host_power = [c for c in changes if c.host_power]
     warnings = [c for c in changes if c.warning]
+    return next(iter([*causes_in_log(logs, changes), *host_power, *warnings]), None)
+
+
+def causes_in_log(logs: str, changes: list[Change]) -> list[Change]:
+    """List the removed settings that fit with an error in the log, the best guess first."""
+    host_power = [c for c in changes if c.host_power]
+    warnings = [c for c in changes if c.warning]
     by_key = {c.key: c for c in reversed(changes)}
 
     guesses = []
@@ -914,7 +922,7 @@ def likely_cause(logs: str, changes: list[Change]) -> Change | None:
         guesses += [c for c in warnings if c.key == "volumes"] + [by_key.get("configs")]
     if re.search(r"not set|required|missing|undefined", logs, re.IGNORECASE):
         guesses.append(by_key.get("env_file"))
-    return next((c for c in [*guesses, *host_power, *warnings] if c), None)
+    return [c for c in guesses if c]
 
 
 # --- Cleanup ----------------------------------------------------------------

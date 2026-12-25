@@ -387,21 +387,32 @@ def test_an_app_that_was_mostly_skipped_is_not_a_clean_result():
 @pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_an_app_that_uses_websockets_for_most_things_gets_a_warning(write):
     ws = lambda n: Counter({"live connection (WebSocket)": n})  # noqa: E731
-    # 4 private pages next to a WebSocket, or 1 private page in a static-heavy SPA.
-    assert "only tested a small part" in " ".join(write(report([FINE] * 4, skipped=ws(4))).split())
+    # 2 private pages next to a WebSocket, or 1 private page in a static-heavy SPA.
+    assert "only tested a small part" in " ".join(write(report([FINE] * 2, skipped=ws(4))).split())
     shipped = [result(f"/{i}.js", Verdict.SHIPPED) for i in range(10)]
     assert "only tested a small part" in " ".join(
         write(report([FINE, *shipped], skipped=ws(1))).split()
     )
     # A normal app that merely has a live-update WebSocket or Socket.IO polling next to many tested
     # private pages does not warn, even if polling produced many live requests.
-    assert "small part" not in write(report([FINE] * 5, skipped=ws(1)))
+    assert "small part" not in write(report([FINE] * 3, skipped=ws(1)))
+    public = [result(f"/{i}", Verdict.PUBLIC) for i in range(30)]
+    assert "small part" not in write(report([FINE] * 4 + public, skipped=ws(1)))
+    # One live request next to 32 pages is a reason to warn, but not what the app "mostly" uses.
+    text = " ".join(write(report([FINE] * 2 + public, skipped=ws(1))).split())
+    assert "only tested a small part" in text
+    assert "mostly" not in text
     assert "small part" not in write(report([FINE] * 20 + shipped, skipped=ws(25)))
     # Writing requests below tested count (like leaky, tight, or a normal SPA) still do not warn.
     assert "small part" not in write(
         report([FINE] * 3, skipped=Counter({"can change something": 2}))
     )
     assert "small part" not in write(report([]))
+
+
+@pytest.mark.parametrize(("tested", "words"), [(1, "(1 page tested)"), (2, "(2 pages tested)")])
+def test_one_page_is_not_called_pages(tested, words):
+    assert words in report([FINE], logout=LogoutCheck(tested=tested)).logout
 
 
 def test_confirmed_findings_are_reported_privately():
