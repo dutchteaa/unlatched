@@ -335,7 +335,7 @@ def test_a_login_is_only_advised_if_it_can_help(monkeypatch, other_port):
     monkeypatch.setattr("unlatched.run.AutomaticBrowser", Browser)
     monkeypatch.setattr(_Test, "explain_crashes", lambda self: [])
     parts = SimpleNamespace(own=None, places={}, container_ports={})
-    parts.replayer = SimpleNamespace(limit=TimeLimit())
+    parts.replayer = SimpleNamespace(limit=TimeLimit(), check_proxy=lambda: None)
     person = FakePerson(interactive=False)
     test = _Test(person, "0123456789ab", 4000, CANARY, Options(), [], [], {}, parts)
     with contextlib.ExitStack() as stack, pytest.raises(SandboxError) as error:

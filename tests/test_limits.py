@@ -169,7 +169,7 @@ def test_a_page_that_does_not_answer_after_the_logout_is_not_closed(web, answers
         web.pages["/me"] = 429, {}, ""
     check = check_after_logout(replayer, first, [get("/logout")])
     assert check.tested == 0
-    assert check.not_tested == "the private pages did not answer"
+    assert check.not_tested == "the private pages gave no answer that we can use"
 
 
 # --- A browser that hangs ---------------------------------------------------
@@ -447,7 +447,7 @@ def test_a_program_that_copies_the_error_of_our_proxy_never_hides_a_thing(
     report, browser, screen = whole_run()
     assert ["/note"] in [finding.paths for finding in report.findings]
     assert report.not_complete == [PROXY_STOPPED] and report.incomplete
-    assert "very large upload" in screen
+    assert PROXY_STOPPED in screen
     text = to_text(report)
     assert "found no button" not in text
     if when != "crashes":
