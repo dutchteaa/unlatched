@@ -65,13 +65,14 @@ def classify(
     started: float,
     public_before: bool,
     known_pages: list[list[Answer]],
-    echoes: list[Answer],
+    echoes: list[Answer] | None,
 ) -> Classified:
     """Compare the answer with a login (`control`) and without one. The first match wins.
 
     `known_pages` holds samples of the login page and of pages that don't exist, each requested
     twice. `echoes` holds answers for the same address with a made-up name instead of the canary.
-    `started` is when the run began.
+    It is None if we needed those and did not get them: then the canary in this answer can be just
+    the address again, so it proves nothing. `started` is when the run began.
     """
     if control is None or control.status >= 400:
         return Classified(Verdict.SKIPPED, "did not work with your login either")
@@ -79,10 +80,9 @@ def classify(
         return Classified(Verdict.SKIPPED, "no answer without a login")
     if anonymous.status == 429:
         return Classified(Verdict.SKIPPED, "the app said there were too many requests")
-    if contains(anonymous, canary) and not (
-        echoes and same_page(anonymous, echoes, also_ignore=[canary])
-    ):
-        return Classified(Verdict.CONFIRMED, f"the answer contains {canary}")
+    if contains(anonymous, canary) and echoes is not None:
+        if not (echoes and same_page(anonymous, echoes, also_ignore=[canary])):
+            return Classified(Verdict.CONFIRMED, f"the answer contains {canary}")
     if anonymous.status in REFUSALS or anonymous.status in REDIRECTS:
         return Classified(Verdict.PROTECTED)
     # Some apps show their login page on every address, also before login. So look at this before
@@ -99,6 +99,14 @@ def classify(
     if anonymous.body == control.body:
         return Classified(Verdict.REVIEW, "gives the same answer as with your login")
     return Classified(Verdict.REVIEW, "gives a different answer than with your login")
+
+
+def says_nothing(answer: Answer | None) -> bool:
+    """Tell if this is no answer about the page: none at all, too many requests or a broken app.
+
+    So the page is not closed. An error can still show private data, so look for our text first.
+    """
+    return answer is None or answer.status == 429 or answer.status >= 500
 
 
 def contains(answer: Answer, canary: str) -> bool:

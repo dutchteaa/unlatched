@@ -27,6 +27,7 @@ from unlatched.classify import (
     contains,
     is_listing,
     same_page,
+    says_nothing,
 )
 from unlatched.compose import local_address, local_host
 from unlatched.login_headers import Headers, from_this_computer, usable, who_is_asking
@@ -542,7 +543,7 @@ def check_logged_out(
                     anonymous = replayer.get(path, headers)
                     known = pages.like(path, headers)
                     if anonymous and contains(anonymous, canary) and canary in unquote(path):
-                        echoes = _echoes(replayer, path, headers, canary)
+                        echoes = _echoes(replayer, path, headers, anonymous, canary)
                 result = classify(
                     control,
                     anonymous,
@@ -615,23 +616,51 @@ def _unique_pages(exchanges: list[Exchange], skipped: Counter) -> list[Exchange]
     return list(pages.values())
 
 
-def _echoes(replayer: Replayer, path: str, headers: list, canary: str) -> list[Answer]:
-    """Request the same address with made-up names, to see if the app just repeats the name."""
-    answers = []
-    for _ in range(2):
-        made_up = f"unlatched-{secrets.token_hex(4)}"
-        answers.append(replayer.get(re.sub(re.escape(canary), made_up, path), headers))
-    return [] if None in answers else answers
+def _echoes(
+    replayer: Replayer, path: str, headers: list, answer: Answer, canary: str
+) -> list[Answer] | None:
+    """Request the same address with made-up names, to see if the app just repeats the name.
+
+    `answer` is what the app says to the real one. Return None if we can't compare it.
+    """
+
+    def made_up() -> Answer | None:
+        name = f"unlatched-{secrets.token_hex(4)}"
+        return replayer.get(re.sub(re.escape(canary), name, path), headers)
+
+    echoes = [made_up(), made_up()]
+    if any(echo is None or echo.status == 429 for echo in echoes):
+        return None
+    broken = [echo.status >= 500 and echo.status != answer.status for echo in echoes]
+    if any(broken):
+        # Some apps always break on a name that they don't have. That is a real difference, but only
+        # if the page itself works in between. Otherwise the app was broken for a moment.
+        again = replayer.get(path, headers)
+        works = again and again.status == answer.status and contains(again, canary)
+        last = made_up() if works and all(broken) else None
+        if last is None or last.status < 500:
+            return None
+    return echoes
 
 
 def _shows_canary(
-    replayer: Replayer, path: str, headers: list, answer: Answer, canary: str
-) -> bool:
-    """Tell if our text is in this answer, and not only because it repeats the address."""
-    if not contains(answer, canary) or canary not in unquote(path):
-        return contains(answer, canary)
-    echoes = _echoes(replayer, path, headers, canary)
-    return not (echoes and same_page(answer, echoes, also_ignore=[canary]))
+    replayer: Replayer, path: str, headers: list, answer: Answer | None, canary: str
+) -> bool | None:
+    """Tell if our text is in this answer, and not only because it repeats the address.
+
+    Return None if this answer says nothing. That is not the same as a page that is closed.
+    """
+    if answer is None or answer.status == 429:
+        return None
+    if contains(answer, canary):
+        if canary not in unquote(path):
+            return True
+        echoes = _echoes(replayer, path, headers, answer, canary)
+        if echoes is None:
+            return None
+        if not same_page(answer, echoes, also_ignore=[canary]):
+            return True
+    return None if says_nothing(answer) else False
 
 
 class _KnownPages:
@@ -703,7 +732,7 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
             in_order = sorted(folders.items(), key=lambda item: item[0])
             for folder, file in replayer.limit.each(in_order):
                 answer = replayer.get(folder, without_login(file, before))
-                if answer is None or answer.status == 429:
+                if says_nothing(answer):
                     continue
                 if not is_listing(answer):
                     check.closed.append(folder)
@@ -758,10 +787,11 @@ def check_after_logout(
                     if name.lower() == "cookie":
                         page.session.cookies.update(_cookies(value))
             answer = replayer.get(page.exchange.path, page.session.headers(page.exchange))
-            if answer is None or answer.status == 429:
+            still_open = answer is not None and same_page(answer, page.samples)
+            if not still_open and says_nothing(answer):
                 continue
             check.tested += 1
-            if same_page(answer, page.samples):
+            if still_open:
                 check.still_open.append(page.path)
                 check.token_expires = token_expiry(page.session)
                 if page.session.authorization:
@@ -835,10 +865,11 @@ def check_other_account(
         return OtherAccountCheck(not_tested=why)
 
     shared = any(e.canary_received for e in second)
-    check = OtherAccountCheck()
+    check, silent = OtherAccountCheck(), False
     with replayer.limit.keep_results():
         for page in replayer.limit.each(first.protected):
             control = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+            silent = silent or says_nothing(control)
             # A page without our text can look the same for everyone, so it proves nothing.
             if control is None or not control.ok:
                 continue
@@ -847,11 +878,14 @@ def check_other_account(
                 continue
             headers = as_someone_else(page, second, session)
             answer = replayer.get(page.path, headers)
-            if answer is None or answer.status == 429:
+            if answer:
+                session.learn(answer.headers)
+            shown = _shows_canary(replayer, page.path, headers, answer, canary)
+            if shown is None:
+                silent = True
                 continue
-            session.learn(answer.headers)
             check.tested += 1
-            if not _shows_canary(replayer, page.path, headers, answer, canary):
+            if not shown:
                 check.closed.append(page.path)
                 continue
             if shared:
@@ -865,7 +899,10 @@ def check_other_account(
     known = {*check.closed, *(result.path for result in check.results)}
     check.unanswered = len({p.path for p in first.protected if p.has_canary} - known)
     if not check.tested:
-        check.not_tested = replayer.limit.why("no private page had our test text in it")
+        why = "the private pages did not answer"
+        check.not_tested = replayer.limit.why(
+            why if silent else "no private page had our test text in it"
+        )
     if session.authorization:
         check.credential = "Authorization"
     return check
@@ -885,7 +922,9 @@ def _gets_in(
         if answer:
             session.learn(answer.headers)
         nobody = [replayer.get(page.path, page.headers) for _ in range(2)]
-        if answer and answer.ok and None not in nobody and not same_page(answer, nobody):
+        if any(map(says_nothing, nobody)):
+            continue
+        if answer and answer.ok and not same_page(answer, nobody):
             return True
     return False
 
@@ -953,7 +992,7 @@ def check_well_known(
                     # Waiting for the other addresses can take minutes, and would tell us nothing.
                     skipped.add(host)
                 continue
-            if answer is None or answer.status == 429:
+            if says_nothing(answer):
                 continue
             check.asked += 1
             shows = what_it_shows(address, answer)
@@ -1014,10 +1053,10 @@ def check_login_headers(
             return False
         headers = [*page.headers, *extra]
         answer = replayer.get(page.path, headers)
-        if answer is None or answer.status == 429:
+        shown = _shows_canary(replayer, page.path, headers, answer, canary)
+        if shown is None:
             no_answer.add(page.path)
-            return False
-        return _shows_canary(replayer, page.path, headers, answer, canary)
+        return bool(shown)
 
     check, limit = LoginHeaderCheck(only_admin=not names), replayer.limit
     with limit.keep_results():
