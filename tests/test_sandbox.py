@@ -557,11 +557,14 @@ def test_the_app_is_ready_with_the_first_answer_through_our_proxy(wait, status):
 
 def test_an_app_that_gives_500_while_starting_is_waited_for(wait, capsys):
     # A slow database can make the web container return 500 for a while before it is ready.
+    # Without `tell`, wait_until_ready prints nothing directly; run.py passes person.show.
     seen = wait(NOT_YET, (500, OURS), (500, OURS), (200, OURS))
     assert seen == [request_value("s3cret")] * 4
-    output = capsys.readouterr().out
-    assert "500" in output
-    assert output.count("500") == 1
+    assert capsys.readouterr().out == ""
+    messages = []
+    seen = wait(NOT_YET, (500, OURS), (200, OURS), tell=messages.append)
+    assert seen == [request_value("s3cret")] * 3
+    assert len(messages) == 1 and "500" in messages[0]
 
 
 def test_an_app_that_always_gives_500_on_start_still_goes_on(wait, monkeypatch):

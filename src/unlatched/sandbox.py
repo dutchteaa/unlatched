@@ -702,14 +702,13 @@ def wait_until_ready(
     service: str,
     timeout: float = 120,
     host: str | None = None,
-    *,
     tell: Callable[[str], None] | None = None,
 ) -> None:
     """Wait until the app answers through the proxy. Until then the proxy says 502.
 
     `host` is the address of another part of the app, such as `localhost:8000`.
     """
-    say = tell or (lambda text: print(text, flush=True))
+    say = tell or (lambda _: None)
     deadline = time.monotonic() + timeout
     ours = secret(run_id)
     # The first header keeps our own requests out of the recording.
