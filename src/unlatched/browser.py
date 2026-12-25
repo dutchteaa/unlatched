@@ -168,13 +168,14 @@ SETUP = re.compile(
 )
 GO_AWAY = re.compile(
     r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|dismiss"
-    r"|overslaan|negeren|begrepen|niet nu|nee bedankt"
-    r"|[üu]berspringen|ignorieren|verstanden|nicht jetzt|sp[äa]ter|nein danke"
-    r"|ignorer|passer(?=\W*$| l['’]| cette\b)|compris|pas maintenant|plus tard|non merci"
-    r"|omitir|saltar(?! al?\b)|ignorar|entendido|ahora no|m[áa]s tarde|no gracias"
-    r"|(close|sluiten|schlie[ßs]en|fermer|cerrar)"
-    # "Fermer la session" logs out.
-    r"(?!.{0,15}\b(account|compte|cuenta|konto|sesi[óo]n|session|sessie|sitzung)\b))\b",
+    r"|close(?!.{0,15}\b(account|sessions?)\b)"
+    r"|overslaan|niet nu|nee bedankt|[üu]berspringen|nicht jetzt|nein danke"
+    r"|passer(?=\W*$| l['’]| cette\b)|pas maintenant|non merci"
+    r"|omitir|saltar(?! al?\b)|ahora no|no gracias)\b"
+    # Only without anything after it: "Cerrar todas las sesiones" logs out, and "Fermer le projet"
+    # is not about a message either.
+    r"|^\W*(sluiten|schlie[ßs]en|fermer|cerrar|negeren|ignorieren|ignorer|ignorar"
+    r"|begrepen|verstanden|compris|entendido|sp[äa]ter|plus tard|m[áa]s tarde)\W*$",
     re.I,
 )
 NOT_AWAY = re.compile(f"{DANGER.pattern}|{LOG_OUT.pattern}", re.I)

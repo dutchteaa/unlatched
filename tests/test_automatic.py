@@ -649,6 +649,26 @@ def test_links_are_opened_as_in_0_4_0_unless_they_surely_remove_something(table,
         assert bool(visitor.links()) is opened, label
 
 
+@pytest.mark.parametrize(
+    ("table", "clicked"),
+    [
+        ("Close|Skip|Sluiten|Schließen|Später|Fermer|Compris|Cerrar|Entendido", True),
+        (
+            "Close all sessions|Close session|Cerrar todas las sesiones|Cerrar las sesiones"
+            "|Cerrar otras sesiones|Fermer toutes les sessions|Fermer mes sessions"
+            "|Fermer tous les comptes|Fermer définitivement|Fermer le projet|Cerrar cuentas"
+            "|Schließen des Kontos|Sluiten van dossier|Ignorer cet utilisateur",
+            False,
+        ),
+    ],
+)
+def test_only_a_message_is_closed(table, clicked):
+    for label in table.split("|"):
+        visitor, pressed = sees(control(label))
+        visitor.clear_the_way()
+        assert bool(pressed) is clicked, label
+
+
 def test_a_long_name_of_a_field_is_not_slow():
     started = time.perf_counter()
     for piece in ("aB", "a", "a_", "konto ", "schließen ", "Fermer ", "verwijder", "conditions "):
