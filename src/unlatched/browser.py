@@ -748,6 +748,8 @@ class Visitor:
     def got_in(self) -> bool:
         """Tell if the form that we just sent let us in."""
         landed = "/" if self.wants_password() else self.here()
+        if not landed.startswith(("/", "http")):
+            landed = "/"  # the connection was lost, and this is a page of the browser itself
         answers = [self.logged_in()]
         # Some start pages are the same for everyone. Then look at the page where we ended up.
         if not answers[0] and landed != "/":
@@ -755,8 +757,8 @@ class Visitor:
             if answers[1]:
                 self.home = landed
         got_in = any(answers)
-        # Whoever asked has to know that this is not a "no".
-        self.unclear |= not got_in and None in answers
+        # Whoever asked has to know that this is not a "no". For an error, `app_failed` says it.
+        self.unclear |= not got_in and None in answers and not self.app_failed
         return got_in
 
     def wants_password(self) -> bool:
@@ -909,7 +911,7 @@ class Visitor:
                 return {"ok": True, "how": f"logged in as {user}"}
         if self.only_given:
             why = "the app did not accept this --user and --password"
-            if self.unclear:
+            if self.unclear or self.app_failed:
                 why = f"{UNCLEAR} this --user and --password works"
             return {"ok": False, "why": why}
         self.note(tries="a login that is already filled in")

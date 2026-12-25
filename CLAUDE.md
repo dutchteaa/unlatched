@@ -48,7 +48,9 @@ The automatic browser tries this, in this order:
 
 - Some apps want a new password right after the first login, or also a new name. Choose them, and use only those from then on, because the old ones don't work anymore.
 - **Are we in?** Compare the start page with what a new visitor gets. Keep that visit out of the recording.
-- An error (no answer, `429`, `5xx`) on our page or on the visitor's is no proof that we are in, and neither is an empty page or a short message on ours. It is also no proof that we are out. Then wait and compare again, and otherwise say that we can't tell.
+- An error (no answer, `429`, `5xx`) on our page or on the visitor's is no proof that we are in, and neither is an empty page or a short message on ours. It is also no proof that we are out. Then wait and compare again.
+- Such a small page can have "Log out" in a menu. If only ours has it, we are in.
+- **"Can't tell" is never "no".** `got_in()` remembers it in `unclear`. Then a login doesn't count as tried or refused, and the line of that check says `"not tested: the app did not show if ..."`. Like every single check that is not tested, this doesn't change the exit code.
 - `open()` in `browser.py` waits for a `429`, `502` or `503`, and follows `Retry-After`, up to 60 seconds in total for each visitor.
 - Some start pages are the same for everyone. Then compare the page where the login brought us, and be more careful there: a page about a wrong password can also look different for a visitor. In step 7, that would be a false alarm.
 - A page with a password field is a login page, unless you can also log out there. Then the field is for something else, such as a new email address.

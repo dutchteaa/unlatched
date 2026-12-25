@@ -1108,7 +1108,7 @@ def test_after_a_bad_moment_the_app_did_look_at_the_login():
         ("Your account is disabled", 1, None),
         ("Login failed", 1, None),
         # The same words about something else.
-        ("No backups yet. Status: unknown. Users", 3, True),
+        ("No backups yet. Status: unknown. User: boss", 3, True),
         ("Last backup: failed. Notifications: disabled.", 1, True),
         ("Last error: none. Updates: unavailable", 2, True),
         # The same words on a page where you can do things are about something else.
@@ -1261,6 +1261,24 @@ def test_a_small_page_can_have_its_logout_in_a_menu(menus, answer):
     )
     visitor.page.keyboard = MagicMock()
     assert visitor.logged_in() is answer
+
+
+def test_an_error_page_of_the_browser_is_not_where_we_ended_up():
+    # The connection was lost right after the login, but the start page shows the login form.
+    lost = "chrome-error://chromewebdata/"
+    visitor = Compared("/", {"/": LOGIN_PAGE, lost: ("This site can't be reached", "")})
+    visitor.page.url = lost
+    visitor.logged_in = lambda landed=None: None if landed else False
+    assert visitor.got_in() is False
+    assert not visitor.unclear
+
+
+def test_an_app_that_keeps_failing_is_not_called_unclear():
+    # Then there is a better reason to give.
+    visitor = Compared("/", {"/": LOGIN_PAGE})
+    visitor.app_failed, visitor.logged_in = True, lambda: None
+    assert visitor.got_in() is False
+    assert not visitor.unclear
 
 
 def test_a_menu_that_leads_to_another_page_proves_nothing():
@@ -1554,18 +1572,19 @@ def test_a_made_up_login_that_we_can_not_judge_did_not_get_in():
 
 
 @pytest.mark.parametrize(
-    ("unclear", "why"),
+    ("flag", "why"),
     [
-        (False, "the app did not accept this --user and --password"),
-        (True, f"{UNCLEAR} this --user and --password works"),
+        ("", "the app did not accept this --user and --password"),
+        ("unclear", f"{UNCLEAR} this --user and --password works"),
+        ("app_failed", f"{UNCLEAR} this --user and --password works"),
     ],
 )
-def test_our_own_login_that_we_can_not_judge_is_not_refused(unclear, why):
+def test_our_own_login_that_we_can_not_judge_is_not_refused(flag, why):
     visitor = object.__new__(browser.Visitor)
     visitor.given_logins, visitor.only_given = [("me", "mine")], True
 
     def log_in(*_):
-        visitor.unclear = unclear
+        setattr(visitor, flag or "nothing", True)
 
     visitor.log_in = log_in
     assert visitor.find_a_way_in() == {"ok": False, "why": why}
