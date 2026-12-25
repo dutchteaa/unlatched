@@ -52,6 +52,7 @@ def docker_calls(monkeypatch, tmp_path):
     for step in ("check_isolation", "start", "wait_until_ready", "pull_images"):
         monkeypatch.setattr(sandbox, step, lambda *args: None)
     monkeypatch.setattr(sandbox, "has_image", lambda image: False)
+    monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: True)
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "a log")
     monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
     monkeypatch.setattr(run, "ignore_signals", lambda: None)
@@ -111,6 +112,21 @@ def test_ctrl_c_right_before_the_cleanup_does_not_stop_it(docker_calls, monkeypa
     monkeypatch.setattr(sandbox, "cleanup", interrupted)
     assert run_app(TINY, FakePerson(interactive=False)) == "report"
     assert docker_calls == ["made", "removed", "removed"]
+
+
+def docker_is_busy(*args):
+    raise SandboxError("Docker is busy")
+
+
+@pytest.mark.parametrize("runs", [lambda run_id: False, docker_is_busy])
+def test_a_sandbox_that_nobody_can_open_is_not_kept(docker_calls, monkeypatch, runs):
+    # Only the proxy leads to the app, so without it no command from the report works.
+    monkeypatch.setattr(sandbox, "proxy_runs", runs)
+    person = FakePerson(interactive=False)
+    assert run_app(TINY, person, Options(keep=True)) == "report"
+    assert docker_calls == ["made", "removed"]
+    assert "keeps running" not in person.screen
+    assert "can't be opened anymore" in person.screen
 
 
 # --- A real terminal --------------------------------------------------------

@@ -191,7 +191,11 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
     finally:
         kept = False
         try:
-            if options.keep and finished:
+            keep = options.keep and finished
+            if keep and not _can_be_opened(run_id):
+                person.show("\nThe sandbox can't be opened anymore, because its proxy stopped.")
+                keep = False
+            if keep:
                 person.show(f"\nThe app keeps running on http://{public}")
                 if parts.own:
                     person.show("Only use the commands from the report there.")
@@ -218,6 +222,13 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
                     person.show(f"\nCould not remove everything: {error}")
                     person.show(f"Try it again with: unlatched clean {run_id}")
     return report
+
+
+def _can_be_opened(run_id: str) -> bool:
+    """Tell if the user can still reach the app. An error here may not cost them the report."""
+    with contextlib.suppress(SandboxError):
+        return sandbox.proxy_runs(run_id)
+    return False
 
 
 # --- Using and testing the app ----------------------------------------------
