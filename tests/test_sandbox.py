@@ -820,3 +820,26 @@ def test_daemon_errors_are_not_mistaken_for_unreachable_docker(monkeypatch, stde
     assert "docker` group" not in str(error.value)
     assert "Is Docker running" not in str(error.value)
     assert stderr in str(error.value)
+
+
+def test_wrong_path_folder_and_bad_yaml_give_plain_errors(tmp_path):
+    missing = tmp_path / "does-not-exist.yml"
+    with pytest.raises(sandbox.ComposeError) as error:
+        sandbox.parse_compose(missing)
+    assert str(error.value) == f"File not found: {missing}"
+    assert "Errno" not in str(error.value)
+
+    folder = tmp_path / "myapp"
+    folder.mkdir()
+    with pytest.raises(sandbox.ComposeError) as error:
+        sandbox.parse_compose(folder)
+    assert f"{folder} is a folder." in str(error.value)
+    assert str(folder / "docker-compose.yml") in str(error.value)
+    assert "Errno" not in str(error.value)
+
+    broken = folder / "broken.yml"
+    broken.write_text("services:\n  web: [1, 2\n")
+    with pytest.raises(sandbox.ComposeError) as error:
+        sandbox.parse_compose(broken)
+    assert '"broken.yml"' in str(error.value)
+    assert "<unicode string>" not in str(error.value)

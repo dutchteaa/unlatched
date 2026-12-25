@@ -277,11 +277,26 @@ class Parsed:
 
 def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
     """Let Compose parse the file, without the user's `.env`, shell variables or `env_file:`s."""
+    given = path
     path = path.absolute()
+    if path.is_dir():
+        raise ComposeError(
+            f"{given} is a folder. Pass the compose file inside it, such as "
+            f"{given / 'docker-compose.yml'}."
+        )
     try:
         check_files(path)
+    except FileNotFoundError:
+        raise ComposeError(f"File not found: {given}") from None
+    except ComposeError as error:
+        if '"<unicode string>"' in str(error):
+            raise ComposeError(
+                str(error).replace('"<unicode string>"', f'"{given.name}"')
+            ) from None
+        raise
     except (OSError, UnicodeDecodeError) as error:
-        raise ComposeError(f"Can't read {path}: {error}") from error
+        why = getattr(error, "strerror", None) or error
+        raise ComposeError(f"Can't read {given}: {why}") from error
     if env_file:
         env_file = env_file.absolute()
         _refuse_real_env_file(env_file, [path.parent / ".env"])
