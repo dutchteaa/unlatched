@@ -442,10 +442,21 @@ def test_ssh_tunnel_explains_what_to_replace_if_the_address_is_internal(monkeypa
         ("could not create an account or log in", False, ("me", "pw"), False, True, False),
         ("the app did not accept this --user and --password", False, None, False, True, False),
         ("found no login or sign-up page", False, None, False, True, False),
-        ("found no login page, but a field for a secret", False, None, False, True, False),
+        (
+            "found no login page, but a field for a secret or code that we don't have."
+            " If its setup needs one, its log may say where it is",
+            False,
+            None,
+            False,
+            True,
+            False,
+        ),
         ("the start page did not open", False, None, False, True, False),
         ("the sign-up page has a captcha", False, None, False, True, False),
         ("the app only answered with errors", False, None, False, True, False),
+        # A loose word inside another reason does not trigger a special case.
+        ("something else about captcha", False, None, True, True, False),
+        ("something else about verify your email", False, None, True, True, False),
         (
             "the app wants to verify your email address, and no email can arrive in the sandbox",
             False,
@@ -562,8 +573,10 @@ def test_interactive_login_advice_and_existing_account_hint(
         test.get_in(stack)
     assert ("--user" in person.screen) == want_user
     assert ("already exists" in person.screen) == want_exists
-    if "no email can arrive" in why:
+    if why == run.VERIFY_EMAIL:
         assert "--env-file" in person.screen
+        assert "No email can arrive in your own browser either" in person.screen
+        assert "try in your own browser" not in person.screen
 
 
 def test_browser_download_message_says_4_gb(monkeypatch):

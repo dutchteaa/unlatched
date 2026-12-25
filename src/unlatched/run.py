@@ -1033,21 +1033,69 @@ def _sent_sign_up(steps: Iterable[dict]) -> bool:
     return False
 
 
-def _cannot_enter_advice(why: str, *, other_port: bool, has_login: bool) -> str:
-    """Choose non-interactive advice that fits why the automatic browser could not get in."""
+VERIFY_EMAIL = "the app wants to verify your email address, and no email can arrive in the sandbox"
+CAPTCHA = "the sign-up page has a captcha"
+ONLY_ERRORS = "the app only answered with errors"
+NO_LOGIN = "found no login or sign-up page"
+NEED_CODE = "found no login page, but a field for a secret or code that we don't have"
+NO_START = "the start page did not open"
+BAD_LOGIN = "the app did not accept this --user and --password"
+
+# Reason -> (non-interactive advice, interactive lines before manual takeover).
+LOGIN_ADVICE: dict[str, tuple[str, tuple[str, ...]]] = {
+    VERIFY_EMAIL: (
+        " Turn off email verification or set a login in --env-file.",
+        (
+            "No email can arrive in your own browser either. Press Ctrl+C and turn off",
+            "email verification or set a login in --env-file.",
+        ),
+    ),
+    CAPTCHA: (
+        " Use --manual to sign up in your own browser.",
+        ("Please sign up yourself, in your own browser.",),
+    ),
+    ONLY_ERRORS: (
+        " Try again, or use --manual if the app needs more time to start.",
+        ("The app may still be starting. Try it in your own browser below, or Ctrl+C.",),
+    ),
+    NO_LOGIN: (
+        " Use --manual to open it in your own browser.",
+        ("Please open it yourself, in your own browser.",),
+    ),
+    NEED_CODE: (
+        " Use --manual to open it in your own browser.",
+        ("Please open it yourself, in your own browser.",),
+    ),
+    NO_START: (
+        " Use --manual to open it in your own browser.",
+        ("Please open it yourself, in your own browser.",),
+    ),
+    BAD_LOGIN: (
+        " Use --manual to do it in your own browser.",
+        ("Please do it yourself, in your own browser, or Ctrl+C and check --user.",),
+    ),
+}
+DEFAULT_ADVICE = (
+    " Pass a login with --user and --password, or use --manual.",
+    (
+        "If you know a login, press Ctrl+C and run again with --user and --password.",
+        "Or do it yourself, in your own browser below.",
+    ),
+)
+
+
+def _advice_for(why: str, *, other_port: bool = False, has_login: bool = False):
+    """Look up both non-interactive and interactive advice from one table."""
     if other_port:
-        return ""
-    if "no email can arrive" in why or "verify your email" in why:
-        return " Turn off email verification or set a login in --env-file."
-    if "captcha" in why:
-        return " Use --manual to sign up in your own browser."
-    if "only answered with errors" in why:
-        return " Try again, or use --manual if the app needs more time to start."
-    if why.startswith(("found no login", "the start page did not open")):
-        return " Use --manual to open it in your own browser."
-    if has_login or "--user" in why:
-        return " Use --manual to do it in your own browser."
-    return " Pass a login with --user and --password, or use --manual."
+        return "", ()
+    for reason, advice in LOGIN_ADVICE.items():
+        if why == reason or why.startswith(f"{reason}."):
+            return advice
+    return LOGIN_ADVICE[BAD_LOGIN] if has_login else DEFAULT_ADVICE
+
+
+def _cannot_enter_advice(why: str, *, other_port: bool, has_login: bool) -> str:
+    return _advice_for(why, other_port=other_port, has_login=has_login)[0]
 
 
 def _show_cannot_enter(
@@ -1056,20 +1104,8 @@ def _show_cannot_enter(
     """Explain why the browser stopped and what to do next, before manual takeover."""
     why = str(problem)
     person.show(f"\nThe automatic browser could not get in: {why}.")
-    if "no email can arrive" in why or "verify your email" in why:
-        person.show("Press Ctrl+C and turn off email verification or set a login in --env-file,")
-        person.show("or try in your own browser below.")
-    elif "captcha" in why:
-        person.show("Please sign up yourself, in your own browser.")
-    elif "only answered with errors" in why:
-        person.show("The app may still be starting. Try it in your own browser below, or Ctrl+C.")
-    elif why.startswith(("found no login", "the start page did not open")):
-        person.show("Please open it yourself, in your own browser.")
-    elif has_login or "--user" in why:
-        person.show("Please do it yourself, in your own browser, or Ctrl+C and check --user.")
-    else:
-        person.show("If you know a login, press Ctrl+C and run again with --user and --password.")
-        person.show("Or do it yourself, in your own browser below.")
+    for line in _advice_for(why, other_port=problem.other_port, has_login=has_login)[1]:
+        person.show(line)
     if _sent_sign_up(getattr(browser, "steps", ())):
         person.show(f"If your account already exists, try {browser.user} with {browser.password}")
 
