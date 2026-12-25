@@ -692,7 +692,7 @@ class Visitor:
         return clicked
 
     def passwords(self, page=None) -> int:
-        return len(self.password_fields(page))
+        return len(self.password_fields(page, in_frames=True))
 
     def here(self) -> str:
         """Return the address of this page, without the host if it is in the part that we open."""
@@ -864,18 +864,16 @@ class Visitor:
 
     def own_frames(self, page=None) -> list:
         """Return child frames that belong to the app itself."""
-        page = page or getattr(self, "page", None)
-        frames = getattr(page, "frames", None) or ()
-        return [frame for frame in frames[1:] if self.is_ours(getattr(frame, "url", ""))]
+        return [frame for frame in (page or self.page).frames[1:] if self.is_ours(frame.url)]
 
     def form_with_password(self):
         """Return the form around the password field, or the page if there is no form."""
         for scope in (self.page, *self.own_frames()):
             for index in range(scope.locator("form").count()):
                 form = scope.locator("form").nth(index)
-                if self.passwords(form):
+                if self.password_fields(form):
                     return form
-            if scope is not self.page and self.passwords(scope):
+            if scope is not self.page and self.password_fields(scope):
                 return scope.locator("body")
         return self.page.locator("body")
 
@@ -1109,8 +1107,6 @@ class Visitor:
 
         A static answer such as a plain-text 401 can never fill itself in by waiting.
         """
-        if not hasattr(page, "evaluate"):
-            return True
         with suppress(Exception):
             return bool(
                 page.evaluate(
@@ -1194,8 +1190,7 @@ class Visitor:
 
     def check_verify_email(self, before_url: str, before_lines: list[str]):
         """Notice when a submitted form leads to an email-verification or sign-in-link message."""
-        after_url = getattr(getattr(self, "page", None), "url", "")
-        if after_url != before_url and not self.passwords():
+        if self.page.url != before_url and not self.passwords():
             path, body = self.look(self.page)
             if VERIFY_EMAIL_TEXT.search(f"{path} {body}"):
                 self.wants_email_verification = True
@@ -1326,9 +1321,9 @@ class Visitor:
             return False
         return True
 
-    def password_fields(self, root=None) -> list:
+    def password_fields(self, root=None, in_frames: bool = False) -> list:
         found = [(i, f) for i, f in self.fields(root) if i["kind"] == "password" and i["visible"]]
-        if found or (root is not None and not hasattr(root, "frames")):
+        if found or not in_frames:
             return found
         for frame in self.own_frames(root):
             found += [
@@ -1337,7 +1332,7 @@ class Visitor:
         return found
 
     def asks_new_password(self) -> bool:
-        fields = self.password_fields()
+        fields = self.password_fields(in_frames=True)
         return len(fields) > 1 or any(NEW_PASSWORD.search(info["name"]) for info, _ in fields)
 
     changed = None  # the account that we had to give a new password
@@ -1399,17 +1394,16 @@ class Visitor:
         )
         if not has_button:
             return False
-        page = getattr(self, "page", None)
-        path = unquote(urlsplit(getattr(page, "url", "")).path).lower()
+        path = unquote(urlsplit(self.page.url).path).lower()
         title = ""
         with suppress(Exception):
-            title = page.title() if page else ""
+            title = self.page.title()
         if LOG_IN.search(path) or LOG_IN.search(title):
             return True
         # Without a login path or title, only accept if the page asks to log in and has no
         # separate login link or newsletter/contact wording.
         has_login_link = any(info["href"] and LOG_IN.search(info["label"]) for info in controls)
-        body = self.look(page)[1] if page else ""
+        body = self.look(self.page)[1]
         return not has_login_link and bool(LOG_IN.search(body)) and not NOT_LOGIN_FORM.search(body)
 
     def go_to_login(self) -> bool:
@@ -1795,7 +1789,7 @@ class Visitor:
         elif guest.sign_up_page:
             # An app that fails did not refuse anything, and "can't tell" is not a "no".
             answer["no_sign_up"] = APP_FAILED if guest.app_failed else REFUSED
-            if getattr(guest, "saw_captcha", False):
+            if guest.saw_captcha:
                 answer["no_sign_up"] = f"not tested: {CAPTCHA}"
             elif guest.unclear:
                 answer["no_sign_up"] = f"not tested: {UNCLEAR} it made a second account"

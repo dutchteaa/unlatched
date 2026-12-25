@@ -1177,6 +1177,7 @@ def test_a_setup_code_that_we_do_not_have_is_explained():
 def test_fixed_reasons_are_returned_when_entry_fails(flags, expected):
     visitor = object.__new__(browser.Visitor)
     visitor.given_logins, visitor.common_logins, visitor.only_given = [], [], False
+    visitor.page = SimpleNamespace(url="http://127.0.0.1:1/", frames=[])
     visitor.use_filled_in_login = visitor.logged_in = lambda: False
     visitor.find = lambda pattern, *_, **__: None
     visitor.fields = visitor.controls = lambda root=None: []
@@ -1334,7 +1335,10 @@ def test_sign_up_still_sends_form_with_captcha_and_uses_it_only_as_reason(accept
     visitor = object.__new__(browser.Visitor)
     visitor.base = "http://127.0.0.1:1"
     visitor.page = SimpleNamespace(
-        url="http://127.0.0.1:1/register", evaluate=lambda _: False, locator=lambda _: "body"
+        url="http://127.0.0.1:1/register",
+        frames=[],
+        evaluate=lambda _: False,
+        locator=lambda _: "body",
     )
     visitor.go_to_sign_up = lambda: True
     visitor.fields = lambda root=None: [(field("What is 4 + 3? captcha"), None)]
@@ -1379,7 +1383,7 @@ class FakePages(browser.Visitor):
     def __init__(self, *forms):
         self.forms, self.typed = list(forms), []
         self.password, self.names, self.given_logins, self.full_name = "ours", [], [], "test"
-        self.page = SimpleNamespace(url="http://127.0.0.1:1/")
+        self.page = SimpleNamespace(url="http://127.0.0.1:1/", frames=[])
         self.base = "http://127.0.0.1:1"
 
     def fields(self, root=None):
@@ -1521,7 +1525,7 @@ def page_with(path="/", title="", body="", fields=(), controls=()):
     visitor = object.__new__(browser.Visitor)
     visitor.base = "http://127.0.0.1:1"
     visitor.places = {visitor.base}
-    visitor.page = SimpleNamespace(url=visitor.base + path, title=lambda: title)
+    visitor.page = SimpleNamespace(url=visitor.base + path, title=lambda: title, frames=[])
     visitor.fields = lambda root=None: [(info, None) for info in fields]
     visitor.controls = lambda root=None: [(info, None) for info in controls]
     visitor.look = lambda page: (path, body)
@@ -1659,7 +1663,7 @@ def test_go_to_login_finds_a_two_step_page_and_ignores_a_newsletter():
 
     def open_page(address):
         path, title, fields, controls = pages.get(address, (address, "Not found", [], []))
-        visitor.page = SimpleNamespace(url=visitor.base + path, title=lambda t=title: t)
+        visitor.page = SimpleNamespace(url=visitor.base + path, title=lambda t=title: t, frames=[])
         visitor.fields = lambda root=None, f=fields: [(info, None) for info in f]
         visitor.controls = lambda root=None, c=controls: [(info, None) for info in c]
         visitor.look = lambda page, p=path, t=title: (p, t)
@@ -1745,14 +1749,16 @@ class Compared(browser.Visitor):
     def __init__(self, landed, pages):
         self.pages = {"/": ("Sign in", "Sign in"), **pages}
         self.base = "http://127.0.0.1:1"
-        self.page = SimpleNamespace(number=0, wait_for_timeout=lambda _: None)
+        self.page = SimpleNamespace(
+            number=0, wait_for_timeout=lambda _: None, evaluate=lambda _: True, frames=[]
+        )
         self.open(landed)
 
     def click(self, control, sends=False):
         return False
 
     def new_context(self, **_):
-        page = SimpleNamespace(url="", number=1)
+        page = SimpleNamespace(url="", number=1, evaluate=lambda _: True, frames=[])
         return SimpleNamespace(new_page=lambda: page, close=lambda: None, route=lambda *_: None)
 
     def open(self, address, page=None):
@@ -1763,7 +1769,7 @@ class Compared(browser.Visitor):
         address = page.url.removeprefix(self.base)
         return address, self.pages[address][page.number]
 
-    def password_fields(self, page=None):
+    def password_fields(self, page=None, in_frames=False):
         words = re.findall("(?:new )?password", self.look(page or self.page)[1])
         return [({"name": name}, None) for name in words]
 
@@ -2551,7 +2557,14 @@ def visitor_with(*others):
 looked = []  # who looked around in the app, by their sign-up page
 
 
-def other(how=None, sign_up_page="/signup", login_page="/login", logins=(), accepts_all=False):
+def other(
+    how=None,
+    sign_up_page="/signup",
+    login_page="/login",
+    logins=(),
+    accepts_all=False,
+    saw_captcha=False,
+):
     return SimpleNamespace(
         user="guest",
         password="made up",
@@ -2560,12 +2573,18 @@ def other(how=None, sign_up_page="/signup", login_page="/login", logins=(), acce
         create_account=lambda: how,
         app_failed=False,
         unclear=False,
+        saw_captcha=saw_captcha,
         go_to_login=lambda: bool(login_page),
         log_in=lambda user, password: accepts_all or (user, password) in logins,
         look_around=lambda: looked.append(sign_up_page),
         time_left=lambda: True,
         context=SimpleNamespace(close=lambda: None),
     )
+
+
+def test_second_account_reports_captcha_when_refused():
+    answer = visitor_with(other(saw_captcha=True)).second_account()
+    assert answer["no_sign_up"] == f"not tested: {browser.CAPTCHA}"
 
 
 def test_a_second_account_looks_around():
