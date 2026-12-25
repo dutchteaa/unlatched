@@ -1,6 +1,6 @@
 # Changelog
 
-**Not released yet**
+## 0.3.0 - 2026-12-25
 
 - Tests apps and other web ports that only speak HTTPS, including ones with a self-signed certificate. The sandbox handles HTTPS, so you open the app and run the `curl` commands with `http://`. If pages try to load scripts or requests from a full `https://` address of the app, the report warns that the test is not complete (exit code `2`, unless something was found).
 - Checks if an app believes request headers that say who is asking or where the request comes from, such as `Remote-User` or `X-Forwarded-For`, without a login.
@@ -8,7 +8,7 @@
 - Works with compose files that use `build:` without an `image:` line, using the image you built with `docker compose build`. unlatched never builds apps itself, and warns that copied files such as `.env` can be inside the image.
 - Saves `unlatched-help.md` when the automatic browser can't get into an app, with the steps it took so you can share it when asking for help. It leaves out passwords, settings and addresses as well as it can, and reminds you to read the file before you share it.
 - Shows the image of each service before it asks to continue. An image that comes from an address or this computer, such as `localhost:5000/app` or `ip6-localhost:5000/app`, is not downloaded anymore. If you trust it, download it yourself first.
-- Every container has limits for memory, programs and logs, so a mistake in an app doesn't stop your whole computer. The limits are wide, so normal apps don't notice them.
+- Every container has wide limits for memory, programs and logs, to limit what one container can use (an app with many parts can still use a lot). Normal apps don't notice them.
 - Stops waiting if the containers of an app are not started after 15 minutes, and stops testing after one hour. The time that you need yourself in your own browser doesn't count. The report then says that the test is not complete (exit code `2`, unless something was found).
 - Keeps what it already found if something breaks during the test, such as the automatic browser or the sandbox itself. The report says why it is not complete (exit code `2`, unless something was found).
 - Names it if the pages of an app load something from the address of a container. A browser normally can't reach that, so the automatic browser can't either anymore, and that part is not tested.
