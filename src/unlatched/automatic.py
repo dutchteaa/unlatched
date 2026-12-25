@@ -29,7 +29,7 @@ from unlatched.replay import PROXY_STOPPED, TIME_IS_UP, TimeLimit
 from unlatched.sandbox import SandboxError, run_dir
 
 SCRIPT = Path(__file__).with_name("browser.py")
-# Version 1.66.1, about 2.5 GB on disk.
+# Version 1.66.1, about 4 GB on disk with the newest Docker.
 IMAGE = (
     "mcr.microsoft.com/playwright/python"
     "@sha256:1d5f6a9023d01cfbde83df74ac04bd7993bdde2ca3533ae78d1d06db8a2bc9f2"

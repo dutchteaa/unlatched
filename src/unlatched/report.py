@@ -302,7 +302,8 @@ def build_report(
     elif logout.still_open:
         after = "the old session still works"
     else:
-        after = f"the old session stopped working ({logout.tested} pages tested)"
+        pages = "page" if logout.tested == 1 else "pages"
+        after = f"the old session stopped working ({logout.tested} {pages} tested)"
     report = Report(
         app=app,
         created=f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC",

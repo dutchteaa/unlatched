@@ -410,6 +410,11 @@ def test_an_app_that_uses_websockets_for_most_things_gets_a_warning(write):
     assert "small part" not in write(report([]))
 
 
+@pytest.mark.parametrize(("tested", "words"), [(1, "(1 page tested)"), (2, "(2 pages tested)")])
+def test_one_page_is_not_called_pages(tested, words):
+    assert words in report([FINE], logout=LogoutCheck(tested=tested)).logout
+
+
 def test_confirmed_findings_are_reported_privately():
     assert "privately" in to_text(report([LEAK]))
     assert "privately" not in to_text(report([CHECK]))
