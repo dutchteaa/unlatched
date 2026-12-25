@@ -386,7 +386,9 @@ def test_pages_that_are_all_alike_have_the_same_shape():
 
 
 def request_to(address, failure="", page=False):
-    return SimpleNamespace(url=address, failure=failure, is_navigation_request=lambda: page)
+    return SimpleNamespace(
+        url=address, failure=failure, is_navigation_request=lambda: page, method="GET"
+    )
 
 
 def answer_to(method, status, headers=None, page=False):
@@ -2267,6 +2269,64 @@ def test_send_button_and_links_refuse_dangerous_icon_hints():
     ]
     assert visitor.send_button(None) == "/note"
     assert visitor.links() == ["http://127.0.0.1:1/item/2"]
+
+
+@pytest.mark.parametrize(
+    "hint", ["/archive/new", "box archive", "lucide blocks", "trash", "/logout", "close"]
+)
+def test_the_words_on_a_button_count_more_than_its_icon(hint):
+    save = control("Save", submit=True) | {"hint": hint, "index": 0}
+    link = control("Documents", href="http://127.0.0.1:1/documents") | {"hint": hint, "index": 1}
+    new = control("New note") | {"hint": hint, "index": 2}
+    visitor = page_with("/notes", controls=[save, link, new])
+    visitor.canary, visitor.in_setup = "c", lambda: False
+    visitor.old_labels, visitor.tried, visitor.deadline = set(), set(), float("inf")
+    visitor.made, clicked = 0, []
+    visitor.controls = lambda root=None: [(info, info["label"]) for info in (save, link, new)]
+    visitor.page.locator = lambda _: SimpleNamespace(count=lambda: 0)
+    visitor.click = lambda c, sends=False: clicked.append(c) or True
+    visitor.use_forms = visitor.use_loose_files = lambda *_, **__: None
+    assert visitor.send_button(None) == "Save"
+    assert visitor.links() == ["http://127.0.0.1:1/documents"]
+    visitor.create_things(visitor.page.url)
+    assert clicked == ["New note"]
+
+
+@pytest.mark.parametrize(
+    ("happens", "made"),
+    [
+        ("nothing", 0),  # such as a form without a button that we may press
+        ("a question", 0),
+        ("a request", 1),
+        ("a message", 1),  # over a live connection
+        ("another page", 1),  # the form sends with GET
+    ],
+)
+def test_only_a_form_that_was_really_sent_counts(happens, made):
+    visitor = page_with("/notes", fields=[field("title")])
+    form = SimpleNamespace(count=lambda: 1, nth=lambda index: "form")
+    nothing = SimpleNamespace(count=lambda: 0)
+    visitor.page.locator = lambda selector: form if selector == "form" else nothing
+    visitor.tried, visitor.deadline, visitor.canary, visitor.made = set(), float("inf"), "c", 0
+    visitor.endless, visitor.waiting = set(), MagicMock()
+    visitor.set_files = lambda root, picture: None
+    visitor.fill = lambda root, text: 1
+    visitor.open = lambda address: True
+    visitor.wrote = True  # from an earlier form
+
+    def send(root):
+        if happens in ("a question", "a request"):
+            method = "POST" if happens == "a request" else "GET"
+            visitor.on_request(SimpleNamespace(url=visitor.base + "/notes", method=method))
+        if happens == "a message":
+            visitor.on_frame("text")
+        if happens == "another page":
+            visitor.page.url += "?title=c"
+        return True
+
+    visitor.send = send
+    visitor.use_forms(visitor.page.url)
+    assert visitor.made == made
 
 
 ABOUT_LOGINS = [

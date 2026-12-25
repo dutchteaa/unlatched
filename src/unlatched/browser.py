@@ -344,6 +344,15 @@ def shape(address: str) -> str:
     return f"{url.netloc}{page}?{'&'.join(names)}"
 
 
+def name_of(info: dict) -> str:
+    """Return the words on a button or link.
+
+    Only one without words has to be judged by the clues in its code, such as its id or its icon. A
+    button "Save" with a picture of an archive saves.
+    """
+    return info["label"] or info.get("hint", "")
+
+
 def forward(port: int, target: tuple[str, int]) -> None:
     """Make this port on localhost, in this container, lead to our proxy.
 
@@ -424,6 +433,7 @@ class Visitor:
     # The port inside the container for each published port, but not for the one that we open.
     container_ports: dict[str, int] = {}
     sent = ()  # the addresses that got the last form, and their status
+    wrote = False  # True: the page sent something, and not only a question
     status = 200  # of the last answer to `open`, and 0 if there was none
     app_failed = False  # True: it gave an error instead of a page, or for something that we sent
     got_error = False  # True: at least one open() got 0, 429 or 5xx
@@ -456,7 +466,7 @@ class Visitor:
         page.on("request", self.on_request)
         page.on("response", self.on_response)
         page.on("requestfinished", self.on_answer)
-        page.on("websocket", lambda socket: self.remember_server(socket.url))
+        page.on("websocket", self.on_socket)
         page.on("dialog", self.on_dialog)
         page.on("filechooser", lambda chooser: self.choose_files(chooser))
 
@@ -467,7 +477,15 @@ class Visitor:
         else:
             dialog.dismiss()
 
+    def on_socket(self, socket):
+        self.remember_server(socket.url)
+        socket.on("framesent", self.on_frame)
+
+    def on_frame(self, _):
+        self.wrote = True  # some apps save everything through such a connection
+
     def on_request(self, request):
+        self.wrote |= request.method not in ("GET", "HEAD", "OPTIONS")
         self.remember_part(request.url)
         if shape(request.url) not in self.endless:
             self.waiting.add(request)
@@ -667,10 +685,7 @@ class Visitor:
             href = info["href"] or self.base
             if not href.startswith("javascript:") and not self.is_ours(href):
                 continue  # another website, and the sandbox can't reach that
-            # For icon-only controls without a visible label, look at semantic clues (id, svg
-            # title, form action). Never confuse a labelled button by its hidden attributes.
-            hint = "" if info["label"] else info.get("hint", "")
-            text = f"{info['label']} {hint} {unquote(urlsplit(href).path)}"
+            text = f"{name_of(info)} {unquote(urlsplit(href).path)}"
             if (info["visible"] or not visible) and pattern.search(text):
                 if not (avoid and avoid.search(text)):
                     yield info, control
@@ -838,10 +853,10 @@ class Visitor:
         """Find the best button. With `outside`, it is not in the form, so be more careful."""
         options = []
         for info, control in self.controls(root):
-            label, hint = info["label"], info.get("hint", "")
-            if not info["visible"] or DANGER.search(f"{label} {hint}") or OTHER_LOGIN.search(label):
+            label = info["label"]
+            if not info["visible"] or DANGER.search(name_of(info)) or OTHER_LOGIN.search(label):
                 continue
-            if not label and LOG_OUT.search(hint):
+            if not label and LOG_OUT.search(name_of(info)):
                 continue
             if NOT_SEND.search(label) or (info["href"] and not NEXT.search(label)):
                 continue
@@ -1069,10 +1084,8 @@ class Visitor:
             if info["visible"]
             and info["href"]
             and self.is_ours(info["href"])
-            # Look at the address and icon clues too: "Bye" can lead to /logout.
-            and not DANGER.search(
-                text := f"{info['label']} {info.get('hint', '')} {unquote(info['href'])}"
-            )
+            # Look at the address too: "Bye" can lead to /logout.
+            and not DANGER.search(text := f"{name_of(info)} {unquote(info['href'])}")
             and not LOG_OUT.search(text)
         ]
         if self.find_log_out() and not self.find_log_out(page):
@@ -1569,12 +1582,12 @@ class Visitor:
         """Return the links on this page that stay in the app and are harmless to open."""
         links = {}
         for info, _ in self.controls():
-            href, label = info["href"], info["label"]
+            href = info["href"]
             if not href or not self.is_ours(href):
                 continue
             if "#" in href and "#/" not in href and "#!" not in href:
                 href = href.partition("#")[0]
-            words = f"{label} {info.get('hint', '')} {unquote(href.removeprefix(self.base))}"
+            words = f"{name_of(info)} {unquote(href.removeprefix(self.base))}"
             if not DANGER.search(words) and not LOG_OUT.search(words):
                 # Links named after the canary lead to what we made.
                 links[href] = self.canary in words
@@ -1604,14 +1617,9 @@ class Visitor:
             label, hint = info["label"], info.get("hint", "")
             # Only click an icon-only button when a safe clue says it adds or creates something.
             is_add = bool(ADD.search(label)) if label else bool(ICON_ADD.search(hint))
-            name = label or hint
+            name = name_of(info)
             key = (name.lower(), "button")
-            if (
-                not info["visible"]
-                or not is_add
-                or DANGER.search(f"{label} {hint}")
-                or LOG_OUT.search(f"{label} {hint}")
-            ):
+            if not info["visible"] or not is_add or DANGER.search(name) or LOG_OUT.search(name):
                 continue
             if key in self.tried or self.made > 12 or not self.time_left():
                 continue
@@ -1667,9 +1675,12 @@ class Visitor:
             for picture in (False, True) if files else (False,):
                 if picture and not self.open(address):
                     break
+                self.wrote, before = False, self.page.url
                 self.set_files(root, picture)
                 if (self.fill(root, self.canary) or files) and self.send(root):
-                    self.made += 1
+                    # Without a button that we may press, or with a field that is wrong, the page
+                    # stays as it is and nothing was sent.
+                    self.made += self.wrote or self.page.url != before
             # Editors often save by themselves after a moment.
             if "editor" in kinds:
                 self.page.wait_for_timeout(1500)
@@ -1724,11 +1735,10 @@ class Visitor:
         names = "|".join(map(re.escape, filter(None, [self.user, self.email, *self.known_as()])))
         own_name = re.compile(rf"(?<![\w-])({names})(?![\w-])", re.I)
         for info, control in self.controls(page):
-            label, hint = info["label"], info.get("hint", "")
-            text = label or hint
-            opens_menu = info["menu"] or MENU.search(text) or own_name.search(label)
+            label, name = info["label"], name_of(info)
+            opens_menu = info["menu"] or MENU.search(name) or own_name.search(label)
             opens_menu = opens_menu or (nameless and not label and not info.get("submit"))
-            if info["visible"] and opens_menu and not DANGER.search(f"{label} {hint}"):
+            if info["visible"] and opens_menu and not DANGER.search(name):
                 if self.time_left() and self.click(control):
                     if found := self.find(LOG_OUT, page):
                         return found
