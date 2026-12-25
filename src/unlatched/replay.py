@@ -524,10 +524,10 @@ class LoggedOutCheck:
     results: list[Result] = field(default_factory=list)
     protected: list[Protected] = field(default_factory=list)
     private: list[Private] = field(default_factory=list)
-    # What we asked without a login: the address and the headers. First what we did not get, and
-    # then pages for visitors, such as the login page.
+    # What we did not get without a login: the address, and the headers that we asked it with.
     refused: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
-    for_visitors: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
+    # Pages for visitors, such as the login page: two samples, and the headers.
+    for_visitors: list[tuple[list[Answer], list[tuple[str, str]]]] = field(default_factory=list)
     skipped: Counter = field(default_factory=Counter)
     session_ended: bool = False
 
@@ -671,12 +671,36 @@ def check_not_banned(replayer: Replayer, first: LoggedOutCheck) -> None:
     """Look if visitors can still open the pages that are for them.
 
     Some apps refuse everything from an address that asks for too much, or that tries too many
-    passwords. Then all other pages look closed too.
+    passwords. Then all other pages look closed too. One page can also close for another reason,
+    such as the one to sign up, so this only counts if it happened to all of them.
     """
     with replayer.limit.keep_results():
-        answers = [replayer.get(*request) for request in (first.for_visitors * 2)[:5]]
-        if answers and all(answer and answer.status == 403 for answer in answers):
+        pages = (first.for_visitors * 2)[:5]
+        now = [(samples, replayer.get(samples[0].path, headers)) for samples, headers in pages]
+        now = [(samples, answer) for samples, answer in now if not says_nothing(answer)]
+        refused = all(not a.ok and _leads_to(a) != _leads_to(samples[0]) for samples, a in now)
+        if now and (refused or _became_one_page(now)):
             replayer.limit.missed(APP_REFUSES)
+
+
+def _leads_to(answer: Answer) -> tuple[int, str]:
+    # What comes after the `?` can be new for every visit.
+    return answer.status, answer.header("Location").partition("?")[0]
+
+
+def _became_one_page(now: list[tuple[list[Answer], Answer]]) -> bool:
+    """Tell if different pages now all give the same new one, such as "you are blocked" with a 200.
+
+    With only one page for visitors, we can't see this: a page can also just change.
+    """
+    pages, answers = zip(*now, strict=True)
+    if all(same_page(samples[0], pages[0]) for samples in pages):
+        return False
+    # The first page is in here more than once, so we see what changes on every request.
+    again = [answer for answer in answers if answer.path == answers[0].path]
+    return all(same_page(answer, again) for answer in answers) and not any(
+        same_page(answers[0], samples) for samples in pages
+    )
 
 
 def before_login(recorded: Recorded) -> list[Exchange]:
@@ -755,7 +779,7 @@ class _KnownPages:
         self.replayer = replayer
         self.cache: dict[tuple[str, str], list[Answer]] = {}
         self.login_pages: list[list[Answer]] = []
-        self.for_visitors = []  # the address and headers of these pages, if they really are open
+        self.for_visitors, moved = [], []  # see `LoggedOutCheck`
         for path, exchange in {e.path: e for e in before}.items():
             kind = dict((n.lower(), v) for n, v in exchange.response_headers).get(
                 "content-type", ""
@@ -763,13 +787,19 @@ class _KnownPages:
             is_page = exchange.method == "GET" and exchange.status == 200 and "html" in kind
             if is_page and len(self.login_pages) < 5:
                 headers = without_login(exchange, [])
-                if self._add(self.login_pages, [path, path], headers):
-                    self.for_visitors.append((path, headers))
+                samples = self._add(self.login_pages, [path, path], headers)
+                if all(sample and sample.ok for sample in samples):
+                    self.for_visitors.append((samples, headers))
+                elif all(sample and sample.status in REDIRECTS for sample in samples):
+                    moved.append((samples, headers))
                 # Some login pages have the address you came from in them, in code. Asking for two
                 # made-up addresses shows which part that is, so we can ignore exactly that part.
                 more = path + ("&" if "?" in path else "?")
                 made_up = [f"{more}unlatched={secrets.token_hex(n)}" for n in (4, 9)]
                 self._add(self.login_pages, made_up, headers)
+        # If the start page was the form for the first account, it can lead to the login now. Only
+        # use it if nothing else is open, because it can also be a page that closed.
+        self.for_visitors = self.for_visitors or moved
 
     def like(self, path: str, headers: list) -> list[list[Answer]]:
         """Return the login pages, and the page for a path that can't exist next to this one."""
@@ -782,12 +812,12 @@ class _KnownPages:
             self._add(self.cache[key], made_up, headers)
         return [*self.login_pages, *self.cache[key]]
 
-    def _add(self, pages: list, paths: list[str], headers: list) -> bool:
-        """Request these and keep the answers. Return True if everyone can open them."""
+    def _add(self, pages: list, paths: list[str], headers: list) -> list[Answer | None]:
+        """Request these, and keep the answers if we got all of them."""
         answers = [self.replayer.get(path, headers) for path in paths]
         if None not in answers:
             pages.append(answers)
-        return all(answer and answer.ok for answer in answers)
+        return answers
 
 
 # --- Check 2: open folder listings ------------------------------------------
