@@ -375,6 +375,158 @@ def test_other_language_word_lists(pattern, good, bad):
         assert not pattern.search(label), label
 
 
+# Normal English words and labels of apps. In an English app, no word from another language may
+# change what the browser does.
+ENGLISH = """
+about access accessible activity actual actually add address admin advanced aide album albums all
+alter alternative analytics ancient animals announcement annual answer anterior api app appearance
+apps archive area arrange article articles assistant assistants attachment audio author automation
+available back backup backups balance basic birthday board bookmark bookmarks books borrow brand
+bread browse budget build bulk button cacher calculate calendar camera canary capacity caption
+card carousel cart cartoon catalog categories category celery change channel charts chat chore
+choose class classic clean client clients clipboard cloud code collection color column comment
+community companies compare complete compute condition conditions confidentiality connection
+connections contact content contributor cooking copy cost country course cover creative credit
+current custom customer daily dashboard data database date deal default deliver demo design desk
+destruction details device devices devise diary direct discover discussion display document
+documents donate download draft drafts drive duplicate edit editor education elimination email
+employee entries entry episode equipment event events example existing expense expenses explore
+export extension external family favorite feature feed feedback field file files filter finance
+folder folders follow font food form forum forward friends gallery game garden general gift goal
+goals grade granular granularity graph group groups guest guide health highlight history holiday
+home host household image images import inbox index info insight installer insurance interest
+inventory invite invoice invoices item items job journal keep keyboard kitchen label land language
+last latest layout leaderboard learn lesson library license limit link list lists loan local
+location log logs lunch magazine mailing maintenance manage manual map market masquerade
+mathematics maximum meal measure media meeting member members message messages metrics mobile
+monitor month mood movie mull music mute name network news newsletter note notebook notes
+notification notifications office open order orders organize original other outline overview owner
+page paint paper partner password paste pattern pause pays payment people permission phone photo
+photos picture places plan plant play playlist podcast poll portfolio position post preferences
+preliminary present presentation preview price print priority privacy private product profiling
+project projects property public publish purchase quality quantity question queue quick quiz quote
+rating read recent recipe recipes record reduction reference region registrar relation release
+reminder repetition repetitive reply report reports request resilience resilient resource resources
+restaurant result review revocation reward role room rooms routine rule safety salt sample
+schedule school science score script search section security select server service session
+settings share shelf shipping shop shopping show site size sleep software song source space sport
+staff star start statistics status storage store story student studio style subject suggestion
+summary supplier support survey sync system table tag tags task tasks team template tenant test
+text theme ticket tickets time timeline title today tool topic total track traffic training
+transaction translate travel trip type unit update updates upload usage user users vacation value
+vehicle version video videos view visitor volume vote wallet warehouse watch weather website week
+weight welcome wise wish wizard work workflow workspace year zone
+""".split()
+ENGLISH += ["Preliminary results", "Such as: my first note", "AI Assistant", "Weather conditions"]
+ENGLISH += [
+    "Add land",
+    "Create topic",
+    "Such a day",
+    "Order now",
+    "Publish poll",
+    "Eliminate waste",
+]
+
+# What 0.4.0 looked for, when it only knew English.
+ONLY_ENGLISH = {
+    "LOG_IN": r"\b(log|sign)[ -]?(in|on)\b",
+    "SIGN_UP": r"\bsign[ -]?up\b|\bregist(er|ration)\b|\bcreate\b.{0,12}\b(account|user)\b"
+    r"|\bget started\b|\bset ?up\b|\binstall(ation)?\b",
+    "LOG_OUT": r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])",
+    "MENU": r"account|profile|user|avatar|menu|settings",
+    "DANGER": r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear"
+    r"|purge|shut ?down|restart|reboot|leave|archive|block",
+    "ADD": r"^\W*(new|add|create|compose|write|upload|start)\b|^\W*\+\W*$|\b(add|new)$",
+    "SEND": r"\b(save|create|add|submit|post|publish|send|upload|continue|next|finish|done|ok"
+    r"|install|set ?up|register|sign ?up|log ?in|sign ?in|start|confirm|go)\b",
+    "NEXT": r"\b(next|continue|proceed|finish|complete)\b",
+    "SETUP": r"\b(set ?up|install(ation|er)?|wizard|first run|onboarding)\b",
+    "GO_AWAY": r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close"
+    r"|dismiss)\b",
+    "NOT_SEND": r"cancel|back|show|hide|forgot|help|language|theme",
+    "CODE": r"secret|token|code",
+    "OTHER_CODE": r"post|zip|country|\barea|phone|currency|language|promo|coupon",
+    "OLD_PASSWORD": r"current|existing|old",
+    "NEW_PASSWORD": r"new|confirm|repeat|again",
+    "TERMS": r"agree|terms|accept|privacy|consent",
+    "WEB_ADDRESS": r"\burl\b|website|link",
+    "USER_NAME": r"user|login|nick",
+    "ANY_NAME": r"user|login|nick|name|mail",
+    "SEARCH": r"^(search|filter)",
+    # New in 0.5.0, so this is only what is English in them.
+    "ICON_ADD": r"\b(new|add|plus|create|compose|write|upload)\b",
+    "LOGIN_FIELD": r"mail|user|login|account|identifier",
+    "NOT_LOGIN_FORM": r"newsletter|subscrib|mailing|updates|contact|comment|feedback",
+}
+
+
+@pytest.mark.parametrize("name", ONLY_ENGLISH)
+def test_a_word_in_another_language_never_changes_an_english_app(name):
+    assert len(ENGLISH) > 400
+    now, before = getattr(browser, name), re.compile(ONLY_ENGLISH[name], re.I)
+    now = re.compile(now, re.I) if isinstance(now, str) else now
+    for label in ENGLISH:
+        assert bool(now.search(label)) == bool(before.search(label)), label
+
+
+def test_every_list_of_words_is_in_that_test():
+    lists = {name for name, value in vars(browser).items() if isinstance(value, re.Pattern)}
+    only_english = {"OTHER_LOGIN", "OTHER_ICON", "NOT_VERIFIED", "CAPTCHA_FIELD"}
+    # These are whole sentences, lists of the others, or have only words that English doesn't have.
+    others = {"VERIFY_EMAIL_TEXT", "NOT_AWAY", "PASSWORD_WORD"}
+    assert lists - only_english - others == set(ONLY_ENGLISH) - {"SEARCH"}
+
+
+@pytest.mark.parametrize(
+    ("pattern", "good", "bad"),
+    [
+        # On a forum, this makes a topic.
+        (
+            browser.NOT_SEND,
+            [
+                "Tema",
+                "Thema",
+                "Thema wijzigen",
+                "Thema wechseln",
+                "Cambiar tema",
+                "Changer le thème",
+            ],
+            ["Publicar tema", "Thema erstellen", "Tema nuevo", "Nieuw thema", "Thema plaatsen"],
+        ),
+        (
+            browser.GO_AWAY,
+            ["Passer", "Passer cette étape", "Passer l'introduction"],
+            ["Passer commande", "Passer la commande", "Passer à la caisse"],
+        ),
+        # An assistant can also be something to chat with.
+        (browser.SETUP, ["Ersteinrichtung", "Installatie"], ["Assistent", "Asistente"]),
+        (
+            browser.DANGER,
+            ["verwijder_item", "notizLöschen", "/konto/loeschen/löschen", "Gelöschte Notizen"],
+            ["Müller", "Muller", "Descartes"],
+        ),
+        (browser.SIGN_UP, ["Registrarse", "S'inscrire"], ["Registrar", "Cookies instellen"]),
+        (browser.CODE, ["Einrichtungsschlüssel", "Installatiesleutel"], ["Clean"]),
+        (browser.TERMS, ["Nutzungsbedingungen", "Conditions générales"], ["Air conditions"]),
+        (browser.NEW_PASSWORD, ["nieuwWachtwoord", "neuesPasswort", "passwort_neu"], ["Neutral"]),
+        (browser.ANY_NAME, ["Voornaam", "Nom"], ["Nominee"]),
+    ],
+)
+def test_words_that_are_nearly_the_same(pattern, good, bad):
+    for label in good:
+        assert pattern.search(label), label
+    for label in bad:
+        assert not pattern.search(label), label
+
+
+def test_a_long_name_of_a_field_is_not_slow():
+    started = time.perf_counter()
+    for piece in ("aB", "a", "a_", "konto ", "schließen ", "Fermer ", "verwijder", "conditions "):
+        for name in ONLY_ENGLISH:
+            re.compile(getattr(browser, name)).search((piece * 20_000)[:20_000])
+    assert time.perf_counter() - started < 5
+
+
 def test_localized_fields_are_filled_with_matching_values():
     visitor = object.__new__(browser.Visitor)
     visitor.user, visitor.email, visitor.password = "me", "me@example.com", "pw"
