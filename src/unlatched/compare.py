@@ -14,6 +14,7 @@ from unlatched.automatic import COMMON_LOGINS
 from unlatched.browser import shape
 from unlatched.classify import Verdict
 from unlatched.record import split_address
+from unlatched.replay import PACKED_TWICE
 
 FORMAT = 2  # of the JSON report. Raise it when older reports can't be read the same way anymore
 
@@ -131,23 +132,32 @@ def load_report(path: Path) -> OldReport:
 
 def _not_done(data: dict) -> set[Check]:
     """List the whole-app checks that the earlier run did not finish."""
-    if data.get("not_complete") or data.get("crashed") or data.get("not_loaded"):
-        # The earlier run stopped early or missed pages, so no whole-app check is certain.
-        return set(WHOLE_APP)
     logout = str(data.get("after_logout") or "")
     logins = str(data.get("well_known_logins") or "")
     sign_up = str(data.get("sign_up") or "")
     others = str(data.get("other_accounts") or "")
     headers = str(data.get("login_by_header") or "")
+    crashed = bool(data.get("crashed"))
+    packed = PACKED_TWICE in (data.get("not_complete") or ())
     done = {
+        # If a part of the app crashed or the session ended, pages could stop working for that.
         Check.LOGOUT: logout == "the old session still works"
-        or (logout.startswith("the old session stopped working") and not data.get("session_ended")),
+        or (
+            logout.startswith("the old session stopped working")
+            and not data.get("session_ended")
+            and not crashed
+        ),
         Check.LOGIN: _tried_logins(logins),
         Check.SIGN_UP: bool(sign_up) and not sign_up.startswith("not tested"),
-        Check.SHARING: others.startswith("could "),
+        # Checks that look for our test text can miss pages when they are packed twice or crashed.
+        Check.SHARING: others.startswith("could ") and not packed and not crashed,
         # Not if it only tried `admin`, because it did not know the name of the account.
-        Check.LOGIN_HEADER: headers.startswith("works with") or headers == "not accepted",
-        Check.LOCAL_HEADER: headers.startswith(("works with", "not accepted")),
+        Check.LOGIN_HEADER: (headers.startswith("works with") or headers == "not accepted")
+        and not packed
+        and not crashed,
+        Check.LOCAL_HEADER: headers.startswith(("works with", "not accepted"))
+        and not packed
+        and not crashed,
     }
     return {check for check, finished in done.items() if not finished}
 
