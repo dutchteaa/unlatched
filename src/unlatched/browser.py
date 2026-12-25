@@ -1071,6 +1071,20 @@ class Visitor:
         self.unclear |= not got_in and None in answers and not self.app_failed
         return got_in
 
+    def let_in(self, with_password: bool) -> bool:
+        """Tell the same after a whole login or sign-up. Without a password, the answer is no.
+
+        A page that asks for the code from an email is also only for us, and later it would still
+        look like a login.
+        """
+        home = self.home
+        got_in = self.got_in()
+        if got_in and not with_password:
+            self.unclear, self.home = True, home
+            self.forget()
+            return False
+        return got_in
+
     def wants_password(self) -> bool:
         """Tell if this page is for logging in, or for choosing a new password.
 
@@ -1353,14 +1367,14 @@ class Visitor:
             return {"ok": False, "why": VERIFY_EMAIL}
         if self.saw_captcha:
             return {"ok": False, "why": CAPTCHA}
-        if self.unclear:
-            return {"ok": False, "why": f"{UNCLEAR} a login or a new account works"}
         if self.asks_for_code() and not self.find(LOG_IN):
             why = "found no login page, but a field for a secret or code that we don't have"
             return {
                 "ok": False,
                 "why": f"{why}. If its setup needs one, its log may say where it is",
             }
+        if self.unclear:
+            return {"ok": False, "why": f"{UNCLEAR} a login or a new account works"}
         if not self.passwords() and not self.has_login_step() and not self.find(LOG_IN):
             return {"ok": False, "why": "found no login or sign-up page"}
         return {"ok": False, "why": "could not create an account or log in"}
@@ -1417,15 +1431,13 @@ class Visitor:
             before_url, before_lines = self.page.url, self.lines()
             self.fill(root, user, user=user)
             self.send(root)
+            self.wait_for_password()
             if not self.passwords():
                 self.check_verify_email(before_url, before_lines, login=True)
-                before, home, self.account = self.account, self.home, user
-                if self.got_in():
-                    # Without a password, this proves nothing. A page that asks for the code from
-                    # an email is also only for us, and later it would still look like a login.
-                    self.unclear, self.home = True, home
-                    self.forget()
+                before, self.account = self.account, user
+                self.let_in(with_password=False)
                 self.account = before
+                self.unclear = True  # nobody refused this password, because we never sent it
                 return False
             root = self.form_with_password()
         asked = self.asks_new_password()
@@ -1442,6 +1454,13 @@ class Visitor:
             self.account = before
             return False
         return True
+
+    def wait_for_password(self):
+        """Some pages take a moment to show this field, for example because it slides in."""
+        for _ in range(8):
+            if self.passwords():
+                break
+            self.page.wait_for_timeout(250)
 
     def forget(self):
         """Forget what the app knows about us, so that we are a visitor again."""
@@ -1580,7 +1599,9 @@ class Visitor:
             return False
         self.tried_sign_up = True
         self.sign_up_page = self.here()
+        secret = False  # True: the app wanted a password from us, or the code for its setup
         for _ in range(8):  # some apps have a setup with several pages
+            secret = secret or bool(self.passwords()) or self.asks_for_our_code()
             if self.has_captcha():
                 # Never solve a captcha, and leave its field empty. Still send the form, because
                 # a captcha badge or optional field may not block sign-up in the sandbox.
@@ -1602,7 +1623,7 @@ class Visitor:
                 break
             if self.find(LOG_OUT, visible=False):
                 break
-        return self.got_in()
+        return self.let_in(with_password=secret)
 
     def fill_and_send(self, root):
         self.fill(root, self.full_name)

@@ -1591,7 +1591,11 @@ def test_sign_up_still_sends_form_with_captcha_and_uses_it_only_as_reason(accept
         locator=lambda _: "body",
     )
     visitor.go_to_sign_up = lambda: True
-    visitor.fields = lambda root=None: [(field("What is 4 + 3? captcha"), None)]
+    visitor.setup_code, visitor.form_with_password = "", lambda: "body"
+    visitor.fields = lambda root=None: [
+        (field("What is 4 + 3? captcha"), None),
+        (field("password", "password"), None),
+    ]
     visitor.look = lambda page: ("/register", "Sign up")
     visitor.lines = lambda: ["Sign up"]
     visitor.fill_and_send = lambda root: submitted.append(root)
@@ -1633,7 +1637,9 @@ class FakePages(browser.Visitor):
     def __init__(self, *forms):
         self.forms, self.typed = list(forms), []
         self.password, self.names, self.given_logins, self.full_name = "ours", [], [], "test"
-        self.page = SimpleNamespace(url="http://127.0.0.1:1/", frames=[])
+        self.page = SimpleNamespace(
+            url="http://127.0.0.1:1/", frames=[], wait_for_timeout=lambda _: None
+        )
         self.base = "http://127.0.0.1:1"
 
     def fields(self, root=None):
@@ -1997,6 +2003,16 @@ def test_a_two_step_login_submits_both_steps_and_stops_if_step_two_never_appears
     assert not stuck.log_in("alice@example.com", "secret")
     assert len(stuck.typed) == 1
     assert stuck.known_as() == []
+    # Nobody refused the password, because it was never sent.
+    assert stuck.unclear and not visitor.unclear
+
+
+def test_a_password_field_that_comes_a_moment_later_is_still_used():
+    visitor = FakePages(form("user"), form(), form("password"))
+    visitor.page.wait_for_timeout = lambda _: visitor.forms[0] or visitor.forms.pop(0)
+    assert visitor.log_in("admin", "admin")
+    assert visitor.typed[-1] == {"password": "admin"}
+    assert not visitor.unclear
 
 
 def test_a_name_without_a_password_is_never_a_login():
@@ -2016,6 +2032,37 @@ def test_a_name_without_a_password_is_never_a_login():
     # Otherwise a later look at the start page would still say that we are in.
     assert visitor.home == "/"
     assert cleared[0] == "cookies" and "localStorage" in cleared[1]
+
+
+@pytest.mark.parametrize(
+    ("asks", "code", "works"),
+    [
+        ([field("email", "email")], "", False),
+        ([field("email", "email"), field("password", "password")], "", True),
+        # Only whoever may do the setup has this one.
+        ([field("setup_token")], "c0de-1234", True),
+    ],
+)
+def test_a_sign_up_without_a_password_is_never_an_account(asks, code, works):
+    # The app asks for an email address, and then for a code that it sends there.
+    visitor, cleared = page_with("/join", body="Join", fields=asks), []
+    visitor.setup_code = code
+    visitor.context = SimpleNamespace(clear_cookies=lambda: cleared.append("cookies"))
+    visitor.page.evaluate = lambda _: False
+    visitor.page.locator = lambda _: SimpleNamespace(count=lambda: 0)
+    visitor.lines = lambda: []
+    visitor.go_to_sign_up = lambda: True
+    visitor.fill_and_send = lambda root: None
+
+    def got_in():
+        visitor.home = "/join/check"
+        return True
+
+    visitor.got_in = got_in
+    assert visitor.sign_up() is works
+    assert visitor.unclear is not works
+    assert visitor.home == ("/join/check" if works else "/")
+    assert cleared == ([] if works else ["cookies"])
 
 
 def test_login_form_in_own_iframe_is_found_and_foreign_frames_are_ignored():
@@ -3230,6 +3277,22 @@ def failing(guest, *answers):
 
     guest.log_in = guest.create_account = fail
     return guest
+
+
+def test_a_login_without_a_place_for_the_password_was_not_tried():
+    # Such as an app that mails a link. "None of the 2 we tried works" would not be true.
+    guest = other()
+    pages = FakePages(form("user"))
+
+    def log_in(*login):
+        pages.forms = [form("user"), form("user")]
+        assert not pages.log_in(*login)
+        guest.unclear = pages.unclear
+
+    guest.log_in = log_in
+    answer = visitor_with(guest).stranger()
+    assert answer["tried"] == 0
+    assert answer["no_login"] == f"not tested: {UNCLEAR} admin / admin works"
 
 
 def test_an_app_that_fails_did_not_refuse_a_login():
