@@ -47,20 +47,22 @@ SIGN_UP = re.compile(
     r"|\beinricht(en|ung)\b",
     re.I,
 )
-LOG_OUT = re.compile(
+# Only for who is in. "Salir" is not in here, because it can also mean to leave a page.
+SURE_LOG_OUT = re.compile(
     r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])"
     r"|(?<![a-z])(uitloggen|log[ _-]?uit|afmelden|abmelden|ausloggen|log[ _-]?aus)(?![a-z])"
     r"|(?<![a-z])((se[ _-])?d[ée]connect(er|ion)|d[ée]connexion)(?![a-z])"
-    r"|(?<![a-z])(cerrar[ _-]?((la|mi|tu|su) )?sesi[óo]n|desconectar|salir)(?![a-z])"
+    r"|(?<![a-z])(cerrar[ _-]?((la|mi|tu|su) )?sesi[óo]n|desconectar)(?![a-z])"
     r"|(?<![a-z])(fermer|terminer|quitter)[ _-]?((la|ma|votre|cette) )?session(?![a-z])",
     re.I,
 )
+LOG_OUT = re.compile(rf"{SURE_LOG_OUT.pattern}|(?<![a-z])salir(?![a-z])", re.I)
+# In the other languages, only if this is the whole text: "Konto auflösen" is no menu.
 MENU = re.compile(
-    r"account|profile|user|avatar|menu|settings|gebruiker|benutzer|konto|utilisateur|usuario|"
-    + words(
-        r"profiel|instellingen|profil|men[üú]|einstellungen|compte|param[èe]tres|r[ée]glages"
-        r"|cuenta|perfil|configuraci[óo]n|ajustes"
-    ),
+    r"account|profile|user|avatar|menu|settings|men[üú]"
+    r"|^\W*((mijn|meine?|mon|mes|mis?) )?(profiel|instellingen|gebruiker|profil|einstellungen"
+    r"|konto|benutzer|compte|param[èe]tres|r[ée]glages|utilisateur|cuenta|perfil"
+    r"|configuraci[óo]n|ajustes|usuario)\W*$",
     re.I,
 )
 # Losing the account or the test data would end the test. These words surely remove something.
@@ -150,17 +152,18 @@ SEND = re.compile(
     r"|weiter|fortfahren|fertig(stellen)?|abschlie[ßs]en|installieren|einrichten|registrieren"
     r"|anmelden|einloggen|best[äa]tigen"
     r"|enregistrer|sauvegarder|cr[ée]er|ajouter|envoyer|soumettre|publier|t[ée]l[ée]verser"
-    r"|continuer|suivant|terminer|fini|inscrire|connecter|d[ée]marrer|confirmer|valider"
-    r"|guardar|crear|a[ñn]adir|agregar|enviar|publicar|subir|continuar|siguiente|finalizar"
-    r"|listo|instalar|registrarse|iniciar|entrar|confirmar|aceptar)\b",
+    r"|continuer|suivant|terminer(?!.{0,20}\bses)|fini|inscrire|connecter|d[ée]marrer|confirmer|valider"
+    r"|guardar|crear|a[ñn]adir|agregar|enviar|publicar|subir|continuar|siguiente"
+    r"|finalizar(?!.{0,20}\bses)|listo|instalar|registrarse|iniciar|entrar|confirmar|aceptar)\b",
     re.I,
 )
 NEXT = re.compile(
     r"\b(next|continue|proceed|finish|complete"
     r"|volgende|doorgaan|verder|voltooien|afronden"
     r"|weiter|fortfahren|n[äa]chste[rs]?|fertig(stellen)?|abschlie[ßs]en"
-    r"|suivant|continuer|poursuivre|terminer|achever"
-    r"|siguiente|continuar|proseguir|finalizar|completar)\b",
+    # Not "Finalizar sesión", which logs out.
+    r"|suivant|continuer|poursuivre|terminer(?!.{0,20}\bses)|achever"
+    r"|siguiente|continuar|proseguir|finalizar(?!.{0,20}\bses)|completar)\b",
     re.I,
 )
 SETUP = re.compile(
@@ -1110,7 +1113,7 @@ class Visitor:
         """
         if self.asks_new_password():
             return True
-        return bool(self.passwords()) and not self.find(LOG_OUT, visible=False)
+        return bool(self.passwords()) and not self.find(SURE_LOG_OUT, visible=False)
 
     def logged_in(self, landed: str | None = None) -> bool | None:
         """Tell if we are logged in, or None if the app doesn't show it, also not after a while."""
@@ -1147,8 +1150,9 @@ class Visitor:
                 return None
             if wait:
                 self.wait_for_content(page)
-            if self.find(LOG_OUT, visible=False) and not self.find(LOG_OUT, page, visible=False):
-                return True
+            if self.find(SURE_LOG_OUT, visible=False):
+                if not self.find(SURE_LOG_OUT, page, visible=False):
+                    return True
             theirs = self.look(page)
             # The address alone says nothing: some login pages get a new one for every visit.
             if mine[1] == theirs[1] or self.passwords():
@@ -1219,7 +1223,7 @@ class Visitor:
             and not (is_dangerous(info) or UNSAFE.search(unquote(info["href"])))
             and not LOG_OUT.search(f"{name_of(info)} {unquote(info['href'])}")
         ]
-        if self.find_log_out() and not self.find_log_out(page):
+        if self.find_log_out(sure=True) and not self.find_log_out(page, sure=True):
             # On another page, that button says nothing about this one.
             if self.look(self.page)[0] == start[0]:
                 return True
@@ -1895,13 +1899,14 @@ class Visitor:
 
     # --- Getting out --------------------------------------------------------
 
-    def find_log_out(self, page=None, nameless=False):
+    def find_log_out(self, page=None, nameless=False, sure=False):
         """Find the button to log out. It is usually in a menu behind a name or a picture.
 
-        `nameless`: also try buttons that don't say what they do.
+        `nameless`: also try buttons that don't say what they do. `sure`: it has to prove that
+        someone is in.
         """
-        page = page or self.page
-        if found := self.find(LOG_OUT, page):
+        page, pattern = page or self.page, SURE_LOG_OUT if sure else LOG_OUT
+        if found := self.find(pattern, page):
             return found
         names = "|".join(map(re.escape, filter(None, [self.user, self.email, *self.known_as()])))
         own_name = re.compile(rf"(?<![\w-])({names})(?![\w-])", re.I)
@@ -1916,7 +1921,7 @@ class Visitor:
             danger = DANGER.search(label if info["menu"] else name_of(info))
             if info["visible"] and opens_menu and not danger:
                 if self.time_left() and self.click(control):
-                    if found := self.find(LOG_OUT, page):
+                    if found := self.find(pattern, page):
                         return found
                     page.keyboard.press("Escape")  # this menu can cover the next one
         return None

@@ -433,6 +433,7 @@ ONLY_ENGLISH = {
     "SIGN_UP": r"\bsign[ -]?up\b|\bregist(er|ration)\b|\bcreate\b.{0,12}\b(account|user)\b"
     r"|\bget started\b|\bset ?up\b|\binstall(ation)?\b",
     "LOG_OUT": r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])",
+    "SURE_LOG_OUT": r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])",
     "MENU": r"account|profile|user|avatar|menu|settings",
     "REMOVES": r"delete|remove|destroy|erase|trash|uninstall|purge",
     "DANGER": r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear"
@@ -678,6 +679,28 @@ def test_a_loose_button_is_only_clicked_if_it_clearly_adds_something(table, clic
 @pytest.mark.parametrize(
     ("table", "clicked"),
     [
+        (
+            "Account|My profile|User menu|Mijn profiel|Konto|Mein Konto|Benutzermenü|Mon compte"
+            "|Cuenta|Mi cuenta|Menú",
+            True,
+        ),
+        (
+            "Delete account|Account sluiten|Konto auflösen|Konto löschen|Benutzer sperren"
+            "|Clôturer le compte|Cancelar cuenta|Cerrar cuenta|Notes",
+            False,
+        ),
+    ],
+)
+def test_only_a_menu_is_opened_to_look_for_the_logout(table, clicked):
+    for label in table.split("|"):
+        visitor, pressed = sees(control(label))
+        assert not visitor.find_log_out()
+        assert bool(pressed) is clicked, label
+
+
+@pytest.mark.parametrize(
+    ("table", "clicked"),
+    [
         ("Close|Skip|Sluiten|Schließen|Später|Fermer|Compris|Cerrar|Entendido", True),
         (
             "Close all sessions|Close session|Cerrar todas las sesiones|Cerrar las sesiones"
@@ -693,6 +716,26 @@ def test_only_a_message_is_closed(table, clicked):
         visitor, pressed = sees(control(label))
         visitor.clear_the_way()
         assert bool(pressed) is clicked, label
+
+
+@pytest.mark.parametrize(
+    ("label", "submit", "href", "pressed"),
+    [
+        ("Next step", False, "http://127.0.0.1:1/2", True),
+        ("Paso siguiente", False, "http://127.0.0.1:1/2", True),
+        ("Finalizar", False, None, True),
+        ("Finalizar sesión", False, "http://127.0.0.1:1/end", False),
+        ("Finalizar todas las sesiones", False, None, False),
+        ("Terminer mes sessions", False, "http://127.0.0.1:1/end", False),
+        ("Log out", True, None, False),
+        ("Abmelden", True, None, False),
+        ("Konto sperren und bestätigen", False, None, False),
+    ],
+)
+def test_a_form_without_a_button_never_leads_to_the_logout(label, submit, href, pressed):
+    # Then we look for a button in the rest of the page.
+    visitor, _ = sees(control(label, submit=submit, href=href))
+    assert visitor.send_button(None, outside=True) == (label if pressed else None)
 
 
 def test_a_long_name_of_a_field_is_not_slow():
@@ -2347,6 +2390,20 @@ def test_an_app_that_fails_never_shows_that_we_are_in(status, times, whose):
     # The visitor has a login page without a password field: only a button to log in.
     visitor = Unsteady({"/": ("Sign in", "Sign in")}, **{whose: [status] * times})
     assert not visitor.logged_in()
+
+
+@pytest.mark.parametrize(
+    ("words", "answer"),
+    [
+        ("Demasiados intentos. Salir", None),  # this only leaves the page
+        ("Hola. Cerrar sesión", True),
+        ("Too many tries. Log out", True),
+    ],
+)
+def test_a_way_to_leave_a_page_is_no_proof_that_we_are_in(words, answer):
+    visitor = Compared("/", {"/": (words, "password")})
+    visitor.to_click = 1
+    assert visitor.logged_in() is answer
 
 
 @pytest.mark.parametrize("status", [0, 429, 500])
