@@ -189,7 +189,7 @@ class Report:
     closed: set[Check] = field(default_factory=set)  # checks of the whole app that found nothing
     images: list[dict[str, str]] = field(default_factory=list)  # which version of the app this was
     comparison: Comparison | None = None  # with an earlier report
-    kept: bool = False  # --keep: the sandbox stays running after the report
+    kept: bool = False  # --keep was passed, so don't tell the user to pass it
 
     @property
     def found(self) -> bool:

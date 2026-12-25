@@ -155,6 +155,73 @@ def test_keep_does_not_tell_the_user_to_pass_keep(write):
     assert "while the sandbox runs" in write(report([FINE], stranger=stranger))
 
 
+def test_run_passes_keep_to_the_report(monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from conftest import FakePerson
+
+    from unlatched import run, sandbox
+    from unlatched.replay import TimeLimit
+
+    monkeypatch.setattr(sandbox, "image_digest", lambda image: "sha256:1")
+    monkeypatch.setattr(sandbox, "lookups_file", lambda run_id: None)
+    monkeypatch.setattr(run, "load_lookups", lambda *_: {})
+    monkeypatch.setattr(run, "check_logged_out", lambda *a, **k: LoggedOutCheck(results=[LEAK]))
+    monkeypatch.setattr(run, "check_listings", lambda *a, **k: ListingCheck())
+    monkeypatch.setattr(run, "check_well_known", lambda *a, **k: WellKnownCheck(asked=13))
+    monkeypatch.setattr(run, "look_again", lambda *a, **k: None)
+    monkeypatch.setattr(run, "check_after_logout", lambda *a, **k: LogoutCheck(tested=1))
+    monkeypatch.setattr(run, "check_login_headers", lambda *a, **k: LoginHeaderCheck(tried=1))
+    monkeypatch.setattr(run, "check_still_there", lambda *a, **k: None)
+    monkeypatch.setattr(run, "check_not_banned", lambda *a, **k: None)
+    monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
+
+    for keep in (True, False):
+        person = FakePerson(interactive=False)
+        parts = SimpleNamespace(
+            replayer=SimpleNamespace(limit=TimeLimit(), check_proxy=lambda: None),
+            own=None,
+            others={},
+            https=set,
+            not_used=lambda *_: ([], []),
+        )
+        visitor = SimpleNamespace(
+            name="the automatic browser",
+            setup_code=SimpleNamespace(code=""),
+            second_account=lambda: StrangerCheck(tried=4, no_sign_up="found no sign-up page"),
+            log_out=lambda: None,
+            come_back_as_a_stranger=lambda so_far: so_far,
+            names=(),
+            contacted=[],
+            pages_left=False,
+            uploads_failed=False,
+            not_loaded=set(),
+            not_reached=set(),
+            own=None,
+        )
+        test = run._Test(
+            *(
+                person,
+                "0123456789ab",
+                4000,
+                "unlatched-1",
+                run.Options(keep=keep),
+                [],
+                [],
+                {},
+                parts,
+            ),
+        )
+        test.recording = SimpleNamespace(
+            split=lambda: {}, current=lambda: [], start=lambda *_: None
+        )
+        test.get_in = lambda stack, visitor=visitor: visitor
+        built = test.run(Path("a.yml"), SimpleNamespace(changes=[]), 0.0)
+        assert built.kept is keep
+        assert ("--keep" in person.screen) is (not keep)
+
+
 @pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_nothing_found_never_sounds_like_a_guarantee(write):
     text = write(report([FINE, result("/", Verdict.PUBLIC)]))
