@@ -786,3 +786,28 @@ def test_folder_stays_when_docker_fails_after_something_may_have_been_made(monke
         sandbox.cleanup(run_id)
     assert sandbox.leftover_runs() == [run_id]
     assert not any(path.is_file() for path in folder.rglob("*"))
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "Error response from daemon: driver failed programming external connectivity: "
+        "permission denied",
+        "Error response from daemon: error while creating mount source path '/var/lib/docker/x': "
+        "permission denied",
+        "Error response from daemon: dial unix /run/containerd/containerd.sock: "
+        "connect: connection refused",
+    ],
+)
+def test_daemon_errors_are_not_mistaken_for_unreachable_docker(monkeypatch, stderr):
+    # Docker answered these itself, so telling the user to start Docker or join `docker` is wrong.
+    monkeypatch.setattr(
+        sandbox,
+        "_run",
+        lambda args, **options: SimpleNamespace(returncode=1, stdout="", stderr=stderr),
+    )
+    with pytest.raises(SandboxError) as error:
+        sandbox.docker("run", "x")
+    assert "docker` group" not in str(error.value)
+    assert "Is Docker running" not in str(error.value)
+    assert stderr in str(error.value)

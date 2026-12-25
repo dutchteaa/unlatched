@@ -81,7 +81,9 @@ def _compose_missing(stderr: str) -> bool:
 def _docker_access_error(stderr: str) -> str | None:
     """Return a clear message if Docker could not be reached or refused permission."""
     low = stderr.lower()
-    if "permission denied" in low and any(word in low for word in ("docker", "connect", "socket")):
+    if "error response from daemon" in low:
+        return None
+    if "permission denied while trying to connect to" in low:
         return DOCKER_DENIED
     if any(
         phrase in low
@@ -89,7 +91,6 @@ def _docker_access_error(stderr: str) -> str | None:
             "cannot connect to the docker daemon",
             "is the docker daemon running",
             "error during connect",
-            "dial unix",
         )
     ):
         return DOCKER_UNREACHABLE
