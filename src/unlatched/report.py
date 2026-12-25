@@ -709,7 +709,7 @@ def _details(report: Report) -> list[str]:
         report.verdicts[verdict]
         for verdict in (Verdict.PROTECTED, Verdict.REVIEW, Verdict.CONFIRMED)
     )
-    mostly_live = report.skipped[LIVE] > 0 and report.skipped[LIVE] >= private
+    mostly_live = report.skipped[LIVE] > 0 and private <= 4
     if report.skipped[CHANGES] + report.skipped[LIVE] > report.tested or mostly_live:
         lines.append(
             "Careful: this app mostly uses live connections or requests that can change something, "
