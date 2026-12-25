@@ -144,10 +144,16 @@ def test_an_error_of_the_proxy_only_counts_if_our_own_one_runs(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("proxy_runs", "interactive"), [(True, False), (False, False), (False, True)]
+    ("proxy_runs", "interactive", "login"),
+    [
+        (True, False, None),
+        (True, False, ("me", "wrong")),
+        (False, False, None),
+        (False, True, None),
+    ],
 )
-def test_a_proxy_that_stops_before_the_login_is_the_real_reason(
-    monkeypatch, proxy_runs, interactive
+def test_the_advice_after_a_failed_login_fits_the_reason(
+    monkeypatch, proxy_runs, interactive, login
 ):
     class Browser(contextlib.nullcontext):
         def __init__(self, *args, **values):
@@ -164,11 +170,15 @@ def test_a_proxy_that_stops_before_the_login_is_the_real_reason(
     replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: proxy_runs)
     parts = SimpleNamespace(own=None, places={}, container_ports={}, replayer=replayer)
     person = FakePerson(interactive=interactive)
-    test = run._Test(person, "0123456789ab", 4000, "canary", Options(), [], [], {}, parts)
+    test = run._Test(
+        person, "0123456789ab", 4000, "canary", Options(login=login), [], [], {}, parts
+    )
     with contextlib.ExitStack() as stack, pytest.raises(SandboxError) as error:
         test.get_in(stack)
     # A login, another browser or our help is only good advice if the proxy still runs.
-    assert ("--user" in str(error.value)) == proxy_runs
+    assert ("--manual" in str(error.value)) == proxy_runs
+    # Someone who already passed a login doesn't have to hear that they can.
+    assert ("--user" in str(error.value)) == (proxy_runs and not login)
     assert ("proxy of the sandbox stopped" in str(error.value)) != proxy_runs
     assert "do it yourself" not in person.screen
     assert bool(saved) == proxy_runs

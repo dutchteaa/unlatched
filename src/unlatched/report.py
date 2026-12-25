@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
-from unlatched.browser import REFUSED
+from unlatched.browser import REFUSED, UNCLEAR
 from unlatched.classify import Result, Verdict
 from unlatched.compare import FORMAT, Check, Comparison, Page
 from unlatched.compose import Change, one_line, only_docker_knows
@@ -585,12 +585,15 @@ def _conclusion(report: Report) -> str:
             f"Nothing found in the {report.tested} requests we tested, but the test is not "
             f"complete: {why}."
         )
+    but = []
     if report.well_known_only_ports:
-        return (
-            f"Nothing found in the {report.tested} requests we tested, "
-            f"but we only took a quick look at {_first(report.well_known_only_ports)}."
-        )
-    return f"Nothing found in the {report.tested} requests we tested."
+        but.append(f"we only took a quick look at {_first(report.well_known_only_ports)}")
+    # Someone who only reads this line would miss that a login may work.
+    but += [
+        line[line.index(UNCLEAR) :] for line in (report.logins, report.sign_up) if UNCLEAR in line
+    ]
+    result = f"Nothing found in the {report.tested} requests we tested"
+    return ", but ".join([result, ", and ".join(but)] if but else [result]) + "."
 
 
 def _first(addresses: list[str]) -> str:

@@ -273,20 +273,116 @@ HTML = {"started": 1.0, "response_headers": [("Content-Type", "text/html")]}
 BANNED = 403, {}, "too many wrong passwords"
 
 
-def test_an_app_that_refuses_everyone_from_some_moment_is_noticed(web):
-    # Many apps do this to an address that asks for too much, or tries too many passwords.
-    web.pages |= {"/login": "<h1>Log in</h1>", "/join": "<h1>Sign up</h1>"}
+BLOCKED = "<h1>Blocked</h1><p>Ask the owner of this app.</p>"
+TO_LOGIN = 302, {"Location": "/login?next=/"}, ""
+WAYS = [
+    BANNED,
+    (401, {}, BLOCKED),
+    (404, {}, BLOCKED),
+    (302, {"Location": "/blocked"}, ""),
+    BLOCKED,
+    lambda request: f"{BLOCKED} You asked for {request.path}, number {time.monotonic_ns()}",
+]
+
+
+def visited(web, *paths):
+    """Do the first check on an app where a visitor opened these pages before the login."""
     replayer = Replayer(web.url, SECRET, pause=0)
-    before = [get("/login", **HTML), get("/join", **HTML)]
-    first = check_logged_out(
-        replayer, {BEFORE: before, ALICE: [get("/", COOKIE)]}, canary=CANARY, started=time.time()
-    )
-    web.pages["/join"] = BANNED  # only this page is closed now
+    recorded = {BEFORE: [get(path, **HTML) for path in paths], ALICE: [get("/", COOKIE)]}
+    first = check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
     check_not_banned(replayer, first)
     assert replayer.limit.not_complete == []
-    web.pages, web.default = {}, BANNED
+    return replayer, first
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_an_app_that_refuses_everyone_from_some_moment_is_noticed(web, way):
+    # Many apps do this to an address that asks for too much, or tries too many passwords.
+    web.pages |= {"/login": "<h1>Log in</h1>", "/join": "<h1>Sign up</h1>"}
+    replayer, first = visited(web, "/login", "/join")
+    web.pages["/join"] = way  # only this page is closed now
+    check_not_banned(replayer, first)
+    assert replayer.limit.not_complete == []
+    web.pages, web.default = {"/blocked": BLOCKED}, way
     check_not_banned(replayer, first)
     assert replayer.limit.not_complete == [APP_REFUSES]
+
+
+@pytest.mark.parametrize("way", WAYS[:4])
+def test_an_app_with_one_page_for_visitors_can_refuse_them_too(web, way):
+    # `/` was the form for the first account, and now it leads to the login.
+    for paths in (["/login"], ["/"]):
+        web.pages = {"/login": "<h1>Log in</h1>", "/": TO_LOGIN, "/blocked": BLOCKED}
+        web.default = 404, {}, ""
+        replayer, first = visited(web, *paths)
+        web.pages, web.default = {"/blocked": BLOCKED}, way
+        check_not_banned(replayer, first)
+        assert replayer.limit.not_complete == [APP_REFUSES]
+
+
+def test_an_app_that_already_refuses_during_the_first_look_is_noticed(web):
+    # Then the second page looks like one that always leads somewhere else.
+    def last_time(request):
+        web.default = 302, {"Location": "/blocked"}, ""
+        web.pages = {"/login": lambda _: left.pop() if left else web.default}
+        return "<h1>Log in</h1>"
+
+    left = ["<h1>Log in</h1>"]  # each page is asked twice
+    web.pages |= {"/login": last_time, "/join": "<h1>Sign up</h1>"}
+    replayer = Replayer(web.url, SECRET, pause=0)
+    recorded = {BEFORE: [get(p, **HTML) for p in ("/login", "/join")], ALICE: []}
+    first = check_logged_out(replayer, recorded, canary=CANARY, started=time.time())
+    check_not_banned(replayer, first)
+    assert replayer.limit.not_complete == [APP_REFUSES]
+
+
+CHANGES = {
+    "the sign-up page is gone": {"/join": (404, {}, "")},
+    "the sign-up page leads to the login": {"/join": TO_LOGIN},
+    "the sign-up page is the login page now": {"/join": "<h1>Log in</h1>"},
+    "the login page asks for more after wrong passwords": {"/login": "<h1>Log in</h1> 3 + 4 = ?"},
+    "the login page leads to another one": {"/login": (302, {"Location": "/sso"}, "")},
+}
+
+
+@pytest.mark.parametrize("changes", CHANGES.values(), ids=CHANGES.keys())
+def test_a_page_that_closes_is_not_an_app_that_refuses_everyone(web, changes):
+    web.pages |= {"/login": "<h1>Log in</h1>", "/join": "<h1>Sign up</h1>"}
+    replayer, first = visited(web, "/login", "/join")
+    web.pages |= changes
+    check_not_banned(replayer, first)
+    assert replayer.limit.not_complete == []
+
+
+def test_a_start_page_that_leads_to_the_login_is_not_an_app_that_refuses_everyone(web):
+    # It was the form for the first account, and nothing else was open.
+    count = iter(range(99))
+    web.pages["/"] = lambda _: (302, {"Location": f"/login?state={next(count)}"}, "")
+    replayer, first = visited(web, "/")
+    assert first.for_visitors
+    check_not_banned(replayer, first)
+    assert replayer.limit.not_complete == []
+
+
+def test_an_app_with_one_page_for_every_address_does_not_refuse_everyone(web):
+    # The browser makes all pages itself, and the settings in this one can change.
+    web.default = "<div id=app></div><script>signUp = true</script>"
+    replayer, first = visited(web, "/login", "/join")
+    web.default = "<div id=app></div><script>signUp = false</script>"
+    check_not_banned(replayer, first)
+    assert replayer.limit.not_complete == []
+
+
+@pytest.mark.parametrize("answer", NOTHING)
+@pytest.mark.parametrize("paths", [["/login"], ["/login", "/join"]])
+def test_one_lost_answer_is_not_an_app_that_refuses_everyone(web, answer, paths):
+    web.pages |= {"/login": "<h1>Log in</h1>", "/join": "<h1>Sign up</h1>"}
+    replayer, first = visited(web, *paths)
+    left = lost(answer)
+    web.pages["/login"] = lambda _: left.pop() if left else "<h1>Log in</h1>"
+    check_not_banned(replayer, first)
+    assert not left
+    assert replayer.limit.not_complete == []
 
 
 def test_a_page_that_was_never_open_does_not_count(web):
@@ -605,13 +701,42 @@ def test_a_login_that_works_until_the_logout_is_tested(web):
     assert (logout.tested, logout.still_open, logout.not_tested) == (2, [], None)
 
 
+@pytest.mark.parametrize("ban", [BANNED, (401, {}, ""), (302, {"Location": "/blocked"}, "")])
 @pytest.mark.parametrize("stops", ["second", "leave", "stranger"])
-def test_an_app_that_bans_us_is_never_a_clean_result(tight_run, stops):
-    report = tight_run(True, stops, BANNED)
+def test_an_app_that_bans_us_is_never_a_clean_result(tight_run, stops, ban):
+    report = tight_run(True, stops, ban)
     assert report.not_complete == [APP_REFUSES] and report.incomplete
     assert [f.check for f in report.findings] == [Check.SIGN_UP]
     assert report.login_by_header.startswith("not tested")
     assert not report.closed & {Check.LOGIN, Check.LOGIN_HEADER, Check.LOCAL_HEADER}
+
+
+@pytest.mark.parametrize("for_good", [True, False])
+def test_an_app_that_refuses_everyone_during_the_first_checks_is_noticed(
+    web, tight_run, monkeypatch, for_good
+):
+    # The well-known addresses are what attackers ask for, so they can be the reason. And many apps
+    # forget it after a minute, so we have to look before the browser goes on.
+    def ask(*args, real=run.check_well_known):
+        result = real(*args)
+        was, web.pages = web.pages, {}
+        web.default = 302, {"Location": "/blocked"}, ""
+
+        def pause(*args, now=run.check_not_banned):
+            now(*args)
+            if not for_good:
+                web.pages, web.default = was, (404, {}, "")
+
+        monkeypatch.setattr(run, "check_not_banned", pause)
+        return result
+
+    monkeypatch.setattr(run, "check_well_known", ask)
+    report = tight_run(False)
+    assert report.not_complete == [APP_REFUSES] and report.incomplete
+    assert not report.findings and not report.closed
+    # It did not refuse a new account or a login: it did not even look at them.
+    for answer in (report.sign_up, report.logins, report.login_by_header):
+        assert answer == f"not tested: {APP_REFUSES}"
 
 
 # --- A password that can be an address --------------------------------------

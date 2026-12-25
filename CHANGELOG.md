@@ -2,8 +2,9 @@
 
 **0.4.0 - not released yet**
 
-- An app that stops answering, keeps returning errors, or starts refusing everything during the test no longer ends with "Nothing found". The report now marks the test as not complete (exit code `2`, unless something was found).
+- An app that stops answering, keeps returning errors, or starts refusing everyone during the test (with an error, a redirect, or the same "you are blocked" page everywhere) no longer ends with "Nothing found". The report now marks the test as not complete (exit code `2`, unless something was found).
 - A lost answer or server error (`429` or `5xx`) no longer counts as a closed page, no longer causes a false "confirmed" finding, and makes a login or sign-up check say "not tested" instead of "refused".
+- An app that limits the number of requests, or shows an error or a message after a wrong login, is no longer reported as open to strangers.
 - Pages, folder listings, and well-known addresses that are packed in a way unlatched can't unpack now mark the test as not complete.
 - A public page that changes on every request is no longer reported as a session that still works after logging out, and pages whose login already ended before logout no longer count for the logout check.
 - Apps with `upgrade-insecure-requests` in a `<meta>` tag are now tested completely.
@@ -13,9 +14,10 @@
 - Images from this computer's own hostname or from `/etc/hosts` names that point to a private address on your network are no longer downloaded automatically.
 - Warns before starting when a service has both `build:` and `image:`, explaining that unlatched downloads the image if it is not on this computer yet and suggesting `docker compose build` first if you build it yourself.
 - When nothing is found and the test is complete, the result line itself now names other web ports that only got a quick look at the 13 well-known addresses.
+- When nothing is found, the result line now also says if the app did not show whether a well-known login or a second account worked. Those checks then say "not tested" instead of "refused", and the exit code stays the same.
 - `--compare` now warns when the earlier run didn't finish a check (such as logout, sign-up, well-known logins, sharing, or login-by-name headers), shows those notes in `unlatched-report.md` too, and lists added and removed services separately from updated ones.
 - Passwords that start with `/` are now hidden in the report too (unless they match an address of the app).
-- Markdown reports now keep formatting, bare links, pictures, and HTML from app text as plain text.
+- Markdown reports now keep formatting, pictures, HTML, and most bare links from app text as plain text. Only `ftp://` links, email addresses, and links to a name without a dot (such as `http://notes/`) can still be clickable.
 - If the proxy of the sandbox stops, unlatched notices within seconds. If it stops before login, the error says so without saving a help file or advising another login; with `--keep`, unlatched removes the sandbox instead of saying it keeps running.
 - Reports run with `--keep` no longer tell you to use `--keep`, and leave out the sandbox hint when every finding tells you to start the app yourself.
 

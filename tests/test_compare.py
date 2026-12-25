@@ -229,6 +229,22 @@ def test_a_check_that_did_not_run_says_nothing_about_an_old_problem(saved):
     assert len(not_tested) == 7
 
 
+def test_a_login_that_we_could_not_judge_is_not_gone(saved):
+    found = StrangerCheck(login="admin / admin", tried=1, sign_up="a second visitor could")
+    old = saved(report([FINE], stranger=found))
+    # Three were refused, and of the first one we don't know.
+    unclear = StrangerCheck(
+        tried=3,
+        no_login="not tested: the app did not show if admin / admin works",
+        no_sign_up="not tested: the app did not show if it made a second account",
+    )
+    new, same, gone, not_tested = difference(old, report([FINE], stranger=unclear))
+    assert (new, same, gone) == ([], [], [])
+    assert len(not_tested) == 2
+    refused = StrangerCheck(tried=4, no_sign_up="could not create a second account")
+    assert len(difference(old, report([FINE], stranger=refused))[2]) == 2
+
+
 def with_headers(**values):
     return report([FINE], login_headers=LoginHeaderCheck(**{"tried": 1, **values}))
 
