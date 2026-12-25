@@ -155,6 +155,9 @@ class Headers(dict):
     def pop(self, name, *args):
         return super().pop(self._key(name), *args)
 
+    def set_all(self, name, values):
+        [self[name]] = values  # these tests never have the same header twice
+
     def items(self, multi=False):
         return super().items()
 
@@ -665,6 +668,25 @@ def test_every_redirect_that_a_browser_follows_is_still_blocked(proxy, status):
     make_plain(proxy)
     flow, _ = ask(proxy, HOST)
     assert answer(proxy, flow, status, Location=AWAY).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("policy", "left"),
+    [
+        ("upgrade-insecure-requests", ""),
+        ("default-src 'self'; Upgrade-Insecure-Requests", "default-src 'self';"),
+        ("upgrade-insecure-requests;script-src 'self'", ";script-src 'self'"),
+        ("img-src *; upgrade-insecure-requests, frame-src a", "img-src *;, frame-src a"),
+        ("default-src 'self'; report-uri /upgrade-insecure-requests", None),
+        ("script-src 'nonce-1'", None),
+    ],
+)
+def test_the_browser_is_not_sent_to_https_by_a_policy(proxy, policy, left):
+    # Our address starts with http://, so a page with this can't load a part of itself.
+    make_plain(proxy)
+    flow, _ = ask(proxy, HOST)
+    response = answer(proxy, flow, 200, **{"Content-Security-Policy": policy})
+    assert response.headers["Content-Security-Policy"] == (policy if left is None else left)
 
 
 def test_the_page_of_a_blocked_redirect_replaces_the_one_of_the_app(proxy):

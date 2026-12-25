@@ -260,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
         data = content if isinstance(content, bytes) else content.encode()
         self.send_response(status)
         self.send_header("Content-Type", kind)
+        # Many apps send this, also the ones that only speak plain HTTP.
+        self.send_header("Content-Security-Policy", "upgrade-insecure-requests")
         self.send_header("Content-Length", str(len(data)))
         if modified:
             self.send_header("Last-Modified", formatdate(modified, usegmt=True))

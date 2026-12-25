@@ -55,6 +55,14 @@ def browser_value(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
+def stay_on_http(policy: str) -> str:
+    """Take `upgrade-insecure-requests` out of a `Content-Security-Policy`.
+
+    It lets a browser change addresses to https://, and ours always starts with http://.
+    """
+    return re.sub(r"(^|[;,])\s*upgrade-insecure-requests\s*(?=[;,]|$)", r"\1", policy, flags=re.I)
+
+
 def refresh_target(value: str) -> str:
     """Return the address in a `Refresh` header, such as `0; url=/login`. It can be empty."""
     found = re.match(r"\s*[\d.]*\s*[;,]?\s*(?:url\s*=\s*)?(['\"]?)(.*)", value, re.I | re.S)
@@ -373,6 +381,8 @@ class Unlatched:
             flow.response.headers[ANSWER_HEADER] = self.secret
             if flow.metadata["https"]:
                 flow.response.headers[HTTPS_HEADER] = "1"
+        if policies := flow.response.headers.get_all("Content-Security-Policy"):
+            flow.response.headers.set_all("Content-Security-Policy", [*map(stay_on_http, policies)])
         if (location := self.blocked_redirect(flow)) is not None:
             print(f"blocked a redirect to {location}", flush=True)
             for name in ("Location", "Refresh", "Content-Encoding", "Transfer-Encoding"):
