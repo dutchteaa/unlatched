@@ -10,9 +10,11 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
+from unlatched.automatic import COMMON_LOGINS
 from unlatched.browser import shape
 from unlatched.classify import Verdict
 from unlatched.record import split_address
+from unlatched.replay import PACKED_TWICE
 
 FORMAT = 2  # of the JSON report. Raise it when older reports can't be read the same way anymore
 
@@ -64,7 +66,7 @@ class OldReport:
     findings: list[OldFinding]
     pages: list[Page]
     images: list[dict[str, str]]
-    tried_headers: bool  # False for a report from before that check was there
+    not_done: set[Check]  # checks that the earlier run did not finish
 
 
 @dataclass(frozen=True)
@@ -122,12 +124,55 @@ def load_report(path: Path) -> OldReport:
                 {key: str(image[key]) for key in ("service", "image", "digest")}
                 for image in data["images"]
             ],
-            # Not if it only tried `admin`, because it did not know the name of the account.
-            tried_headers=str(data.get("login_by_header")).startswith("works with")
-            or data.get("login_by_header") == "not accepted",
+            not_done=_not_done(data),
         )
     except (KeyError, TypeError, ValueError):
         raise wrong from None
+
+
+def _not_done(data: dict) -> set[Check]:
+    """List the whole-app checks that the earlier run did not finish."""
+    logout = str(data.get("after_logout") or "")
+    logins = str(data.get("well_known_logins") or "")
+    sign_up = str(data.get("sign_up") or "")
+    others = str(data.get("other_accounts") or "")
+    headers = str(data.get("login_by_header") or "")
+    crashed = bool(data.get("crashed"))
+    packed = PACKED_TWICE in (data.get("not_complete") or ())
+    tried_user = headers == "not accepted" or (
+        headers.startswith("works with")
+        and (
+            data.get("opened_by") == "the automatic browser"
+            or any(finding.get("check") == Check.LOGIN_HEADER for finding in data["findings"])
+        )
+    )
+    done = {
+        # If a part of the app crashed or the session ended, pages could stop working for that.
+        Check.LOGOUT: logout == "the old session still works"
+        or (
+            logout.startswith("the old session stopped working")
+            and not data.get("session_ended")
+            and not crashed
+        ),
+        Check.LOGIN: _tried_logins(logins),
+        Check.SIGN_UP: bool(sign_up) and not sign_up.startswith("not tested"),
+        # Checks that look for our test text can miss pages when they are packed twice or crashed.
+        Check.SHARING: others.startswith("could ") and not packed and not crashed,
+        # Not if it only tried `admin`, because it did not know the name of the account.
+        Check.LOGIN_HEADER: tried_user and not packed and not crashed,
+        Check.LOCAL_HEADER: headers.startswith(("works with", "not accepted"))
+        and not packed
+        and not crashed,
+    }
+    return {check for check, finished in done.items() if not finished}
+
+
+def _tried_logins(text: str) -> bool:
+    if text.startswith("not tested"):
+        return False
+    if match := re.fullmatch(r"none of the (\d+) we tried works", text):
+        return int(match[1]) >= len(COMMON_LOGINS)
+    return text.endswith(" works") and text != "every name and password works"
 
 
 # --- The same address in two runs -------------------------------------------
@@ -207,7 +252,7 @@ def compare(
             if finding.check not in WHOLE_APP and _key(finding, path) not in asked_before
         },
         updated=_updated(old.images, images),
-        not_done=set() if old.tried_headers else BY_HEADER,
+        not_done=set(old.not_done),
     )
 
 

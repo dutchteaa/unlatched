@@ -186,6 +186,7 @@ class Report:
     closed: set[Check] = field(default_factory=set)  # checks of the whole app that found nothing
     images: list[dict[str, str]] = field(default_factory=list)  # which version of the app this was
     comparison: Comparison | None = None  # with an earlier report
+    kept: bool = False  # --keep: the sandbox stays running after the report
 
     @property
     def found(self) -> bool:
@@ -239,6 +240,7 @@ def build_report(
     own: str = "",
     setup_code: str = "",
     passwords: Iterable[str] = (),
+    kept: bool = False,
 ) -> Report:
     names = {**dict.fromkeys(passwords, "<your-password>"), setup_code: "<setup-code>"}
     # An app chooses its own code, also one that looks like an address.
@@ -317,6 +319,7 @@ def build_report(
         ],
         closed=_closed(logged_out, logout, stranger, others, login_headers),
         images=images,
+        kept=kept,
     )
     return _hide(report, codes)
 
@@ -421,6 +424,9 @@ def _closed(
     return {check for check, is_closed in closed.items() if is_closed}
 
 
+START_YOURSELF = "start the app yourself"
+
+
 def _as_a_stranger(
     stranger: StrangerCheck, url: str, own: str, https: Iterable[str]
 ) -> list[Finding]:
@@ -432,7 +438,7 @@ def _as_a_stranger(
             return f"open {url}{path}"
         # In the user's own browser, the sandbox can't be on the address of the app itself.
         scheme = "https" if (part or own) in https else "http"
-        return f"start the app yourself, open {scheme}://{part or own}{path}"
+        return f"{START_YOURSELF}, open {scheme}://{part or own}{path}"
 
     findings = []
     if stranger.login:
@@ -554,6 +560,11 @@ def _conclusion(report: Report) -> str:
             f"Nothing found in the {report.tested} requests we tested, but the test is not "
             f"complete: {why}."
         )
+    if report.well_known_only_ports:
+        return (
+            f"Nothing found in the {report.tested} requests we tested, "
+            f"but we only took a quick look at {_first(report.well_known_only_ports)}."
+        )
     return f"Nothing found in the {report.tested} requests we tested."
 
 
@@ -639,10 +650,12 @@ def _details(report: Report) -> list[str]:
             "and we don't repeat those. So this run only tested a small part of the app"
         )
     if report.too_little:
-        lines.append(
-            "Careful: nothing behind the start page of the app was tested. With --manual, you can "
-            "open more pages yourself"
+        advice = (
+            " With --manual, you can open more pages yourself"
+            if report.opened_by == "the automatic browser"
+            else ""
         )
+        lines.append(f"Careful: nothing behind the start page of the app was tested.{advice}")
     if not report.canary_seen:
         lines.append(
             "Careful: our test text could not be saved in the app, so a leak can only show up as "
@@ -726,7 +739,13 @@ PRIVATELY = (
     "please report it privately to the makers of the app. Look for a security policy in their "
     "repository. A public issue would tell everyone before it is fixed."
 )
-KEEP = "You can only try these while the sandbox runs. Use --keep to leave it on."
+KEEP = "You can only try these while the sandbox runs."
+USE_KEEP = f"{KEEP} Use --keep to leave it on."
+
+
+def _uses_sandbox(findings: Iterable[Finding]) -> bool:
+    """Tell if any finding has a command or address that runs against the sandbox."""
+    return any(f.curl or not f.steps.startswith(START_YOURSELF) for f in findings)
 
 
 # --- Formats ----------------------------------------------------------------
@@ -761,8 +780,9 @@ def to_text(report: Report) -> str:
     lines += ["", *(_wrap(line) for line in _details(report))]
     lines += ["", f"{CONTACTED}:", *(_wrap(line, "  ") for line in _contacted(report, SHOWN))]
     lines.append(_wrap(CONTACTED_WHY))
-    if report.found:  # otherwise there is no command on the screen
-        lines += ["", KEEP]
+    shown = comparison.new if comparison else report.findings
+    if _uses_sandbox(shown):  # otherwise there is no command for the sandbox on the screen
+        lines += ["", KEEP if report.kept else USE_KEEP]
     if report.confirmed:
         lines += ["", _wrap(PRIVATELY)]
     return "\n".join(lines)
@@ -789,8 +809,8 @@ def _wrap(text: str, indent: str = "") -> str:
 
 def to_markdown(report: Report) -> str:
     report = _change_texts(report, lambda text, _: one_line(text))
-    lines = [f"# unlatched report: {_code(report.app)}", "", f"{report.created}", ""]
-    lines += [f"**{_conclusion(report)}**", ""]
+    lines = [f"# unlatched report: {_code(report.app)}", "", _plain(report.created), ""]
+    lines += [f"**{_plain(_conclusion(report))}**", ""]
     if report.comparison:
         lines += [_plain(f"{_comparison(report.comparison)}. {_app_version(report.comparison)}.")]
         lines += [""]
@@ -801,7 +821,8 @@ def to_markdown(report: Report) -> str:
             if findings:
                 lines += [f"{title}:", "", *(f"- {_code(line)}" for line in findings), ""]
     for finding in report.findings:
-        lines += [f"## {finding.verdict.value.capitalize()}: {finding.title}", "", finding.why, ""]
+        heading = f"## {finding.verdict.value.capitalize()}: {_plain(finding.title)}"
+        lines += [heading, "", _plain(finding.why), ""]
         lines += [f"What we saw: {_code(finding.reason)}", ""]
         lines += [f"- {_code(path)}" for path in finding.paths]
         if finding.curl:
@@ -811,8 +832,8 @@ def to_markdown(report: Report) -> str:
     lines += ["## Details", "", *(f"- {_plain(line)}" for line in _details(report)), ""]
     lines += [f"## {CONTACTED}", "", *(f"- {_plain(line)}" for line in _contacted(report)), ""]
     lines += [CONTACTED_WHY, ""]
-    if report.findings:
-        lines += [KEEP, ""]
+    if _uses_sandbox(report.findings):
+        lines += [KEEP if report.kept else USE_KEEP, ""]
     if report.confirmed:
         lines += [PRIVATELY, ""]
     return "\n".join(lines)
@@ -827,8 +848,11 @@ def _code(text: str) -> str:
 
 
 def _plain(text: str) -> str:
-    """Keep links, pictures and HTML in a text of the app from working."""
-    return re.sub(r"([\\`\[\]<])", r"\\\1", text)
+    """Keep links, bold, pictures and HTML in a text of the app from working."""
+    text = re.sub(r"([\\`\[\]<>*_~@#])", r"\\\1", text)
+    # GitHub turns bare addresses into clickable links too.
+    text = re.sub(r"(?<![a-z0-9])(https?)(://[^\s/]*\.)", r"\1\\\2", text, flags=re.I)
+    return re.sub(r"(?<![a-z0-9])(www)(\.[^\s/])", r"\1\\\2", text, flags=re.I)
 
 
 def to_json(report: Report) -> str:

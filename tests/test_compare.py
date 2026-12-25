@@ -16,10 +16,18 @@ from test_report import (
 )
 
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
+from unlatched.browser import REFUSED
 from unlatched.classify import Verdict
 from unlatched.compare import ReportError, compare, load_report, place
-from unlatched.replay import ListingCheck, LoginHeaderCheck, LogoutCheck
+from unlatched.replay import (
+    PACKED_TWICE,
+    PROXY_STOPPED,
+    ListingCheck,
+    LoginHeaderCheck,
+    LogoutCheck,
+)
 from unlatched.report import to_json, to_markdown, to_text
+from unlatched.run import not_tested
 
 CONFIRMED, REVIEW, PROTECTED = Verdict.CONFIRMED, Verdict.REVIEW, Verdict.PROTECTED
 
@@ -275,6 +283,117 @@ def test_a_check_that_the_earlier_run_did_not_have_is_not_blamed_on_an_update(sa
     assert blamed not in to_text(compared(saved(report([FINE])), with_headers(user=REMOTE_USER)))
     for old in (with_headers(tried=0, not_tested="x"), with_headers(only_admin=True)):
         assert blamed in to_text(compared(saved(old), with_headers(user=REMOTE_USER)))
+    # Local headers do not need the name of our account, so --manual did test them.
+    assert blamed not in to_text(
+        compared(saved(with_headers(only_admin=True)), with_headers(place=FROM_HERE))
+    )
+    # In --manual, a local header working still means user headers only tried admin.
+    manual_local = saved(
+        report(
+            [FINE],
+            opened_by="you, in your own browser",
+            login_headers=LoginHeaderCheck(tried=1, only_admin=True, place=FROM_HERE),
+        )
+    )
+    assert blamed in to_text(compared(manual_local, with_headers(user=REMOTE_USER)))
+    auto_local = saved(with_headers(place=FROM_HERE))
+    assert blamed not in to_text(compared(auto_local, with_headers(user=REMOTE_USER)))
+
+
+def test_checks_that_the_earlier_run_did_not_finish_are_not_blamed_on_an_update(saved):
+    blamed = "The earlier run did not do this test"
+    # New findings for each whole-app check: logout, login, sign-up, sharing, user/local headers.
+    logout = report([FINE], logout=LogoutCheck(tested=1, still_open=["/me"]))
+    login = report([FINE], stranger=StrangerCheck(login="admin / admin", login_page="/login"))
+    sign_up = report([FINE], stranger=StrangerCheck(sign_up="a second visitor could create one"))
+    sharing = report([FINE], others=others(result("/notes/1", REVIEW, "came across it")))
+    user_header = with_headers(user=REMOTE_USER)
+    local_header = with_headers(place=FROM_HERE)
+    all_cases = [logout, login, sign_up, sharing, user_header, local_header]
+
+    # A script that didn't load does not mean the checks that ran were skipped.
+    missed_script = saved(
+        report(
+            [FINE],
+            stranger=CLOSED,
+            others=others(),
+            not_loaded=["https://127.0.0.1:4000/app.js"],
+        )
+    )
+    for new in all_cases:
+        assert blamed not in to_text(compared(missed_script, new))
+
+    # A run that stopped halfway marks only the checks whose own line says they were not tested.
+    stopped_late = saved(
+        report(
+            [FINE],
+            stranger=replace(not_tested(PROXY_STOPPED), sign_up="", no_sign_up=REFUSED),
+            others=others(),
+            login_headers=LoginHeaderCheck(not_tested=PROXY_STOPPED),
+            not_complete=[PROXY_STOPPED],
+        )
+    )
+    for new in (login, user_header, local_header):
+        assert blamed in to_text(compared(stopped_late, new))
+    for new in (logout, sign_up, sharing):
+        assert blamed not in to_text(compared(stopped_late, new))
+
+    # When a part crashed, private-page checks can look clean for the wrong reason.
+    crashed = saved(report([FINE], stranger=CLOSED, others=others(), crashed=["db"]))
+    for new in (logout, sharing, user_header, local_header):
+        assert blamed in to_text(compared(crashed, new))
+    for new in (login, sign_up):
+        assert blamed not in to_text(compared(crashed, new))
+
+    # Packed-twice pages hide our test text from sharing and header checks, not from logout/login.
+    packed = saved(report([FINE], stranger=CLOSED, others=others(), not_complete=[PACKED_TWICE]))
+    for new in (sharing, user_header, local_header):
+        assert blamed in to_text(compared(packed, new))
+    for new in (logout, login, sign_up):
+        assert blamed not in to_text(compared(packed, new))
+
+    # A complete earlier run that skipped individual checks warns for those checks only.
+    partial = saved(
+        report(
+            [FINE],
+            logout=LogoutCheck(not_tested="found no logout button"),
+            stranger=replace(not_tested("only the automatic browser"), no_login="", tried=2),
+        )
+    )
+    for new in (logout, login, sign_up, sharing):
+        assert blamed in to_text(compared(partial, new))
+    for new in (user_header, local_header):
+        assert blamed not in to_text(compared(partial, new))
+
+    # Edge cases: session ended before logout, every login worked, no login page.
+    ended = saved(report([FINE], session_ended=True))
+    assert blamed in to_text(compared(ended, logout))
+    every = saved(
+        report(
+            [FINE],
+            stranger=StrangerCheck(
+                tried=len(COMMON_LOGINS), no_login="every name and password works"
+            ),
+        )
+    )
+    assert blamed in to_text(compared(every, login))
+    no_login = saved(
+        report([FINE], stranger=StrangerCheck(no_login="not tested: found no login page"))
+    )
+    assert blamed in to_text(compared(no_login, login))
+
+    # On a normal complete earlier run where all checks ran, none of the new findings warn.
+    complete = saved(report([FINE], stranger=CLOSED, others=others()))
+    for new in all_cases:
+        assert blamed not in to_text(compared(complete, new))
+    # Not finding a sign-up page still means the earlier run looked for one.
+    no_signup_page = saved(
+        report(
+            [FINE],
+            stranger=StrangerCheck(tried=len(COMMON_LOGINS), no_sign_up="found no sign-up page"),
+        )
+    )
+    assert blamed not in to_text(compared(no_signup_page, sign_up))
 
 
 def test_everything_is_new_after_a_clean_report(saved):
