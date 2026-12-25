@@ -213,6 +213,13 @@ VERIFY_EMAIL_TEXT = re.compile(
     r"|\benlace de (confirmaci[óo]n|verificaci[óo]n|activaci[óo]n)\b",
     re.I,
 )
+# "We could not verify your account. Check your user name and password." is a refused login.
+NOT_VERIFIED = re.compile(
+    r"\b(could|can)( ?not|n?['’]t) (be )?verif|\b(unable|failed) to verify\b", re.I
+)
+PASSWORD_WORD = re.compile(
+    r"password|wachtwoord|passwort|kennwort|mot de passe|contrase[ñn]a", re.I
+)
 CAPTCHA_FIELD = re.compile(
     r"captcha|turnstile|altcha|not a robot|are you (a )?(human|robot)"
     r"|\b\d+\s*[+\-×*]\s*\d+\s*=?\s*\?",
@@ -890,9 +897,7 @@ class Visitor:
                 continue
             if NOT_SEND.search(label) or (info["href"] and not NEXT.search(label)):
                 continue
-            if not info["submit"] and re.search(
-                r"password|wachtwoord|passwort|mot de passe|contrase[ñn]a", label, re.I
-            ):
+            if not info["submit"] and PASSWORD_WORD.search(label):
                 continue  # this shows the password
             if outside and (LOG_IN.search(label) or label in self.old_labels):
                 continue
@@ -1235,16 +1240,19 @@ class Visitor:
         """Tell if this field wants an answer. "I am not a robot" is only a box to tick."""
         return info["kind"] != "checkbox" and bool(CAPTCHA_FIELD.search(info["name"]))
 
-    def check_verify_email(self, before_url: str, before_lines: list[str]):
-        """Notice when a submitted form leads to an email-verification or sign-in-link message."""
+    def check_verify_email(self, before_url: str, before_lines: list[str], login: bool = False):
+        """Notice when a submitted form leads to an email-verification or sign-in-link message.
+
+        After a `login`, a line about a password is about the one that we just filled in.
+        """
+        lines = [line for line in self.lines() if line.strip()]
         if self.page.url != before_url and not self.passwords():
-            path, body = self.look(self.page)
-            if VERIFY_EMAIL_TEXT.search(f"{path} {body}"):
-                self.wants_email_verification = True
-                return
-        added = [line for line in self.lines() if line.strip() and line not in before_lines]
-        if added and VERIFY_EMAIL_TEXT.search(" ".join(added)):
-            self.wants_email_verification = True
+            lines.append(self.look(self.page)[0])  # an address such as /verify-email
+        else:
+            lines = [line for line in lines if line not in before_lines]
+        lines = [line for line in lines if not (login and PASSWORD_WORD.search(line))]
+        text = " ".join(line for line in lines if not NOT_VERIFIED.search(line))
+        self.wants_email_verification |= bool(VERIFY_EMAIL_TEXT.search(text))
 
     def find_a_way_in(self) -> dict:
         self.deadline = time.monotonic() + 180
@@ -1346,7 +1354,7 @@ class Visitor:
             self.fill(root, user, user=user)
             self.send(root)
             if not self.passwords():
-                self.check_verify_email(before_url, before_lines)
+                self.check_verify_email(before_url, before_lines, login=True)
                 before, home, self.account = self.account, self.home, user
                 if self.got_in():
                     # Without a password, this proves nothing. A page that asks for the code from
@@ -1361,7 +1369,7 @@ class Visitor:
         self.fill(root, user, user=user, password=password)
         self.send(root)
         # Check before got_in() navigates back to "/".
-        self.check_verify_email(before_url, before_lines)
+        self.check_verify_email(before_url, before_lines, login=True)
         # With our own password, this account doesn't need a new one.
         if self.asks_new_password() and not asked and password != self.password:
             return self.change_password(user, password)

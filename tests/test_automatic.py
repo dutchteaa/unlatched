@@ -1304,6 +1304,29 @@ def test_verify_email_detection_only_matches_real_verification_answers(
     assert visitor.wants_email_verification is expected
 
 
+@pytest.mark.parametrize("address", ["/login", "/login/failed"])
+@pytest.mark.parametrize(
+    ("lines", "login", "expected"),
+    [
+        (["We could not verify your account. Check your user name and password."], True, False),
+        (["We could not verify your account.", "Check your password."], True, False),
+        (["Your account can't be verified: unknown e-mail address."], True, False),
+        (["Unable to verify your account."], True, False),
+        (["Wrong password, or you did not verify your e-mail address."], True, False),
+        (["Your e-mail address is not verified."], True, True),
+        (["Please verify your account."], True, True),
+        # After signing up, a password in the message is nothing strange.
+        (["We sent a link to verify your e-mail and to choose a password."], False, True),
+    ],
+)
+def test_a_refused_login_is_not_an_email_to_verify(address, lines, login, expected):
+    visitor = page_with(address)
+    visitor.lines = lambda: ["Log in", *lines]
+    visitor.passwords = lambda: 0
+    visitor.check_verify_email(visitor.base + "/login", ["Log in"], login=login)
+    assert visitor.wants_email_verification is expected
+
+
 def test_verify_email_hint_never_skips_second_sign_up_try():
     visitor = object.__new__(browser.Visitor)
     visitor.tried_sign_up, visitor.wants_email_verification = True, True
