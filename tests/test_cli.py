@@ -316,6 +316,12 @@ def test_missing_docker_gives_one_clear_message_for_run_and_clean(
             "Is the docker daemon running?",
             "Is Docker running?",
         ),
+        (
+            "failed to connect to the docker API at unix:///nowhere.sock; "
+            "check if the path is correct and if the daemon is running: "
+            "dial unix /nowhere.sock: connect: no such file or directory",
+            "Is Docker running?",
+        ),
     ],
 )
 def test_unreachable_or_denied_docker_says_it_once_and_leaves_no_folder(

@@ -92,6 +92,7 @@ def _docker_access_error(stderr: str) -> str | None:
         phrase in low
         for phrase in (
             "cannot connect to the docker daemon",
+            "failed to connect to the docker api",
             "is the docker daemon running",
             "error during connect",
         )
