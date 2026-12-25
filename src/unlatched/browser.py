@@ -90,6 +90,13 @@ ICON_ADD = re.compile(
     r"|nuev[oa]|a[ñn]adir|agregar|crear|subir)\b",
     re.I,
 )
+# One of these next to it, and the icon does something else: "user minus" removes someone, and a
+# plus that is turned ("plus rotate 45") closes something.
+OTHER_ICON = re.compile(
+    r"\b(close|minus|rotate|x|xmark|times|cross|cancel|slash|ban|kick|mute|stop|kill|end|reject"
+    r"|deny|decline|unlink|unfollow|check|lock|unlock)\b",
+    re.I,
+)
 SEND = re.compile(
     r"\b(save|create|add|submit|post|publish|send|upload|continue|next|finish|done|ok|install"
     r"|set ?up|register|sign ?up|log ?in|sign ?in|start|confirm|go"
@@ -355,6 +362,18 @@ def name_of(info: dict) -> str:
     button "Save" with a picture of an archive saves.
     """
     return info["label"] or info.get("hint", "")
+
+
+def says_other(info: dict) -> bool:
+    """Tell if this is an icon with a clue that it closes, removes or refuses something."""
+    clues = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", info.get("hint", ""))  # such as "closePoll"
+    return not info["label"] and bool(OTHER_ICON.search(clues))
+
+
+def icon_says(pattern, info: dict) -> bool:
+    """Tell if this is an icon with a clue for this, and with none for something else."""
+    hint = "" if info["label"] else info.get("hint", "")
+    return bool(pattern.search(hint)) and not (says_other(info) or DANGER.search(hint))
 
 
 def forward(port: int, target: tuple[str, int]) -> None:
@@ -681,18 +700,25 @@ class Visitor:
             return [(info, locator.nth(info["index"])) for info in found]
         return []
 
-    def find(self, pattern, root=None, visible=True, avoid=None):
-        return next(self.find_all(pattern, root, visible, avoid), None)
+    def find(self, pattern, root=None, visible=True, avoid=None, icons=True):
+        return next(self.find_all(pattern, root, visible, avoid, icons), None)
 
-    def find_all(self, pattern, root=None, visible=True, avoid=None):
-        for info, control in self.controls(root):
-            href = info["href"] or self.base
-            if not href.startswith("javascript:") and not self.is_ours(href):
-                continue  # another website, and the sandbox can't reach that
-            text = f"{name_of(info)} {unquote(urlsplit(href).path)}"
-            if (info["visible"] or not visible) and pattern.search(text):
-                if not (avoid and avoid.search(text)):
-                    yield info, control
+    def find_all(self, pattern, root=None, visible=True, avoid=None, icons=True):
+        """Find the controls with these words. `icons`: after those, also icons with such a clue."""
+        controls = list(self.controls(root))
+        for by_icon in (False, True) if icons else (False,):
+            for info, control in controls:
+                href = info["href"] or self.base
+                if not href.startswith("javascript:") and not self.is_ours(href):
+                    continue  # another website, and the sandbox can't reach that
+                text = f"{info['label']} {unquote(urlsplit(href).path)}"
+                if by_icon:
+                    text = info.get("hint", "")
+                    if info["label"] or says_other(info):
+                        continue
+                if (info["visible"] or not visible) and pattern.search(text):
+                    if not (avoid and avoid.search(text)):
+                        yield info, control
 
     def click(self, control, sends: bool = False) -> bool:
         # After the click it can be gone.
@@ -1053,7 +1079,7 @@ class Visitor:
 
     def logins(self, page) -> list[str]:
         """List the buttons and links to log in, and others with such words."""
-        return [info["label"].lower() for info, _ in self.find_all(LOG_IN, page)]
+        return [info["label"].lower() for info, _ in self.find_all(LOG_IN, page, icons=False)]
 
     def same_login(self, page) -> bool:
         """Tell if we still get everything with which a visitor can log in.
@@ -1497,7 +1523,8 @@ class Visitor:
                 break
             if self.passwords() == 1 and not self.is_sign_up():
                 break  # we have an account, and now the app wants us to log in
-            more = self.find(SEND, avoid=NOT_SEND) or self.find(NEXT, avoid=NOT_SEND)
+            more = self.find(SEND, avoid=NOT_SEND, icons=False)
+            more = more or self.find(NEXT, avoid=NOT_SEND, icons=False)
             # In a setup, the button can be off until you choose something.
             if not self.passwords() and not more and not self.is_sign_up():
                 break
@@ -1586,7 +1613,8 @@ class Visitor:
     def clear_the_way(self):
         """Close welcome messages and finish or skip an introduction."""
         for _ in range(6):
-            found = self.find(GO_AWAY, avoid=NOT_AWAY)
+            # An icon can also close something for everyone, such as a poll.
+            found = self.find(GO_AWAY, avoid=NOT_AWAY, icons=False)
             if not found or not self.click(found[1]):
                 return
 
@@ -1652,7 +1680,7 @@ class Visitor:
         for info, _ in self.controls():
             label, hint = info["label"], info.get("hint", "")
             # Only click an icon-only button when a safe clue says it adds or creates something.
-            is_add = bool(ADD.search(label)) if label else bool(ICON_ADD.search(hint))
+            is_add = ADD.search(label) if label else icon_says(ICON_ADD, info)
             name = name_of(info)
             key = (name.lower(), "button")
             if not info["visible"] or not is_add or DANGER.search(name) or LOG_OUT.search(name):
@@ -1770,12 +1798,16 @@ class Visitor:
             return found
         names = "|".join(map(re.escape, filter(None, [self.user, self.email, *self.known_as()])))
         own_name = re.compile(rf"(?<![\w-])({names})(?![\w-])", re.I)
-        for info, control in self.controls(page):
-            label, name = info["label"], name_of(info)
-            opens_menu = info["menu"] or MENU.search(name) or own_name.search(label)
+        # Icons that seem to do something else come last.
+        for info, control in sorted(self.controls(page), key=lambda found: says_other(found[0])):
+            label = info["label"]
+            opens_menu = info["menu"] or MENU.search(label) or own_name.search(label)
+            opens_menu = opens_menu or (icon_says(MENU, info) and not icon_says(ICON_ADD, info))
             # A plain <button> with only a picture counts as a submit button, also without a form.
             opens_menu = opens_menu or (nameless and not label)
-            if info["visible"] and opens_menu and not DANGER.search(name):
+            # What only opens a menu deletes nothing yet.
+            danger = DANGER.search(label if info["menu"] else name_of(info))
+            if info["visible"] and opens_menu and not danger:
                 if self.time_left() and self.click(control):
                     if found := self.find(LOG_OUT, page):
                         return found

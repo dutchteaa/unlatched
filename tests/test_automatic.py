@@ -2306,6 +2306,11 @@ def test_only_the_logout_itself_tries_buttons_without_a_name(submit):
         ("/delete", False),
         ("/logout", False),
         ("sign out", False),
+        # A plus that is turned is a cross, and one clue for something else is enough.
+        ("plus rotate 45", False),
+        ("plus minus", False),
+        ("add x", False),
+        ("closeDialog plus", False),
     ],
 )
 def test_icon_only_add_button_is_clicked_only_when_safe_and_recognised(hint, clicked):
@@ -2344,6 +2349,61 @@ def test_icon_only_logout_button_is_found_and_dangerous_icons_are_skipped():
     visitor2.controls = lambda page=None: [(danger, "del")]
     visitor2.click = lambda c, sends=False: clicked.append(c) or True
     assert not visitor2.find_log_out(nameless=True)
+    assert clicked == []
+
+
+def icon(hint, href=None, menu=False):
+    return control("", href=href, menu=menu) | {"hint": hint}
+
+
+@pytest.mark.parametrize(
+    ("hint", "clicked"),
+    [
+        ("user", True),
+        ("user circle", True),
+        ("open menu", True),
+        ("user minus", False),
+        ("userMinus", False),
+        ("user x", False),
+        ("user slash", False),
+        ("user plus", False),
+        ("remove user", False),
+        ("close menu", False),
+    ],
+)
+def test_only_an_icon_that_is_clearly_a_menu_is_opened_to_see_if_we_are_in(hint, clicked):
+    visitor = WithMenu(("Log out", "Help"))
+    visitor.page.keyboard = MagicMock()
+    visitor.controls = lambda page=None: [(icon(hint), 0)]
+    assert bool(visitor.find_log_out()) is clicked
+    assert bool(visitor.opened) is clicked
+
+
+def test_an_icon_that_seems_to_close_something_is_the_last_one_to_try():
+    visitor, clicked = WithMenu(("Help", "Help")), []
+    visitor.page.keyboard = MagicMock()
+    icons = icon("close poll"), icon("trash"), icon("avatar"), icon("block user", menu=True)
+    visitor.controls = lambda page=None: [(info, info["hint"]) for info in icons]
+    visitor.click = lambda c, sends=False: clicked.append(c) or True
+    assert not visitor.find_log_out(nameless=True)
+    assert clicked == ["avatar", "block user", "close poll"]
+
+
+def test_an_icon_only_counts_after_everything_with_words():
+    link = control("Join", href="http://127.0.0.1:1/register")
+    visitor = page_with(controls=[icon("register device"), icon("close login"), link])
+    assert visitor.find(browser.SIGN_UP)[0] is link
+    assert visitor.find(browser.LOG_IN) is None
+    visitor.controls = lambda root=None: [(icon("register device"), None)]
+    assert visitor.find(browser.SIGN_UP)
+    assert not visitor.find(browser.SIGN_UP, icons=False)
+
+
+@pytest.mark.parametrize("hint", ["close poll", "close", "dismiss", "later"])
+def test_an_icon_is_never_clicked_to_close_a_message(hint):
+    visitor, clicked = page_with(controls=[icon(hint)]), []
+    visitor.click = lambda c, sends=False: clicked.append(c) or True
+    visitor.clear_the_way()
     assert clicked == []
 
 
