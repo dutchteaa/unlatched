@@ -733,3 +733,23 @@ def test_missing_compose_plugin_gives_a_clear_error(monkeypatch, tmp_path, stder
         sandbox.parse_compose(compose)
     with pytest.raises(SandboxError, match="Docker Compose is not installed"):
         sandbox.docker("compose", "version")
+
+
+def test_folder_stays_when_docker_fails_after_something_may_have_been_made(monkeypatch, state_dir):
+    # Rule 4: once Docker may have created containers or networks, keep the folder so `clean` knows.
+    run_id = sandbox.new_run_id()
+    folder = sandbox.create_run_dir(run_id)
+    sandbox.recording_file(run_id).write_text("session=1")
+    sandbox._untouched.discard(run_id)
+    err = (
+        "Cannot connect to the Docker daemon at unix:///nowhere.sock. Is the docker daemon running?"
+    )
+    monkeypatch.setattr(
+        sandbox,
+        "_run",
+        lambda args, **options: SimpleNamespace(returncode=1, stdout="", stderr=err),
+    )
+    with pytest.raises(SandboxError, match="Is Docker running"):
+        sandbox.cleanup(run_id)
+    assert sandbox.leftover_runs() == [run_id]
+    assert not any(path.is_file() for path in folder.rglob("*"))

@@ -59,12 +59,40 @@ NO_DOCKER = "Docker is not installed, or not in PATH. Install Docker to run unla
 NO_COMPOSE = (
     "Docker Compose is not installed. Install the Docker Compose plugin (`docker compose`)."
 )
+DOCKER_DENIED = (
+    "Can't use Docker: permission denied. Add your account to the `docker` group "
+    "(then log out and back in), or check that you have permission to use Docker."
+)
+DOCKER_UNREACHABLE = (
+    "Can't reach Docker. Is Docker running? If it is, check that your account is in the "
+    "`docker` group."
+)
+# Runs created in this process that have not yet asked Docker to make any container or network.
+_untouched: set[str] = set()
 
 
 def _compose_missing(stderr: str) -> bool:
     return bool(
         re.search(r"'compose' is not a docker command|unknown command.*compose", stderr, re.I)
     )
+
+
+def _docker_access_error(stderr: str) -> str | None:
+    """Return a clear message if Docker could not be reached or refused permission."""
+    low = stderr.lower()
+    if "permission denied" in low and any(word in low for word in ("docker", "connect", "socket")):
+        return DOCKER_DENIED
+    if any(
+        phrase in low
+        for phrase in (
+            "cannot connect to the docker daemon",
+            "is the docker daemon running",
+            "error during connect",
+            "dial unix",
+        )
+    ):
+        return DOCKER_UNREACHABLE
+    return None
 
 
 class SandboxError(Exception):
@@ -113,6 +141,8 @@ def docker(*args: str) -> str:
         stderr = result.stderr.strip()
         if args[:1] == ("compose",) and _compose_missing(stderr):
             raise SandboxError(NO_COMPOSE)
+        if problem := _docker_access_error(stderr):
+            raise SandboxError(problem)
         raise SandboxError(f"`docker {args[0]}` failed: {stderr}")
     return result.stdout.strip()
 
@@ -137,7 +167,12 @@ def _clean_environment():
 
 
 def has_image(image: str) -> bool:
-    return _run(["docker", "image", "inspect", image]).returncode == 0
+    result = _run(["docker", "image", "inspect", image])
+    if result.returncode:
+        if problem := _docker_access_error(getattr(result, "stderr", "") or ""):
+            raise SandboxError(problem)
+        return False
+    return True
 
 
 HOSTS = Path("/etc/hosts")  # the names that this computer knows without asking anyone
@@ -289,6 +324,8 @@ def _local_image(name: str) -> tuple[str, str] | None:
         error = result.stderr.strip()
         if "no such image" in error.lower():
             return None
+        if problem := _docker_access_error(error):
+            raise SandboxError(problem)
         raise SandboxError(f"`docker image` failed: {error}")
     found = json.loads(result.stdout)[0]
     image_id = found.get("Id", "")
@@ -375,6 +412,7 @@ def create_run_dir(run_id: str) -> Path:
     lookups_file(run_id).parent.mkdir(mode=0o700)
     with open(path / "secret", "x", opener=lambda *args: os.open(*args, 0o600)) as file:
         file.write(secrets.token_hex(32))
+    _untouched.add(run_id)
     return path
 
 
@@ -425,6 +463,7 @@ def check_isolation(run_id: str) -> None:
     name = f"unlatched-{run_id}-check"
     label = f"{LABEL}={run_id}"
     options = [f"--opt={k}={v}" for k, v in ISOLATED_NETWORK["driver_opts"].items()]
+    _untouched.discard(run_id)
     try:
         network = docker("network", "create", "--internal", "--label", label, *options, name)
         # Without a container the bridge is down and shows no address at all.
@@ -540,6 +579,7 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
         # Docker chooses the address of our DNS server, because a fixed one can be in use on the
         # user's network. So that one starts first, and then the app is told where it is.
         file.write_text(json.dumps(compose, indent=2))
+        _untouched.discard(run_id)
         up(DNS_SERVICE)
         compose = use_dns(compose, dns_address(run_id), secret(run_id))
         file.write_text(json.dumps(compose, indent=2))
@@ -871,14 +911,23 @@ def _has_our_name(names: str, run_id: str) -> bool:
 def cleanup(run_id: str) -> None:
     """Remove everything from one run, and nothing else."""
     folder = run_dir(run_id)
+    untouched = run_id in _untouched
     try:
         _remove_docker_objects(run_id)
-    except SandboxError:
+    except SandboxError as error:
+        # Only remove the empty folder if we know nothing was ever created in Docker for this run.
+        # Otherwise Rule 4 applies: keep the folder so `clean` still knows this run is ours.
+        if untouched and str(error) in (NO_DOCKER, DOCKER_DENIED, DOCKER_UNREACHABLE):
+            _untouched.discard(run_id)
+            if folder.exists():
+                shutil.rmtree(folder)
+            raise
         # Then the folder has to stay, because it tells `clean` that this run is ours. But nothing
         # in it: the recordings have sessions.
         for path in folder.iterdir() if folder.exists() else []:
             shutil.rmtree(path) if path.is_dir() else path.unlink()
         raise
+    _untouched.discard(run_id)
     if folder.exists():
         shutil.rmtree(folder)
 
