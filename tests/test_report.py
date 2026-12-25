@@ -144,6 +144,11 @@ def test_keep_does_not_tell_the_user_to_pass_keep(write):
     # Without --keep, the report still mentions it.
     assert "Use --keep to leave it on." in write(report([LEAK]))
     assert "while the sandbox runs" not in write(report([FINE], kept=True))
+    # If every finding tells you to start the app yourself, the sandbox is not used at all.
+    stranger = StrangerCheck(login="admin / admin", login_page="/login", tried=1)
+    own_only = report([FINE], stranger=stranger, own="localhost:3000")
+    assert "while the sandbox runs" not in write(own_only)
+    assert "while the sandbox runs" in write(report([FINE], stranger=stranger))
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
@@ -177,6 +182,9 @@ def test_seeing_only_the_start_page_is_not_a_result(write):
     # One private page is enough. Some apps have all of their pages on one address.
     for path in ("/me", "/?page=notes", "http://localhost:8000/notes"):
         assert not report([start, *files, result(path, Verdict.PROTECTED)]).too_little
+    # Someone who already used --manual is not told to try --manual.
+    manual = report([start], opened_by="you, in your own browser")
+    assert "--manual" not in write(manual)
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown, to_json])

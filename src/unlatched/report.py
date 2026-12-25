@@ -660,10 +660,12 @@ def _details(report: Report) -> list[str]:
             "and we don't repeat those. So this run only tested a small part of the app"
         )
     if report.too_little:
-        lines.append(
-            "Careful: nothing behind the start page of the app was tested. With --manual, you can "
-            "open more pages yourself"
+        advice = (
+            " With --manual, you can open more pages yourself"
+            if report.opened_by == "the automatic browser"
+            else ""
         )
+        lines.append(f"Careful: nothing behind the start page of the app was tested.{advice}")
     if not report.canary_seen:
         lines.append(
             "Careful: our test text could not be saved in the app, so a leak can only show up as "
@@ -751,6 +753,11 @@ KEEP = "You can only try these while the sandbox runs."
 USE_KEEP = f"{KEEP} Use --keep to leave it on."
 
 
+def _uses_sandbox(findings: Iterable[Finding]) -> bool:
+    """Tell if any finding has a command or address that runs against the sandbox."""
+    return any(f.curl or not f.steps.startswith("start the app yourself") for f in findings)
+
+
 # --- Formats ----------------------------------------------------------------
 
 # Each one starts with `one_line`: with a new line in it, a text of the app could look like ours.
@@ -783,7 +790,8 @@ def to_text(report: Report) -> str:
     lines += ["", *(_wrap(line) for line in _details(report))]
     lines += ["", f"{CONTACTED}:", *(_wrap(line, "  ") for line in _contacted(report, SHOWN))]
     lines.append(_wrap(CONTACTED_WHY))
-    if report.found:  # otherwise there is no command on the screen
+    shown = comparison.new if comparison else report.findings
+    if _uses_sandbox(shown):  # otherwise there is no command for the sandbox on the screen
         lines += ["", KEEP if report.kept else USE_KEEP]
     if report.confirmed:
         lines += ["", _wrap(PRIVATELY)]
@@ -834,7 +842,7 @@ def to_markdown(report: Report) -> str:
     lines += ["## Details", "", *(f"- {_plain(line)}" for line in _details(report)), ""]
     lines += [f"## {CONTACTED}", "", *(f"- {_plain(line)}" for line in _contacted(report)), ""]
     lines += [CONTACTED_WHY, ""]
-    if report.findings:
+    if _uses_sandbox(report.findings):
         lines += [KEEP if report.kept else USE_KEEP, ""]
     if report.confirmed:
         lines += [PRIVATELY, ""]
