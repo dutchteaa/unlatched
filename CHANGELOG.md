@@ -1,5 +1,23 @@
 # Changelog
 
+**0.5.0 - not released yet**
+
+- The automatic browser can also read Dutch, German, French and Spanish pages.
+- Gets into more apps: two-step login pages (name first, password next), login forms inside an iframe, and buttons that only show an icon.
+- A login that only asks for a name, and then for a code from an email, doesn't count as a login anymore.
+- Waits up to 45 seconds when a starting app answers with a `500` error or a page that keeps reloading itself, and says so while waiting.
+- Finds more passwords that apps print in their log (such as `Pass:` or with the name on another line), and skips passwords of a database or mail server.
+- When the browser can't get in, it now says when the app wants to verify an email address, has a captcha, or only answers with errors, and gives matching advice.
+- An ordinary "I am not a robot" checkbox gets ticked, while captchas that ask for an answer, a picture or a sum are left alone.
+- Stops before downloading anything if you use rootless Docker, Docker Desktop or Docker on another computer, and gives clear errors when Docker or Compose is missing, stopped or denied.
+- On Windows itself, prints one sentence with exit code `2` instead of a Python error with exit code `1`.
+- Reports put findings anyone can reach from outside first, show the `--keep` note before the first command, wrap to your screen width, and distinguish findings from the number of tested requests.
+- Adds a short reminder under "Nothing found", warns when an app uses live connections and at most 2 private pages were found, and stops suggesting `--service` and `--port` for database or UDP ports.
+- Tells you when saving a report replaces an earlier one, and shows the image name and a progress message while downloading without a terminal.
+- Before starting, warns to check copied small files for passwords or keys, confirms which `--env-file` was loaded, and shows `(it is a folder)` for mounted folders.
+- Gives plain errors for missing files, folders and bad YAML, and only blames a blank variable on startup failure when the log says something is wrong with it.
+- Mentions what address to replace if the SSH tunnel command doesn't connect, shows an example in `--help`, and updates the browser disk size to 4 GB.
+
 ## 0.4.0 - 2026-12-25
 
 - An app that stops answering, keeps returning errors, or starts refusing everyone during the test (with an error, a redirect, or the same "you are blocked" page everywhere) no longer ends with "Nothing found". The report now marks the test as not complete (exit code `2`, unless something was found).
