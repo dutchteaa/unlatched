@@ -529,9 +529,9 @@ def wait(monkeypatch):
     monkeypatch.setattr(sandbox, "_states", lambda run_id, name: ["running"])
     servers = []
 
-    def _wait(*answers, timeout=10):
+    def _wait(*answers, timeout=10, **options):
         servers.append(Listener(*answers))
-        sandbox.wait_until_ready("0123456789ab", servers[-1].url, "web", timeout=timeout)
+        sandbox.wait_until_ready("0123456789ab", servers[-1].url, "web", timeout=timeout, **options)
         return servers[-1].seen
 
     yield _wait
@@ -540,9 +540,32 @@ def wait(monkeypatch):
         each.server.server_close()
 
 
-@pytest.mark.parametrize("status", [200, 302, 401, 404, 500])
+@pytest.mark.parametrize("status", [200, 302, 401, 404])
 def test_the_app_is_ready_with_the_first_answer_through_our_proxy(wait, status):
     assert wait(NOT_YET, (503, OURS), (status, OURS)) == [request_value("s3cret")] * 3
+
+
+def test_an_app_that_gives_500_while_starting_is_waited_for(wait, capsys):
+    # A slow database can make the web container return 500 for a while before it is ready.
+    seen = wait(NOT_YET, (500, OURS), (500, OURS), (200, OURS))
+    assert seen == [request_value("s3cret")] * 4
+    output = capsys.readouterr().out
+    assert "500" in output
+    assert output.count("500") == 1
+
+
+def test_an_app_that_always_gives_500_on_start_still_goes_on(wait, monkeypatch):
+    # Some apps always return 500 on `/`, while `/login` works fine. Don't hang or fail here.
+    monkeypatch.setattr(sandbox, "ERROR_WAIT", 0.6)
+    messages = []
+    seen = wait((500, OURS), timeout=10, tell=messages.append)
+    assert len(seen) >= 2
+    assert len(messages) == 1 and "500" in messages[0]
+
+
+def test_an_app_that_stops_answering_after_500_is_not_ready(wait):
+    with pytest.raises(SandboxError, match="did not answer"):
+        wait((500, OURS), NOT_YET, timeout=1)
 
 
 @pytest.mark.parametrize(

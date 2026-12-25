@@ -16,7 +16,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
-from collections.abc import Container
+from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
@@ -52,6 +52,7 @@ NETWORK_SETTINGS = Path("/proc/sys/net/ipv4/conf")
 MAX_SECRET_SIZE = 1024  # bytes
 MAX_LOG_LINE = 2000  # characters
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
+ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
 
 
 class SandboxError(Exception):
@@ -565,17 +566,27 @@ def _make_volumes_writable(run_id: str) -> None:
 
 
 def wait_until_ready(
-    run_id: str, url: str, service: str, timeout: float = 120, host: str | None = None
+    run_id: str,
+    url: str,
+    service: str,
+    timeout: float = 120,
+    host: str | None = None,
+    *,
+    tell: Callable[[str], None] | None = None,
 ) -> None:
     """Wait until the app answers through the proxy. Until then the proxy says 502.
 
     `host` is the address of another part of the app, such as `localhost:8000`.
     """
+    say = tell or (lambda text: print(text, flush=True))
     deadline = time.monotonic() + timeout
     ours = secret(run_id)
     # The first header keeps our own requests out of the recording.
     headers = {REPLAY_HEADER: request_value(ours), **({"Host": host} if host else {})}
+    first_error = None
+    last_was_error = False
     while time.monotonic() < deadline:
+        last_was_error = False
         with contextlib.suppress(httpx.TransportError):
             # trust_env=False: never send this through a proxy from the user's settings. And read
             # nothing of the page itself, because it can be endless.
@@ -583,7 +594,17 @@ def wait_until_ready(
             with httpx.stream("GET", url, **options) as response:
                 status, server = response.status_code, response.headers.get("Server", "")
                 if response.headers.get(ANSWER_HEADER) == ours:
-                    if status not in (502, 503, 504):
+                    if status == 500:
+                        last_was_error = True
+                        if first_error is None:
+                            first_error = time.monotonic()
+                            say(
+                                "The app answered with an error (500). "
+                                "Waiting to see if it is still starting..."
+                            )
+                        if time.monotonic() - first_error >= ERROR_WAIT:
+                            return
+                    elif status not in (502, 503, 504):
                         return
                 # The proxy can't put our header on the page that it makes without an answer.
                 elif status != 502 or not server.startswith("mitmproxy"):
@@ -594,6 +615,8 @@ def wait_until_ready(
             if any(state in ("exited", "dead") for state in _states(run_id, name)):
                 raise SandboxError(f"Service `{name}` stopped, so the app can't be used.")
         time.sleep(0.5)
+    if last_was_error:
+        return
     raise SandboxError(f"The app did not answer within {timeout:.0f} seconds.")
 
 
