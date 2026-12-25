@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        **This page is public.** You can name the app that unlatched has trouble with, but leave out what unlatched found in it. Tell that to its makers instead, privately.
+        **This page is public. Name the app, or tell about a finding, never both.** Tell findings about a real app to its makers instead, privately.
 
-        **Think a finding is a mistake?** Check it yourself first with `--keep`. If it might still be real, don't name the app and the address together here — a false alarm to you can still be a real leak for someone else.
+        **Think a finding is a mistake?** Check it yourself first with `--keep`. To report it here, describe the finding without the name of the app, its image, or its addresses.
 
         Is it a security problem in unlatched itself? Then [report it privately](https://github.com/dutchteaa/unlatched/security/advisories/new).
   - type: textarea
@@ -57,5 +57,5 @@ body:
     attributes:
       label: Before you send it
       options:
-        - label: I left out passwords, keys, my own addresses/emails, and any finding about a real app (also ones I think are mistakes).
+        - label: I left out passwords, keys and my own addresses/emails, and I never combined a finding with the name, image or addresses of a real app.
           required: true
