@@ -1326,18 +1326,20 @@ def test_a_link_that_does_not_work_proves_nothing(status):
     assert visitor.logged_in() is None
 
 
-def test_we_never_follow_a_link_that_does_something():
-    links = {
-        "Delete": "/a",
-        "Log out": "/b",
-        "Bye": "/logout",
-        "Gone": "/delete/1",
-        "Elsewhere": "https://app.example.com/c",
-    }
-    visitor = WithLinks(links, {})
-    visitor.find = lambda *_, **__: None
-    visitor.logged_in()
-    assert set(visitor.opened) == {"/"}
+@pytest.mark.parametrize(
+    ("label", "address", "followed"),
+    [
+        ("Kitchen", "/a", True),
+        ("Delete", "/a", False),
+        ("Gone", "/delete/1", False),
+        ("Bye", "/logout", False),
+        ("Elsewhere", "https://app.example.com/a", False),
+    ],
+)
+def test_we_never_follow_a_link_that_does_something(label, address, followed):
+    visitor = WithLinks({label: address}, {address: ("Kitchen", "password")})
+    assert visitor.logged_in() is (followed or None)
+    assert (address in visitor.opened) is followed
 
 
 def test_only_the_logout_itself_tries_buttons_without_a_name():
