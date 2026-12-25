@@ -224,10 +224,14 @@ def test_run_passes_keep_to_the_report(monkeypatch):
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_nothing_found_never_sounds_like_a_guarantee(write):
-    text = write(report([FINE, result("/", Verdict.PUBLIC)]))
+    text = " ".join(write(report([FINE, result("/", Verdict.PUBLIC)])).split())
     assert "Nothing found in the 2 requests we tested" in text
+    assert "That does not mean there are no bugs" in text
     assert "safe" not in text.lower()
     assert "secure" not in text.lower()
+    # Not shown when there is a finding or when nothing was tested.
+    assert "does not mean there are no bugs" not in " ".join(write(report([LEAK])).split())
+    assert "does not mean there are no bugs" not in " ".join(write(report([])).split())
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])

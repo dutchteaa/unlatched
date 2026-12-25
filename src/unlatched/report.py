@@ -783,6 +783,22 @@ PRIVATELY = (
 )
 KEEP = "You can only try these while the sandbox runs."
 USE_KEEP = f"{KEEP} Use --keep to leave it on."
+NOTHING_FOUND_WHY = (
+    "That does not mean there are no bugs: pages we did not open, actions that change data, "
+    "live connections, and your own settings were not tested."
+)
+
+
+def _nothing_found(report: Report) -> bool:
+    """Tell if the report has a clean 'Nothing found' result that needs a short reminder."""
+    return (
+        not report.findings
+        and report.tested > 0
+        and not report.crashed
+        and not report.too_little
+        and not report.not_loaded
+        and not report.not_complete
+    )
 
 
 def _uses_sandbox(findings: Iterable[Finding]) -> bool:
@@ -799,6 +815,8 @@ def to_text(report: Report) -> str:
     report = _change_texts(report, lambda text, _: one_line(text))
     comparison = report.comparison
     lines = [f"Result: {_conclusion(report)}"]
+    if _nothing_found(report):
+        lines.append(_wrap(NOTHING_FOUND_WHY))
     if comparison:
         lines += [_wrap(_comparison(comparison)), _wrap(_app_version(comparison))]
     for finding in comparison.new if comparison else report.findings:
@@ -853,6 +871,8 @@ def to_markdown(report: Report) -> str:
     report = _change_texts(report, lambda text, _: one_line(text))
     lines = [f"# unlatched report: {_code(report.app)}", "", _plain(report.created), ""]
     lines += [f"**{_plain(_conclusion(report))}**", ""]
+    if _nothing_found(report):
+        lines += [NOTHING_FOUND_WHY, ""]
     comparison = report.comparison
     if comparison:
         lines += [_plain(f"{_comparison(comparison)}. {_app_version(comparison)}.")]
