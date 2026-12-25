@@ -590,18 +590,20 @@ class _Test:
                     raise self.parts.replayer.limit.error from None
                 self.save_help(str(problem), browser, visitor.setup_code.code)
                 if not self.person.interactive:
-                    advice = " Pass a login with --user and --password, or use --manual."
-                    if self.options.login:
-                        advice = " Use --manual to do it in your own browser."
+                    advice = _cannot_enter_advice(
+                        str(problem),
+                        other_port=problem.other_port,
+                        has_login=bool(self.options.login),
+                    )
                     raise SandboxError(
                         f"The automatic browser could not get in: {problem}. Nothing was tested."
-                        + ("" if problem.other_port else advice)
+                        + advice
                     ) from None
                 # An open page can keep sending requests, and those are not the user's.
                 browser.close()
-                self.person.show(f"\nThe automatic browser could not get in: {problem}.")
-                self.person.show("Please do it yourself, in your own browser. If your account")
-                self.person.show(f"already exists, try {browser.user} with {browser.password}")
+                _show_cannot_enter(
+                    self.person, problem, browser, has_login=bool(self.options.login)
+                )
                 self.recording.phases.clear()
                 setup_code = visitor.setup_code
         way_out = self.parts.way_out()
@@ -649,7 +651,9 @@ class _Test:
             self.person.show(f"\nCould not save {NAME}.")
             return
         self.person.show(f"\nSaved as {path}, to ask for help. Read it before you share it.")
-        self.person.show("See https://unlatched.dev/docs/questions/")
+        self.person.show(
+            "See https://unlatched.dev/docs/questions/#the-browser-cant-log-in-what-now"
+        )
 
 
 NOT_TESTED = "not tested: "
@@ -1010,6 +1014,58 @@ def _get_ready(person: Person, compose: dict, options: Options) -> None:
 
 
 # --- Messages ---------------------------------------------------------------
+
+
+def _sent_sign_up(steps: Iterable[dict]) -> bool:
+    """Tell if the browser sent a sign-up form, so an account may already exist."""
+    signing_up = False
+    for step in steps:
+        if "tries" in step:
+            signing_up = step["tries"] == "signing up"
+        elif signing_up and step.get("sent"):
+            return True
+    return False
+
+
+def _cannot_enter_advice(why: str, *, other_port: bool, has_login: bool) -> str:
+    """Choose non-interactive advice that fits why the automatic browser could not get in."""
+    if other_port:
+        return ""
+    if "no email can arrive" in why or "verify your email" in why:
+        return " Turn off email verification or set a login in --env-file."
+    if "captcha" in why:
+        return " Use --manual to sign up in your own browser."
+    if "only answered with errors" in why:
+        return " Try again, or use --manual if the app needs more time to start."
+    if why.startswith(("found no login", "the start page did not open")):
+        return " Use --manual to open it in your own browser."
+    if has_login or "--user" in why:
+        return " Use --manual to do it in your own browser."
+    return " Pass a login with --user and --password, or use --manual."
+
+
+def _show_cannot_enter(
+    person: Person, problem: CannotEnter, browser: AutomaticBrowser, *, has_login: bool
+) -> None:
+    """Explain why the browser stopped and what to do next, before manual takeover."""
+    why = str(problem)
+    person.show(f"\nThe automatic browser could not get in: {why}.")
+    if "no email can arrive" in why or "verify your email" in why:
+        person.show("Press Ctrl+C and turn off email verification or set a login in --env-file,")
+        person.show("or try in your own browser below.")
+    elif "captcha" in why:
+        person.show("Please sign up yourself, in your own browser.")
+    elif "only answered with errors" in why:
+        person.show("The app may still be starting. Try it in your own browser below, or Ctrl+C.")
+    elif why.startswith(("found no login", "the start page did not open")):
+        person.show("Please open it yourself, in your own browser.")
+    elif has_login or "--user" in why:
+        person.show("Please do it yourself, in your own browser, or Ctrl+C and check --user.")
+    else:
+        person.show("If you know a login, press Ctrl+C and run again with --user and --password.")
+        person.show("Or do it yourself, in your own browser below.")
+    if _sent_sign_up(getattr(browser, "steps", ())):
+        person.show(f"If your account already exists, try {browser.user} with {browser.password}")
 
 
 def _show_other_place(person: Person, own: str) -> None:

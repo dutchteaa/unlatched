@@ -160,7 +160,7 @@ def test_the_advice_after_a_failed_login_fits_the_reason(
             super().__init__(self)
 
     def use_the_app(self):
-        raise run.CannotEnter("found no login page")
+        raise run.CannotEnter("could not create an account or log in")
 
     saved = []
     monkeypatch.setattr(run, "AutomaticBrowser", Browser)
@@ -399,3 +399,134 @@ def test_ssh_tunnel_explains_what_to_replace_if_the_address_is_internal(monkeypa
     person = FakePerson()
     run._show_tunnel(person, 4000)
     assert person.screen == ""
+
+
+@pytest.mark.parametrize(
+    ("why", "other_port", "login", "want_user", "want_manual", "want_env"),
+    [
+        ("could not create an account or log in", False, None, True, True, False),
+        ("could not create an account or log in", False, ("me", "pw"), False, True, False),
+        ("the app did not accept this --user and --password", False, None, False, True, False),
+        ("found no login or sign-up page", False, None, False, True, False),
+        ("found no login page, but a field for a secret", False, None, False, True, False),
+        ("the start page did not open", False, None, False, True, False),
+        ("the sign-up page has a captcha", False, None, False, True, False),
+        ("the app only answered with errors", False, None, False, True, False),
+        (
+            "the app wants to verify your email address, and no email can arrive in the sandbox",
+            False,
+            None,
+            False,
+            False,
+            True,
+        ),
+        ("Choose that one with --port 8443", True, None, False, False, False),
+    ],
+)
+def test_non_interactive_login_advice_matches_each_reason(
+    monkeypatch, why, other_port, login, want_user, want_manual, want_env
+):
+    class Browser(contextlib.nullcontext):
+        steps = []
+
+        def __init__(self, *args, **values):
+            super().__init__(self)
+
+    def use_the_app(self):
+        raise run.CannotEnter(why, other_port=other_port)
+
+    monkeypatch.setattr(run, "AutomaticBrowser", Browser)
+    monkeypatch.setattr(run.ByBrowser, "use_the_app", use_the_app)
+    monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(run._Test, "save_help", lambda self, *_: None)
+    replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: True)
+    parts = SimpleNamespace(own=None, places={}, container_ports={}, replayer=replayer)
+    person = FakePerson(interactive=False)
+    test = run._Test(
+        person, "0123456789ab", 4000, "canary", Options(login=login), [], [], {}, parts
+    )
+    with contextlib.ExitStack() as stack, pytest.raises(SandboxError) as error:
+        test.get_in(stack)
+    message = str(error.value)
+    rest = message.removeprefix(f"The automatic browser could not get in: {why}.")
+    assert ("--user" in rest) == want_user
+    assert ("--manual" in message) == want_manual
+    assert ("--env-file" in message) == want_env
+
+
+@pytest.mark.parametrize(
+    ("why", "steps", "want_user", "want_exists"),
+    [
+        # No sign-up sent, login page exists -> tell how to pass --user, omit "already exists".
+        (
+            "could not create an account or log in",
+            [
+                {"tries": "signing up"},
+                {"opened": "http://127.0.0.1:4000/signup", "status": 404},
+                {"tries": "a well-known login"},
+                {"pressed": "Log in", "sent": [["http://127.0.0.1:4000/login", 401]]},
+            ],
+            True,
+            False,
+        ),
+        # Sign-up WAS sent -> include "If your account already exists".
+        (
+            "could not create an account or log in",
+            [
+                {"tries": "signing up"},
+                {"pressed": "Sign up", "sent": [["http://127.0.0.1:4000/signup", 200]]},
+                {"tries": "a well-known login"},
+            ],
+            True,
+            True,
+        ),
+        # No login page found -> do NOT suggest --user.
+        ("found no login or sign-up page", [{"tries": "signing up"}], False, False),
+        # Email verification -> mention --env-file, not --user.
+        (
+            "the app wants to verify your email address, and no email can arrive in the sandbox",
+            [{"tries": "signing up"}, {"pressed": "Sign up", "sent": [["http://x/s", 200]]}],
+            False,
+            True,
+        ),
+        # Captcha -> do not suggest --user.
+        ("the sign-up page has a captcha", [{"tries": "signing up"}], False, False),
+        # Server errors -> do not suggest --user.
+        ("the app only answered with errors", [], False, False),
+    ],
+)
+def test_interactive_login_advice_and_existing_account_hint(
+    monkeypatch, why, steps, want_user, want_exists
+):
+    class Browser(contextlib.nullcontext):
+        user = "unlatched"
+        password = "Unlatched-test-7"
+
+        def __init__(self, *args, **values):
+            super().__init__(self)
+            self.steps = steps
+
+        def close(self):
+            pass
+
+    def use_the_app(self):
+        raise run.CannotEnter(why)
+
+    monkeypatch.setattr(run, "AutomaticBrowser", Browser)
+    monkeypatch.setattr(run.ByBrowser, "use_the_app", use_the_app)
+    monkeypatch.setattr(run, "find_setup_code", lambda run_id: SimpleNamespace(code=""))
+    monkeypatch.setattr(run, "ByHand", lambda *args: SimpleNamespace(use_the_app=lambda: None))
+    monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(run._Test, "save_help", lambda self, *_: None)
+    replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: True)
+    parts = SimpleNamespace(
+        own=None, places={}, container_ports={}, replayer=replayer, way_out=lambda: None
+    )
+    person = FakePerson(interactive=True)
+    test = run._Test(person, "0123456789ab", 4000, "canary", Options(), [], [], {}, parts)
+    with contextlib.ExitStack() as stack:
+        test.get_in(stack)
+    assert ("--user" in person.screen) == want_user
+    assert ("already exists" in person.screen) == want_exists
+    if "no email can arrive" in why:
+        assert "--env-file" in person.screen
