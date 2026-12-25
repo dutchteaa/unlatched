@@ -1043,8 +1043,10 @@ def _explain_failure(
 
 
 def _show_tunnel(person: Person, port: int) -> None:
-    command = tunnel_command(os.environ.get("SSH_CONNECTION", ""), getpass.getuser(), port)
+    connection = os.environ.get("SSH_CONNECTION", "")
+    command = tunnel_command(connection, getpass.getuser(), port)
     if command:
+        server = connection.split()[2]
         person.show(
             "\nYou are connected over SSH, so this address only works on the server. To open"
         )
@@ -1052,6 +1054,7 @@ def _show_tunnel(person: Person, port: int) -> None:
             "it on your own computer, run this there in a second terminal and leave it open:"
         )
         person.show(f"\n  {command}\n")
+        person.show(f"If {server} doesn't connect, replace it with the address you use for SSH.\n")
 
 
 def tunnel_command(ssh_connection: str, user: str, port: int) -> str | None:

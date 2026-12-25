@@ -382,3 +382,20 @@ def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
     person = FakePerson()
     run._explain_failure(person, "0123456789ab", normal, blank_variables=[])
     assert "Likely cause" not in person.screen
+
+
+def test_ssh_tunnel_explains_what_to_replace_if_the_address_is_internal(monkeypatch):
+    monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 50000 172.16.0.4 22")
+    monkeypatch.setattr(run.getpass, "getuser", lambda: "me")
+    person = FakePerson()
+    run._show_tunnel(person, 4000)
+    assert "ssh -N -L 4000:127.0.0.1:4000 me@172.16.0.4" in person.screen
+    assert "If 172.16.0.4 doesn't connect, replace it with the address you use for SSH." in (
+        person.screen
+    )
+
+    # Without SSH_CONNECTION, stay silent.
+    monkeypatch.delenv("SSH_CONNECTION")
+    person = FakePerson()
+    run._show_tunnel(person, 4000)
+    assert person.screen == ""
