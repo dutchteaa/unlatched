@@ -55,6 +55,10 @@ def fake_docker(
             )
         if args[:2] == ["docker", "pull"]:
             return completed(returncode=1 if pull_fails else 0)
+        if args[:2] == ["docker", "info"]:
+            return completed("{}")
+        if args[:2] == ["docker", "context"]:
+            return completed("unix:///var/run/docker.sock")
         raise AssertionError(f"unexpected command: {args}")
 
     monkeypatch.setattr(sandbox, "_run", fake_run)

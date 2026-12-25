@@ -352,6 +352,42 @@ def test_unreachable_or_denied_docker_says_it_once_and_leaves_no_folder(
     assert not state_dir.exists() or not list(state_dir.iterdir())
 
 
+@pytest.mark.parametrize(
+    ("info", "address", "expected"),
+    [
+        ({"SecurityOptions": ["name=seccomp,profile=builtin", "name=rootless"]}, "", "rootless"),
+        ({"OperatingSystem": "Docker Desktop"}, "", "Docker Desktop"),
+        ({"Name": "another-box"}, "tcp://192.0.2.1:2375", "another computer"),
+        ({"Name": "another-box"}, "ssh://me@another-box", "another computer"),
+    ],
+)
+def test_a_docker_that_can_not_work_stops_before_anything_is_downloaded(
+    compose_file, monkeypatch, state_dir, tmp_path, info, address, expected
+):
+    path = compose_file({"web": {"image": "a"}})
+    project = {"services": {"web": {"image": "a", "expose": ["80"]}}}
+    asked = []
+
+    def fake_run(args, **_):
+        asked.append(args[1])
+        texts = {
+            "compose": "{}" if "--variables" in args else json.dumps(project),
+            "info": json.dumps(info),
+            "context": address or "unix:///var/run/docker.sock",
+        }
+        return SimpleNamespace(returncode=0, stdout=texts[args[1]], stderr="")
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(sandbox, "_run", fake_run)
+    result = CliRunner().invoke(app, [str(path), "--yes"])
+    assert result.exit_code == 2
+    assert expected in result.output
+    assert "needs the normal Docker Engine" in result.output
+    assert set(asked) <= {"info", "context"}  # so no pull, network or container
+    assert not state_dir.exists() or not list(state_dir.iterdir())
+
+
 def test_overwriting_an_earlier_report_is_mentioned(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "run_app", lambda *args: report([FINE]))
     args = ["a.yml", "--yes", "--output", str(tmp_path)]

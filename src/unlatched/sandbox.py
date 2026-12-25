@@ -71,6 +71,24 @@ DOCKER_UNREACHABLE = (
     "Can't reach Docker. Is Docker running? If it is, check that your account is in the "
     "`docker` group."
 )
+# The last line is for people who have both. It only counts for that one command.
+NEEDS_ENGINE = (
+    "unlatched can't check there if the app is isolated, so it did not start the app.\n\n"
+    "It needs the normal Docker Engine, on the Linux computer where you start unlatched. A "
+    "virtual machine with Linux works too: https://docs.docker.com/engine/install/\n\n"
+    "If you already have that here as well, start unlatched like this:\n\n"
+    "  DOCKER_HOST= DOCKER_CONTEXT=default unlatched docker-compose.yml"
+)
+DOCKER_DESKTOP = (
+    f"This is Docker Desktop, which runs in a virtual machine of its own. {NEEDS_ENGINE}"
+)
+DOCKER_ELSEWHERE = (
+    "Your `docker` command uses Docker on another computer. That is a setting in DOCKER_HOST or "
+    f"`docker context`. {NEEDS_ENGINE}"
+)
+DOCKER_ROOTLESS = (
+    "This is rootless Docker: it runs as a normal user, in a network of its own. " + NEEDS_ENGINE
+)
 # Runs created in this process that have not yet asked Docker to make any container or network.
 _untouched: set[str] = set()
 
@@ -170,6 +188,23 @@ def _clean_environment():
             "COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false",
             "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false",
         }
+
+
+def check_docker() -> None:
+    """Stop if this is a kind of Docker where `check_isolation` can never work."""
+    result = _run(["docker", "info", "--format", "{{json .}}"])
+    if result.returncode:
+        return  # the next command says what is wrong
+    info = json.loads(result.stdout)
+    if info.get("OperatingSystem") == "Docker Desktop":
+        raise SandboxError(DOCKER_DESKTOP)
+    # This also knows DOCKER_HOST. An address can lead to this computer too, so compare the name.
+    where = _run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
+    by_address = where.returncode == 0 and not where.stdout.startswith("unix:")
+    if by_address and info.get("Name") != socket.gethostname():
+        raise SandboxError(DOCKER_ELSEWHERE)
+    if "name=rootless" in (info.get("SecurityOptions") or []):
+        raise SandboxError(DOCKER_ROOTLESS)
 
 
 def has_image(image: str) -> bool:
@@ -325,6 +360,7 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
         env_file = env_file.absolute()
         _refuse_real_env_file(env_file, [path.parent / ".env"])
 
+    check_docker()  # now, so nobody has to answer a question first
     with _clean_environment() as env:
 
         def config(file: Path, *args: str) -> dict:
@@ -551,8 +587,8 @@ def _host_addresses(bridge: str) -> list[dict]:
         raise SandboxError("The `ip` command is missing. Install the iproute2 package.") from None
     if result.returncode:
         raise SandboxError(
-            "Can't check if the app will be isolated, because Docker's network is not on this "
-            "machine. unlatched needs Docker to run directly on this Linux system."
+            "Docker's network is not on this machine. Docker can be in a virtual machine or on "
+            f"another computer. {NEEDS_ENGINE}"
         )
     return [address for link in json.loads(result.stdout) for address in link.get("addr_info", [])]
 
