@@ -877,7 +877,7 @@ def add_limits(compose: dict, memory: int) -> dict:
     for name, service in compose["services"].items():
         services[name] = {
             **service,
-            # The proxy keeps an upload in its memory. Without a limit, an app could fill it.
+            # A request can still make the proxy use a lot of memory, for example a packed upload.
             "mem_limit": min(PROXY_MEMORY, most) if name == PROXY_SERVICE else most,
             "pids_limit": 8192,  # programs and threads together
             "logging": {"driver": "json-file", "options": {"max-size": "50m"}},
