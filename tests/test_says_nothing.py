@@ -58,8 +58,8 @@ def page(alice, bob=REFUSED, stranger=REFUSED):
 
 
 def lost(answer, times=1):
-    """Lose this many answers. One 502 of our proxy or one 429 is asked again right away."""
-    return [answer] * times * {502: 3, 429: 2}.get(answer[0], 1)
+    """Lose this many answers. We ask again by ourselves: twice after a 502 of our proxy."""
+    return [answer] * times * (3 if answer[0] == 502 else 2)
 
 
 def first_check(web, *paths, **options):
@@ -74,6 +74,27 @@ def as_bob(replayer, first):
 
 def headers(replayer, first):
     return check_login_headers(replayer, first, ["bob"], canary=CANARY)
+
+
+# --- One bad moment ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("answer", BROKEN)
+def test_an_error_that_is_gone_a_moment_later_is_nothing(web, answer):
+    for path in ("/", "/notes/1"):
+        real, left = web.pages[path], [answer]
+        web.pages[path] = lambda r, real=real, left=left: (
+            left.pop() if left and "Cookie" not in r.headers else real(r)
+        )
+    assert set(verdicts(first_check(web, "/", "/notes/1")[1]).values()) == {Verdict.PROTECTED}
+
+
+@pytest.mark.parametrize("answer", BROKEN)
+def test_an_error_that_stays_is_asked_twice_and_still_shown(web, answer):
+    web.pages["/notes/1"] = page("mine", stranger=answer)
+    assert verdicts(first_check(web, "/notes/1")[1]) == {"/notes/1": Verdict.REVIEW}
+    asked = [headers for headers in web.headers_for("/notes/1") if "cookie" not in headers]
+    assert len(asked) == 2
 
 
 # --- It is not closed -------------------------------------------------------
@@ -250,7 +271,7 @@ def test_an_app_that_breaks_after_the_first_answer_gives_no_leak(web):
 
     web.default = answer
     assert verdicts(check(web, [get(SEARCH, COOKIE)])) == {SEARCH: Verdict.REVIEW}
-    assert len(asked) == 4
+    assert len(asked) == 7  # one that works, and then three addresses that are asked twice
 
 
 def test_a_file_is_a_leak_although_the_app_breaks_on_a_made_up_name(web):

@@ -190,6 +190,10 @@ class Replayer:
             wait = re.fullmatch("[0-9]{1,6}", answer.header("Retry-After"))
             time.sleep(min(int(wait[0]), 30) if wait else self.pause)
             answer = self._ask(path, headers)
+        elif answer and answer.status >= 500:
+            # An app can have one bad moment, and then this would look like something to review.
+            time.sleep(min(1, self.pause))
+            answer = self._ask(path, headers)
         return answer
 
     def _ask(self, path: str, headers: list[tuple[str, str]]) -> Answer | None:
