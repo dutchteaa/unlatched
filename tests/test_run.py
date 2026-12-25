@@ -307,3 +307,31 @@ def test_the_last_messages_need_no_answer_from_the_app(monkeypatch):
     parts.replayer.limit.error = SandboxError("gone")
     monkeypatch.undo()
     assert parts.link("localhost:3000") == "https://localhost:3000"
+
+
+def test_changes_intro_and_also_different_heading(tmp_path):
+    from unlatched.compose import Change, FileCopy, Sandbox
+
+    normal = [Change("web", "ports", "not published")]
+    warning = [Change("web", "env_file", "not read: .env", warning=True)]
+    copy = FileCopy(tmp_path / "config.json", tmp_path / "copy", (1, 1))
+
+    # Without copied files and without warnings: "Your own files" stays, no "Also different".
+    person = FakePerson()
+    run._show_changes(person, Sandbox({}, changes=normal), Parsed({}), Options())
+    assert "Your own files, volumes and" in person.screen
+    assert "Also different:" not in person.screen
+    assert "ports: not published" in person.screen
+
+    # With a copied file: warn to check copied files instead of claiming no files are used.
+    person = FakePerson()
+    run._show_changes(person, Sandbox({}, changes=normal, copies=[copy]), Parsed({}), Options())
+    assert "Your own files" not in person.screen
+    assert "passwords or keys" in person.screen
+    assert "Also different:" not in person.screen
+
+    # With an earlier group (warning or host_power): "Also different:" does appear.
+    person = FakePerson()
+    run._show_changes(person, Sandbox({}, changes=warning + normal), Parsed({}), Options())
+    assert "Can change how the app behaves:" in person.screen
+    assert "Also different:" in person.screen

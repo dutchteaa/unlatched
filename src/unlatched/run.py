@@ -901,17 +901,32 @@ class ByHand:
 
 
 def _show_changes(person: Person, preview: Sandbox, parsed: Parsed, options: Options) -> None:
-    person.show("unlatched starts a copy of this app with empty data. Your own files, volumes and")
-    person.show("settings are not used. This is different from your compose file:")
+    if preview.copies:
+        person.show(
+            "unlatched starts a copy of this app with empty data. Your volumes and settings"
+        )
+        person.show("are not used. Small files listed below are copied — check that they hold no")
+        person.show("passwords or keys. This is different from your compose file:")
+    else:
+        person.show(
+            "unlatched starts a copy of this app with empty data. Your own files, volumes and"
+        )
+        person.show("settings are not used. This is different from your compose file:")
     groups = (
         ("Removed, because it gives the app power over this machine:", lambda c: c.host_power),
         ("Can change how the app behaves:", lambda c: c.warning and not c.host_power),
         ("Also different:", lambda c: not c.warning and not c.host_power),
     )
+    shown_group = False
     for title, belongs in groups:
         changes = [c for c in preview.changes if belongs(c)]
         if changes:
-            person.show(f"\n{title}")
+            # Only say "Also different:" when an earlier group was shown above it.
+            if title != "Also different:" or shown_group:
+                person.show(f"\n{title}")
+            else:
+                person.show()
+            shown_group = True
             for change in changes:
                 person.show(f"  {change.service}  {change.key}: {change.what}")
     if parsed.blank_variables:
