@@ -70,18 +70,36 @@ EARLIER = Path(__file__).parent / "data" / "leaky-report.json"
         "Prullenbak",
         "Wissen",
         "Deactiveren",
+        "Weggooien",
+        "Opschonen",
+        "Ontkoppelen",
+        "Loskoppelen",
+        "Account sluiten",
         "Löschen",
         "Entfernen",
         "Papierkorb",
+        "Mülleimer",
         "Kündigen",
+        "Verwerfen",
+        "Trennen",
+        "Konto schließen",
         "Supprimer",
         "Effacer",
         "Corbeille",
         "Désactiver",
+        "Enlever",
+        "Jeter",
+        "Désabonner",
+        "Fermer le compte",
         "Eliminar",
         "Borrar",
         "Papelera",
         "Dar de baja",
+        "Descartar",
+        "Desvincular",
+        "Anular",
+        "Cerrar cuenta",
+        "Close account",
     ],
 )
 def test_dangerous_buttons_are_recognised(label):
@@ -92,13 +110,17 @@ def test_dangerous_buttons_are_recognised(label):
     "label",
     [
         # Cross-language false friends: German "anlegen" (create), Spanish "leer" (read),
-        # English "borrow"/"wish"/"wise", German "Ankündigung" (announcement).
+        # English "borrow"/"wish"/"wise", German "Ankündigung" (announcement),
+        # surname "Muller", Spanish "borrador" (draft), German "herstellen" (make).
         "Konto anlegen",
         "Leer más",
         "Borrow a book",
         "Wish list",
         "Ankündigung",
         "Deskundig",
+        "Muller",
+        "Nuevo borrador",
+        "Herstellen",
         "Opslaan",
         "Notitie toevoegen",
         "Speichern",
@@ -120,20 +142,44 @@ def test_safe_words_in_other_languages_are_not_dangerous(label):
         ("Skip this step", True),
         ("Got it!", True),
         ("Skip to content", False),
+        ("Close", True),
+        ("Close account", False),
         ("Overslaan", True),
         ("Sluiten", True),
+        ("Account sluiten", False),
         ("Überspringen", True),
         ("Schließen", True),
+        ("Konto schließen", False),
+        ("Schließen Sie Ihr Konto", False),
         ("Fermer", True),
+        ("Fermer le compte", False),
         ("Passer", True),
         ("Passer au contenu", False),
         ("Cerrar", True),
+        ("Cerrar cuenta", False),
         ("Cerrar sesión", False),
         ("Saltar al contenido", False),
     ],
 )
 def test_messages_are_closed_but_a_skip_link_is_not_one(label, goes_away):
     assert bool(browser.GO_AWAY.search(label)) == goes_away
+
+
+def test_clear_the_way_never_clicks_account_closing_buttons():
+    clicked = []
+    visitor = page_with(
+        "/settings",
+        controls=[
+            control("Konto schließen"),
+            control("Fermer le compte"),
+            control("Cerrar cuenta"),
+            control("Close my account"),
+            control("Account sluiten"),
+        ],
+    )
+    visitor.click = lambda c, sends=False: clicked.append(c) or True
+    visitor.clear_the_way()
+    assert clicked == []
 
 
 @pytest.mark.parametrize(

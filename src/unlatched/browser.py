@@ -48,19 +48,24 @@ MENU = re.compile(
 )
 # Never click on these. Losing the account or the test data would end the test.
 # Watch cross-language false friends: no bare "legen" (German "anlegen" = create), no bare "leer"
-# (Spanish "leer" = read), no bare "borr" (English "borrow"), and boundaries on "wis"/"kündig".
+# (Spanish "leer" = read), no bare "borra" (Spanish "borrador" = draft, English "borrow"), no bare
+# "müll" (surname "Muller"), no "herstellen" (German = make), and boundaries on "wis"/"kündig".
 DANGER = re.compile(
     r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear|purge"
-    r"|shut ?down|restart|reboot|leave|archive|block"
-    r"|verwijder|\bwis(sen)?\b|prullenbak|herstellen|deactiveer|deactiveren|uitschakel|intrekken"
-    r"|de-?instal|leegmak|afsluit|herstart|verlaat|verlaten|archiver|archiveer|blokkeer|blokkeren"
-    r"|opheffen|opzeggen|vernietig"
-    r"|l[öo]sch|entfern|zerst[öo]r|papierkorb|m[üu]ll|zur[üu]cksetz|deaktivier|widerruf"
-    r"|\bleeren\b|herunterfahr|ausschalt|neu ?start|verlass|archivier|\bsperr|blockier|\bk[üu]ndig"
+    r"|shut ?down|restart|reboot|leave|archive|block|close\b.{0,12}\baccount"
+    r"|verwijder|\bwis(sen)?\b|prullenbak|weggooi|opschon|ontkoppel|loskoppel|deactiveer"
+    r"|deactiveren|uitschakel|intrekken|de-?instal|leegmak|afsluit|herstart|verlaat|verlaten"
+    r"|archiver|archiveer|blokkeer|blokkeren|opheffen|opzeggen|vernietig|terugzetten"
+    r"|account\s+sluiten|sluit\w*\b.{0,12}\baccount"
+    r"|l[öo]sch|entfern|zerst[öo]r|papierkorb|\bm[üu]ll(eimer|tonne)?\b|zur[üu]cksetz|deaktivier"
+    r"|widerruf|\bleeren\b|herunterfahr|ausschalt|neu ?start|verlass|archivier|\bsperr|blockier"
+    r"|\bk[üu]ndig|verwerf|trenn|konto\s+schlie[ßs]|schlie[ßs]\w*\b.{0,12}\bkonto"
     r"|supprim|effac|d[ée]trui|corbeille|r[ée]initialis|d[ée]sactiv|r[ée]voqu|d[ée]sinstal"
-    r"|\bvider\b|purger|[ée]teindre|arr[êe]ter|red[ée]marr|quitter|bloquer|cl[ôo]tur|r[ée]sili|retirer"
-    r"|elimin|\bborra|destru|papelera|restablec|reinici|desactiv|inhabilit|revoc|desinstal"
-    r"|vaci[ae]|vac[ií]a|limpiar|apagar|abandonar|archivar|bloquear|quitar|suprimir|dar de baja",
+    r"|\bvider\b|purger|[ée]teindre|arr[êe]ter|red[ée]marr|quitter|bloquer|cl[ôo]tur|r[ée]sili"
+    r"|retirer|enlev|jeter|d[ée]sabonn|fermer\b.{0,12}\bcompte"
+    r"|elimin|\bborrar?\b|destru|papelera|restablec|reinici|desactiv|inhabilit|revoc|desinstal"
+    r"|vaci[ae]|vac[ií]a|limpiar|apagar|abandonar|archivar|bloquear|quitar|suprimir|dar de baja"
+    r"|descart|desvincul|anular|cerrar\b.{0,12}\bcuenta",
     re.I,
 )
 OTHER_LOGIN = re.compile(
@@ -114,12 +119,12 @@ SETUP = re.compile(
     re.I,
 )
 GO_AWAY = re.compile(
-    r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close|dismiss"
-    r"|overslaan|negeren|begrepen|niet nu|nee bedankt|sluiten"
-    r"|[üu]berspringen|ignorieren|verstanden|nicht jetzt|sp[äa]ter|nein danke|schlie[ßs]en"
-    r"|ignorer|passer(?! au\b| [àa]\b)|compris|pas maintenant|plus tard|non merci|fermer"
+    r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|dismiss"
+    r"|overslaan|negeren|begrepen|niet nu|nee bedankt"
+    r"|[üu]berspringen|ignorieren|verstanden|nicht jetzt|sp[äa]ter|nein danke"
+    r"|ignorer|passer(?! au\b| [àa]\b)|compris|pas maintenant|plus tard|non merci"
     r"|omitir|saltar(?! al?\b)|ignorar|entendido|ahora no|m[áa]s tarde|no gracias"
-    r"|cerrar(?! sesi[óo]n\b))\b",
+    r"|(close|sluiten|schlie[ßs]en|fermer|cerrar)(?!.{0,15}\b(account|compte|cuenta|konto|sesi[óo]n)\b))\b",
     re.I,
 )
 NOT_SEND = re.compile(
@@ -1529,7 +1534,7 @@ class Visitor:
     def clear_the_way(self):
         """Close welcome messages and finish or skip an introduction."""
         for _ in range(6):
-            found = self.find(GO_AWAY)
+            found = self.find(GO_AWAY, avoid=DANGER)
             if not found or not self.click(found[1]):
                 return
 
