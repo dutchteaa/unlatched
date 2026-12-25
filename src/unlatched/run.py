@@ -434,6 +434,8 @@ class _Test:
                 raise limit.error
             listings = check_listings(replayer, recorded, canary=self.canary)
             well_known = check_well_known(replayer, recorded, self.parts.others)
+            # Now and at the end, because some apps forget it after a few minutes.
+            check_not_banned(replayer, logged_out)
 
             # Before the logout, because this check needs both sessions.
             # After an error, nothing may be sent anymore, so then we leave the browser alone too.
@@ -446,8 +448,8 @@ class _Test:
             # Also if there is no second account: this is how we know that the app still works.
             look_again(replayer, logged_out)
             if not stranger.sign_up:
-                if APP_SILENT in limit.not_complete:
-                    stranger = not_tested(APP_SILENT)
+                for reason in sorted({APP_SILENT, APP_REFUSES}.intersection(limit.not_complete)):
+                    stranger = not_tested(reason)
                 why = stranger.no_sign_up.removeprefix(NOT_TESTED)
                 others = OtherAccountCheck(not_tested=why)
 
@@ -586,6 +588,8 @@ class _Test:
                 self.save_help(str(problem), browser, visitor.setup_code.code)
                 if not self.person.interactive:
                     advice = " Pass a login with --user and --password, or use --manual."
+                    if self.options.login:
+                        advice = " Use --manual to do it in your own browser."
                     raise SandboxError(
                         f"The automatic browser could not get in: {problem}. Nothing was tested."
                         + ("" if problem.other_port else advice)
