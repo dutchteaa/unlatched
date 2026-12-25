@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import tempfile
 import textwrap
 from collections import Counter
@@ -817,22 +818,31 @@ def _uses_sandbox(findings: Iterable[Finding]) -> bool:
 def to_text(report: Report) -> str:
     report = _change_texts(report, lambda text, _: one_line(text))
     comparison = report.comparison
-    lines = [f"Result: {_conclusion(report)}"]
+    width = _screen_width()
+    lines = [_wrap(f"Result: {_conclusion(report)}", width=width)]
     if _nothing_found(report):
-        lines.append(_wrap(NOTHING_FOUND_WHY))
+        lines.append(_wrap(NOTHING_FOUND_WHY, width=width))
     if comparison:
-        lines += [_wrap(_comparison(comparison)), _wrap(_app_version(comparison))]
+        lines += [
+            _wrap(_comparison(comparison), width=width),
+            _wrap(_app_version(comparison), width=width),
+        ]
     shown = comparison.new if comparison else report.findings
     if _uses_sandbox(shown):  # before the first command, so nobody tries a closed port
-        lines += ["", _wrap(KEEP if report.kept else USE_KEEP)]
+        lines += ["", _wrap(KEEP if report.kept else USE_KEEP, width=width)]
     for finding in shown:
         label = f"NEW, {finding.verdict.name}" if comparison else finding.verdict.name
-        lines += ["", f"{label}: {finding.title}", _wrap(finding.why, "  "), ""]
+        lines += [
+            "",
+            _wrap(f"{label}: {finding.title}", width=width),
+            _wrap(finding.why, "  ", width),
+            "",
+        ]
         if comparison and finding.check in comparison.not_done:
-            lines += [_wrap(NOT_DONE_BEFORE, "  "), ""]
+            lines += [_wrap(NOT_DONE_BEFORE, "  ", width), ""]
         elif comparison and comparison.unknown.intersection(finding.paths):
-            lines += [_wrap(NOT_ASKED_BEFORE, "  "), ""]
-        lines.append(f"  What we saw: {finding.reason}")
+            lines += [_wrap(NOT_ASKED_BEFORE, "  ", width), ""]
+        lines.append(_wrap(f"What we saw: {finding.reason}", "  ", width))
         paths = _alike(finding.paths)
         lines += [f"    {path}" for path in paths[:SHOWN]]
         if len(paths) > SHOWN:
@@ -840,14 +850,22 @@ def to_text(report: Report) -> str:
         if finding.curl:  # on one line, so it can be copied
             lines.append(f"  Try it: {finding.curl}")
         else:
-            lines.append(_wrap(f"Try it: {finding.steps}", "  "))
+            lines.append(_wrap(f"Try it: {finding.steps}", "  ", width))
     for title, findings in _short_lists(comparison) if comparison else []:
-        lines += ["", _wrap(f"{title}:"), *(_wrap(line, "  ") for line in findings)]
-    lines += ["", *(_wrap(line) for line in _details(report))]
-    lines += ["", f"{CONTACTED}:", *(_wrap(line, "  ") for line in _contacted(report, SHOWN))]
-    lines.append(_wrap(CONTACTED_WHY))
+        lines += [
+            "",
+            _wrap(f"{title}:", width=width),
+            *(_wrap(line, "  ", width) for line in findings),
+        ]
+    lines += ["", *(_wrap(line, width=width) for line in _details(report))]
+    lines += [
+        "",
+        f"{CONTACTED}:",
+        *(_wrap(line, "  ", width) for line in _contacted(report, SHOWN)),
+    ]
+    lines.append(_wrap(CONTACTED_WHY, width=width))
     if report.confirmed:
-        lines += ["", _wrap(PRIVATELY)]
+        lines += ["", _wrap(PRIVATELY, width=width)]
     return "\n".join(lines)
 
 
@@ -864,9 +882,18 @@ def _alike(paths: list[str]) -> list[str]:
     ]
 
 
-def _wrap(text: str, indent: str = "") -> str:
+def _screen_width() -> int:
+    return max(40, min(shutil.get_terminal_size((80, 24)).columns, 88))
+
+
+def _wrap(text: str, indent: str = "", width: int | None = None) -> str:
     return textwrap.fill(
-        text, 88, initial_indent=indent, subsequent_indent=indent, break_on_hyphens=False
+        text,
+        width or _screen_width(),
+        initial_indent=indent,
+        subsequent_indent=indent,
+        break_on_hyphens=False,
+        break_long_words=False,
     )
 
 

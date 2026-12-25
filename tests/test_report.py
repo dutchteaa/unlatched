@@ -318,7 +318,9 @@ def test_sessions_after_logout_are_one_finding_without_credentials():
 
 def test_a_token_that_ends_soon_says_how_soon():
     logout = LogoutCheck(tested=1, still_open=["/a"], token_expires=time.time() + 15 * 60 + 5)
-    assert "the token expires in 15 minutes" in to_text(report([FINE], logout=logout))
+    assert "the token expires in 15 minutes" in " ".join(
+        to_text(report([FINE], logout=logout)).split()
+    )
 
 
 def test_the_command_uses_the_kind_of_login_the_app_uses():
@@ -1140,3 +1142,34 @@ def test_one_report_that_can_not_be_saved_does_not_stop_the_other(tmp_path, brok
     assert broken in str(problem.value)
     assert f"Only {tmp_path / other} is saved" in str(problem.value)
     assert (tmp_path / broken / "full").is_dir()
+
+
+def test_screen_lines_fit_the_terminal_while_commands_stay_on_one_line(monkeypatch):
+    import os
+    import shutil
+
+    long_path = "/api/notes/" + "a" * 60
+    finding = result(long_path, Verdict.CONFIRMED, "the answer contains unlatched-1")
+    built = report(
+        [finding, FINE],
+        stranger=StrangerCheck(login="admin / admin", login_page="/login", tried=1),
+        well_known_only_ports=["monitor on port 9090", "admin on port 8081"],
+    )
+    monkeypatch.setattr(
+        shutil, "get_terminal_size", lambda fallback=(80, 24): os.terminal_size((72, 24))
+    )
+    lines = to_text(built).splitlines()
+    curl_lines = [line for line in lines if line.startswith("  Try it: curl ")]
+    assert len(curl_lines) == 1
+    assert long_path in curl_lines[0]
+    assert len(curl_lines[0]) > 72
+    for line in lines:
+        if line.startswith(("  Try it: curl ", "    /")):
+            continue
+        assert len(line) <= 72, line
+    # On a wide terminal, lines stay capped at 88 columns so paragraphs stay easy to read.
+    monkeypatch.setattr(
+        shutil, "get_terminal_size", lambda fallback=(80, 24): os.terminal_size((140, 40))
+    )
+    for line in to_text(report([FINE])).splitlines():
+        assert len(line) <= 88, line
