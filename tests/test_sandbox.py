@@ -685,6 +685,39 @@ def test_a_start_page_that_never_ends_is_ready_at_once(
     assert endless.sent == sent
 
 
+def test_a_trickling_html_start_page_is_ready_within_two_seconds(monkeypatch):
+    # One byte every 0.25s stays below the size limit and the per-chunk timeout, so total time
+    # must also be bounded.
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("X-Unlatched-Answer", "s3cret")
+            self.end_headers()
+            end = time.monotonic() + 8
+            with contextlib.suppress(OSError):
+                while time.monotonic() < end:
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.25)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
+        monkeypatch.setattr(sandbox, "_states", lambda run_id, name: ["running"])
+        started = time.monotonic()
+        sandbox.wait_until_ready("0123456789ab", f"http://127.0.0.1:{server.server_port}", "web")
+        assert time.monotonic() - started < 3.5
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_the_sandbox_never_gets_a_port_from_the_compose_file(monkeypatch):
     # The proxy would send requests to our own address to another part of the app.
     ports = iter([8000, 8001, 40000])

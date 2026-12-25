@@ -55,6 +55,7 @@ MAX_LOG_LINE = 2000  # characters
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
 START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
+START_PAGE_TIMEOUT = 2  # seconds. Stop peeking at a trickling body and treat the app as ready
 NO_DOCKER = "Docker is not installed, or not in PATH. Install Docker to run unlatched."
 NO_COMPOSE = (
     "Docker Compose is not installed. Install the Docker Compose plugin (`docker compose`)."
@@ -640,12 +641,15 @@ def _peek_html(response: httpx.Response) -> str | None:
     encoding = response.headers.get("content-encoding", "").lower()
     if encoding and encoding not in ("identity", "gzip"):
         return None
-    chunks, size = [], 0
-    for chunk in response.iter_raw():
-        chunks.append(chunk)
-        size += len(chunk)
-        if size > START_PAGE_LIMIT:
-            return None
+    chunks, size, limit = [], 0, time.monotonic() + START_PAGE_TIMEOUT
+    try:
+        for chunk in response.iter_raw():
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > START_PAGE_LIMIT or time.monotonic() > limit:
+                return None
+    except httpx.TransportError:
+        return None
     raw = b"".join(chunks)
     if encoding == "gzip":
         try:
