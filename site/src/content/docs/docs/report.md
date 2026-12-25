@@ -120,6 +120,8 @@ Does it say **the automatic browser stopped clicking around**? It ran out of tim
 
 If more was skipped than tested, the report warns you. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses (right in the result line when nothing was found), and which were not tested at all. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
+Does it say **the app did not show if admin / admin works**? After that login, the app showed nothing that proves if it worked or not. So it isn't a finding, but you can't rule it out either: try that login yourself. The report can say the same about a second account. When nothing was found, this is right in the result line too, and it doesn't change the exit code.
+
 ## Compare with an earlier report
 
 After an update of an app, you want to know what that update opened up. Keep `unlatched-report.json`, and give it to the next run with [`--compare`](../options/#--compare):

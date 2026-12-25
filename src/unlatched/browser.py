@@ -41,12 +41,6 @@ SEND = re.compile(
     re.I,
 )
 NEXT = re.compile(r"\b(next|continue|proceed|finish|complete)\b", re.I)
-# A page with only a few words such as these is a message, and doesn't show if we are logged in.
-MESSAGE = re.compile(
-    r"\b(wrong|invalid|incorrect|unknown|failed|error|too many|locked|blocked|banned|suspended"
-    r"|disabled|denied|forbidden|unavailable|try again|loading|please wait)\b",
-    re.I,
-)
 SETUP = re.compile(r"\b(set ?up|install(ation|er)?|wizard|first run|onboarding)\b", re.I)
 GO_AWAY = re.compile(
     r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close|dismiss)\b", re.I
@@ -70,6 +64,7 @@ FIELDS = "input, textarea, select, [contenteditable=true], [contenteditable='']"
 
 REFUSED = "could not create a second account"
 APP_FAILED = "not tested: the app answered with an error"
+UNCLEAR = "the app did not show if"  # and then what we tried
 
 VISIBLE = """
 const visible = e => {
@@ -256,6 +251,7 @@ class Visitor:
     sent = ()  # the addresses that got the last form, and their status
     status = 200  # of the last answer to `open`, and 0 if there was none
     app_failed = False  # True: it gave an error instead of a page, or for something that we sent
+    unclear = False  # True: after a login or a sign-up, we could not tell if it worked
     pages_left = False  # True: there was no time to open every page
     noting = False  # tell each step, for the file that people can share when we can't get in
     https_port = None  # the one of those where the pages send us with https://
@@ -481,6 +477,9 @@ class Visitor:
         return []
 
     def find(self, pattern, root=None, visible=True, avoid=None):
+        return next(self.find_all(pattern, root, visible, avoid), None)
+
+    def find_all(self, pattern, root=None, visible=True, avoid=None):
         for info, control in self.controls(root):
             href = info["href"] or self.base
             if not href.startswith("javascript:") and not self.is_ours(href):
@@ -488,8 +487,7 @@ class Visitor:
             text = info["label"] + " " + unquote(urlsplit(href).path)
             if (info["visible"] or not visible) and pattern.search(text):
                 if not (avoid and avoid.search(text)):
-                    return info, control
-        return None
+                    yield info, control
 
     def click(self, control, sends: bool = False) -> bool:
         # After the click it can be gone.
@@ -735,14 +733,20 @@ class Visitor:
 
     def got_in(self) -> bool:
         """Tell if the form that we just sent let us in."""
-        landed = "/" if self.wants_password() else self.here()
-        if self.logged_in():
-            return True
-        # Some start pages are the same for everyone. Then look at the page where we ended up.
-        if landed == "/" or not self.logged_in(landed):
-            return False
-        self.home = landed
-        return True
+        landed = "" if self.wants_password() else self.here()
+        if not landed.startswith(("/", "http")):
+            landed = ""  # the connection was lost, and this is a page of the browser itself
+        answers = [self.logged_in()]
+        # Some start pages are the same for everyone. Then look at the page where we ended up. If
+        # that is the start page, a "no" only means that we saw no sign there, so look closer.
+        if landed and not answers[0] and (landed != "/" or answers[0] is False):
+            answers.append(self.logged_in(landed))
+            if answers[1]:
+                self.home = landed
+        got_in = any(answers)
+        # Whoever asked has to know that this is not a "no". For an error, `app_failed` says it.
+        self.unclear |= not got_in and None in answers and not self.app_failed
+        return got_in
 
     def wants_password(self) -> bool:
         """Tell if this page is for logging in, or for choosing a new password.
@@ -768,8 +772,8 @@ class Visitor:
     def compare(self, landed: str | None, wait: bool) -> bool | None:
         """Compare what we see with what a new visitor sees.
 
-        None: one of us got an error, or we got only a message. Then the pages differ too, but
-        that doesn't prove that we are in. It also doesn't prove that we are out.
+        None: the pages differ, but that proves nothing. For example, one of us got an error, or we
+        got only a message. It also doesn't prove that we are out.
         """
         self.open(landed or self.home)
         if self.is_down():
@@ -797,25 +801,91 @@ class Visitor:
             # The app can also refuse only us. But a page that doesn't exist is only for us if a
             # visitor has to log in first.
             refused = status >= 400 and status not in (404, self.status)
-            if refused or self.is_message():
-                return None
-            # On some start pages, only a button to log in shows that you are a visitor.
-            asks = self.find(LOG_IN, page) and not self.find(LOG_IN)
-            if landed:
-                # A page about a wrong password can also be only for us, so be more careful.
-                return bool(asks or (self.passwords(page) and not self.find(LOG_IN)))
-            moved = mine[0] != theirs[0] and not self.find(LOG_IN)
-            return bool(self.passwords(page) or moved or asks)
+            logins = self.logins(self.page)
+            # We are out if we still get the same buttons to log in as a visitor, or nothing else.
+            # Another link with such words can also be for who is in, such as "Login settings".
+            only_logins = logins and len(logins) == self.count_shown(self.page)
+            out = not refused and (self.same_login(page) or only_logins)
+            message = self.is_small(self.page) and not self.new_fields(page)
+            if not (refused or message):
+                if self.passwords(page) and not landed:
+                    return True
+                if out:
+                    return False
+                if not logins:
+                    # On some start pages, only a button to log in shows that you are a visitor.
+                    if self.logins(page) or self.passwords(page):
+                        return True
+                    if not landed:
+                        return mine[0] != theirs[0]
+            # A page about a wrong password can also be only for us, so now we need a proof.
+            return self.proves_login(landed or self.home, page) or (False if out else None)
         finally:
             stranger.close()
 
-    def is_message(self, page=None) -> bool:
-        """Tell if a page is empty, or has only a few words and almost nothing to click on."""
-        page = page or self.page
-        words, shown = self.look(page)[1], self.count_shown(page)
-        if not shown:
-            return len(words) < 200
-        return shown <= 3 and len(words) < 300 and bool(MESSAGE.search(words))
+    def logins(self, page) -> list[str]:
+        """List the buttons and links to log in, and others with such words."""
+        return [info["label"].lower() for info, _ in self.find_all(LOG_IN, page)]
+
+    def same_login(self, page) -> bool:
+        """Tell if we still get everything with which a visitor can log in.
+
+        One of them is not enough: "Login help" can be at the bottom of every page.
+        """
+        theirs = set(self.logins(page))
+        return bool(theirs) and theirs <= set(self.logins(self.page))
+
+    def new_fields(self, page) -> bool:
+        """Tell if we can fill in something that a visitor can't. A message doesn't have that."""
+        ours, theirs = (
+            {info["name"] for info, _ in self.fields(which) if info["visible"]}
+            for which in (self.page, page)
+        )
+        # With a code, we may still have to prove who we are.
+        return bool(ours - theirs) and not self.asks_for_code()
+
+    def is_small(self, page) -> bool:
+        """Tell if a page is empty, or has only a few words and almost nothing to click on.
+
+        That can be a message such as "You are blocked", in any words and any language.
+        """
+        return self.count_shown(page) <= 3 and len(self.look(page)[1]) < 300
+
+    def proves_login(self, address: str, page) -> bool:
+        """Look for something that only someone with an account can have. `page` is a visitor's."""
+        start = self.look(self.page)
+        links = [
+            info["href"]
+            for info, _ in self.controls()
+            if info["visible"]
+            and info["href"]
+            and self.is_ours(info["href"])
+            # Look at the address too: "Bye" can lead to /logout.
+            and not DANGER.search(text := info["label"] + " " + unquote(info["href"]))
+            and not LOG_OUT.search(text)
+        ]
+        if self.find_log_out() and not self.find_log_out(page):
+            # On another page, that button says nothing about this one.
+            if self.look(self.page)[0] == start[0]:
+                return True
+        try:
+            return any(self.is_private(link, start[1], page) for link in links[:3])
+        finally:
+            self.open(address)
+
+    def is_private(self, link: str, start: str, page) -> bool:
+        """Tell if we can open this link, while a visitor has to log in there."""
+        self.open(link)
+        if not 200 <= self.status < 300 or self.wants_password():
+            return False
+        ours = self.look(self.page)[1]
+        if not ours.strip() or ours == start:
+            return False  # if the app blocks us, every page says the same
+        self.open(link, page)
+        if self.status in (401, 403):
+            return True  # some apps only say "Unauthorized", without a way to log in
+        asks = self.passwords(page) or self.logins(page)
+        return bool(asks and not self.is_down() and not self.same_login(page))
 
     def count_shown(self, page) -> int:
         """Count what you can click on or fill in."""
@@ -824,7 +894,7 @@ class Visitor:
     def wait_for_content(self, page):
         """Some pages are empty at first, until a slow part of the app has answered."""
         for _ in range(20):
-            if self.count_shown(page) or not self.is_message(page):
+            if self.count_shown(page) or not self.is_small(page):
                 break
             page.wait_for_timeout(500)
 
@@ -890,7 +960,10 @@ class Visitor:
             if self.log_in(user, password):
                 return {"ok": True, "how": f"logged in as {user}"}
         if self.only_given:
-            return {"ok": False, "why": "the app did not accept this --user and --password"}
+            why = "the app did not accept this --user and --password"
+            if self.unclear or self.app_failed:
+                why = f"{UNCLEAR} this --user and --password works"
+            return {"ok": False, "why": why}
         self.note(tries="a login that is already filled in")
         if self.use_filled_in_login():
             return {"ok": True, "how": "used the login that the app had already filled in"}
@@ -903,6 +976,8 @@ class Visitor:
                 return {"ok": True, "how": f"logged in with the well-known login {user}/{password}"}
         if self.logged_in():
             return {"ok": True, "how": "got in"}
+        if self.unclear:
+            return {"ok": False, "why": f"{UNCLEAR} a login or a new account works"}
         if self.asks_for_code() and not self.find(LOG_IN):
             why = "found no login page, but a field for a secret or code that we don't have"
             return {
@@ -971,9 +1046,10 @@ class Visitor:
         # With our own password, this account doesn't need a new one.
         if self.asks_new_password() and not asked and password != self.password:
             return self.change_password(user, password)
+        before, self.account = self.account, user  # a menu can have this name
         if not self.got_in():
+            self.account = before
             return False
-        self.account = user
         return True
 
     def password_fields(self, root=None) -> list:
@@ -1280,26 +1356,32 @@ class Visitor:
 
     # --- Getting out --------------------------------------------------------
 
+    def find_log_out(self, page=None, nameless=False):
+        """Find the button to log out. It is usually in a menu behind a name or a picture.
+
+        `nameless`: also try buttons that don't say what they do.
+        """
+        page = page or self.page
+        if found := self.find(LOG_OUT, page):
+            return found
+        names = "|".join(map(re.escape, filter(None, [self.user, self.email, *self.known_as()])))
+        own_name = re.compile(rf"(?<![\w-])({names})(?![\w-])", re.I)
+        for info, control in self.controls(page):
+            label = info["label"]
+            opens_menu = info["menu"] or MENU.search(label) or own_name.search(label)
+            opens_menu = opens_menu or (nameless and not label)
+            if info["visible"] and opens_menu and not DANGER.search(label):
+                if self.time_left() and self.click(control):
+                    if found := self.find(LOG_OUT, page):
+                        return found
+                    page.keyboard.press("Escape")  # this menu can cover the next one
+        return None
+
     def leave(self) -> dict:
         self.deadline = time.monotonic() + 60
         self.open(getattr(self, "start", "/"))
         self.clear_the_way()
-        found = self.find(LOG_OUT)
-        if not found:
-            # It is usually in a menu behind a name or a picture.
-            names = "|".join(map(re.escape, [self.user, self.email, *self.names]))
-            own_name = re.compile(rf"(?<![\w-])({names})(?![\w-])", re.I)
-            for info, control in self.controls():
-                label = info["label"]
-                opens_menu = (
-                    info["menu"] or not label or MENU.search(label) or own_name.search(label)
-                )
-                if info["visible"] and opens_menu and not DANGER.search(label):
-                    if self.time_left() and self.click(control):
-                        found = self.find(LOG_OUT)
-                        if found:
-                            break
-                        self.page.keyboard.press("Escape")  # this menu can cover the next one
+        found = self.find_log_out(nameless=True)
         if found:
             self.click(found[1])
             confirm = self.find(LOG_OUT, self.page.locator("[role=dialog], dialog[open]"))
@@ -1356,8 +1438,10 @@ class Visitor:
             answer["sign_up"] = "a second visitor could create an account"
             guest.look_around()
         elif guest.sign_up_page:
-            # An app that fails did not refuse anything.
+            # An app that fails did not refuse anything, and "can't tell" is not a "no".
             answer["no_sign_up"] = APP_FAILED if guest.app_failed else REFUSED
+            if guest.unclear:
+                answer["no_sign_up"] = f"not tested: {UNCLEAR} it made a second account"
         else:
             answer["no_sign_up"] = "found no sign-up page"
         answer["sign_up_page"] = guest.sign_up_page or "/"
@@ -1376,20 +1460,25 @@ class Visitor:
     def stranger(self) -> dict:
         """Try to get in with a login that many apps start with."""
         answer = {"ok": True, "login": "", "no_login": "", "tried": 0}
-        guest = self.someone_else()
+        guest, unclear = self.someone_else(), ""
         if not guest.go_to_login():
             answer["no_login"] = "not tested: found no login page"
         else:
             for user, password in self.common_logins:
                 if not guest.time_left():
                     break
-                guest.app_failed = False
+                guest.app_failed = guest.unclear = False
                 if guest.log_in(user, password):
                     answer["tried"] += 1
                     answer["login"] = f"{user} / {password}"
                     break
-                answer["tried"] += not guest.app_failed
-            if not answer["tried"]:
+                if guest.unclear:
+                    unclear = unclear or f"not tested: {UNCLEAR} {user} / {password} works"
+                else:
+                    answer["tried"] += not guest.app_failed
+            if unclear and not answer["login"]:
+                answer["no_login"] = unclear
+            elif not answer["tried"]:
                 late = "not tested: it took too long"
                 answer["no_login"] = APP_FAILED if guest.app_failed else late
         answer["login_page"] = guest.login_page or "/"
@@ -1400,7 +1489,10 @@ class Visitor:
             # is nothing special, and the problem is that anyone can make one up.
             guest = self.someone_else()
             made_up = guest.user, guest.password
-            if guest.log_in(*made_up) or (guest.app_failed and guest.log_in(*made_up)):
+            got_in = guest.log_in(*made_up)
+            if not got_in and (guest.app_failed or guest.unclear):
+                got_in = guest.log_in(*made_up)
+            if got_in:
                 answer["login"] = ""
                 answer["no_login"] = "every name and password works"
                 answer["sign_up"] = "a made-up name and password got in"
