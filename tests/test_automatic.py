@@ -244,8 +244,18 @@ def test_login_words_in_other_languages_do_not_match_logout(label, expected):
         ),
         (
             browser.NOT_SEND,
-            ["Annuleren", "Terug", "Abbrechen", "Zurück", "Annuler", "Retour", "Cancelar", "Tema"],
-            ["Totaal", "Sistema", "Cartoon"],
+            [
+                "Annuleren",
+                "Terug",
+                "Abbrechen",
+                "Zurück",
+                "Design wechseln",
+                "Annuler",
+                "Retour",
+                "Cancelar",
+                "Tema",
+            ],
+            ["Totaal", "Sistema", "Cartoon", "Save design", "Create design", "Upload design"],
         ),
         (
             browser.MENU,

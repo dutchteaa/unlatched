@@ -125,7 +125,7 @@ GO_AWAY = re.compile(
 NOT_SEND = re.compile(
     r"cancel|back|show|hide|forgot|help|language|theme"
     r"|annuleer|annuleren|terug|\btoon\b|tonen|weergeven|verberg|vergeten|hulp|\btaal\b|thema"
-    r"|abbrechen|zur[üu]ck|anzeigen|ausblenden|vergessen|hilfe|sprache|design"
+    r"|abbrechen|zur[üu]ck|anzeigen|ausblenden|vergessen|hilfe|sprache|design ([äa]ndern|wechseln)"
     r"|annuler|\bretour\b|afficher|montrer|masquer|cacher|oubli[ée]|\baide\b|langue|th[èe]me"
     r"|cancelar|volver|atr[áa]s|mostrar|ocultar|olvid|ayuda|idioma|\btema\b",
     re.I,
