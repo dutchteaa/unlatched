@@ -49,14 +49,19 @@ def docker_calls(monkeypatch, tmp_path):
     monkeypatch.setattr(sandbox, "parse_compose", lambda *args: Parsed(project))
     monkeypatch.setattr(sandbox, "create_run_dir", lambda run_id: calls.append("made"))
     monkeypatch.setattr(sandbox, "cleanup", lambda run_id: calls.append("removed"))
-    for step in ("check_isolation", "start", "wait_until_ready", "pull_images"):
-        monkeypatch.setattr(sandbox, step, lambda *args: None)
+    for step in ("check_isolation", "start", "wait_until_ready"):
+        monkeypatch.setattr(sandbox, step, lambda *args, **_: None)
+    monkeypatch.setattr(
+        sandbox,
+        "pull_images",
+        lambda images, tell=None: tell and tell(f"Downloading {run.automatic.IMAGE}..."),
+    )
     monkeypatch.setattr(sandbox, "has_image", lambda image: False)
     monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: True)
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "a log")
     monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
     monkeypatch.setattr(run, "ignore_signals", lambda: None)
-    monkeypatch.setattr(run, "Parts", lambda *args: parts("localhost:3000"))
+    monkeypatch.setattr(run, "Parts", lambda *args, **_: parts("localhost:3000"))
 
     def test(person, *_, **__):
         def use_it(*_):
@@ -80,7 +85,7 @@ def fails(*args):
 def test_no_message_that_fails_can_stop_the_cleanup(
     docker_calls, monkeypatch, keep, starts, own, error, forever
 ):
-    monkeypatch.setattr(run, "Parts", lambda *args: parts(own))
+    monkeypatch.setattr(run, "Parts", lambda *args, **_: parts(own))
     if not starts:
         monkeypatch.setattr(sandbox, "start", fails)
     moment, failed_after_start = 0, 0
@@ -581,18 +586,59 @@ def test_interactive_login_advice_and_existing_account_hint(
 
 def test_browser_download_message_says_4_gb(monkeypatch):
     monkeypatch.setattr(sandbox, "has_image", lambda image: False)
-    monkeypatch.setattr(sandbox, "pull_images", lambda images: None)
+
+    def pull(images, *, tell=None):
+        assert tell is not None
+        tell("Downloading a...")
+        tell(f"Downloading {run.automatic.IMAGE}...")
+        tell("Still downloading...")
+
+    monkeypatch.setattr(sandbox, "pull_images", pull)
     monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
     person = FakePerson()
     run._get_ready(person, {"services": {"web": {"image": "a"}}}, Options())
     assert "4 GB" in person.screen
     assert "2.5 GB" not in person.screen
+    assert "Downloading a..." in person.screen
+    assert "Still downloading..." in person.screen
+    # The automatic browser was already announced above, so its digest line is not repeated.
+    assert f"Downloading {run.automatic.IMAGE}..." not in person.screen
 
     # Already downloaded: stay silent.
     monkeypatch.setattr(sandbox, "has_image", lambda image: True)
+    monkeypatch.setattr(sandbox, "pull_images", lambda images, **_: None)
     person = FakePerson()
     run._get_ready(person, {"services": {"web": {"image": "a"}}}, Options())
     assert person.screen == ""
+
+
+def test_wait_until_ready_gets_person_show(docker_calls, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        sandbox, "wait_until_ready", lambda *args, tell=None, **_: seen.append(tell)
+    )
+    person = FakePerson(interactive=False)
+    assert run_app(TINY, person) == "report"
+    assert seen == [person.show]
+
+
+def test_wait_for_other_parts_passes_tell(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        sandbox, "wait_until_ready", lambda *args, tell=None, **_: seen.append(tell)
+    )
+    monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
+    monkeypatch.setattr(run, "find_own_address", lambda *args: None)
+    project = {
+        "services": {
+            "web": {"ports": [{"published": "3000", "target": 3000}]},
+            "api": {"ports": [{"published": "8000", "target": 8000}]},
+        }
+    }
+    person = FakePerson(interactive=False)
+    part = run.Parts("0123456789ab", 4000, project, ("web", 3000), "", tell=person.show)
+    part.wait_for({"localhost:8000"})
+    assert seen == [person.show]
 
 
 @pytest.mark.parametrize(

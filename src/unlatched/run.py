@@ -162,7 +162,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         person.show("Starting the app. This can take a few minutes the first time...")
         try:
             sandbox.start(run_id, compose, built.copies)
-            sandbox.wait_until_ready(run_id, f"http://{public}", entry[0])
+            sandbox.wait_until_ready(run_id, f"http://{public}", entry[0], tell=person.show)
         except SandboxError:
             _explain_failure(person, run_id, built.changes, blank_variables=parsed.blank_variables)
             raise
@@ -176,7 +176,9 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             name: (parsed.built[name].name if name in parsed.built else s["image"], s["image"])
             for name, s in built.compose["services"].items()
         }
-        parts = Parts(run_id, port, parsed.project, entry, all_settings(built.compose))
+        parts = Parts(
+            run_id, port, parsed.project, entry, all_settings(built.compose), tell=person.show
+        )
         private = [
             *private_values(preview.compose),
             *private_values(built.compose),
@@ -255,9 +257,16 @@ class Parts:
     """
 
     on_https: list[str] | None = None  # the answer of `https`, once we asked
+    tell = None  # where to show why we are waiting for a slow part
 
     def __init__(
-        self, run_id: str, port: int, project: dict, entry: tuple[str, int], settings: str
+        self,
+        run_id: str,
+        port: int,
+        project: dict,
+        entry: tuple[str, int],
+        settings: str,
+        tell=None,
     ):
         self.run_id = run_id
         self.replayer = Replayer(
@@ -272,6 +281,7 @@ class Parts:
         self.container_ports = container_ports(project, entry)
         self.ready: set[str] = set()
         self.own: str | None = None  # what the browser has to open, if our address is not enough
+        self.tell = tell
         self.find_own()
 
     def find_own(self, asked: Iterable[str] = ()) -> bool:
@@ -320,7 +330,9 @@ class Parts:
             # Go on if it never answers. The pages may be able to do without it.
             with contextlib.suppress(SandboxError):
                 service = self.places[host][0]
-                sandbox.wait_until_ready(self.run_id, self.url, service, timeout=60, host=host)
+                sandbox.wait_until_ready(
+                    self.run_id, self.url, service, timeout=60, host=host, tell=self.tell
+                )
         self.ready.update(new)
         return new
 
@@ -1006,11 +1018,17 @@ def _choose_entry(person: Person, project: dict, options: Options) -> tuple[str,
 def _get_ready(person: Person, compose: dict, options: Options) -> None:
     images = [service["image"] for service in compose["services"].values()]
     if not options.manual:
-        if not sandbox.has_image(automatic.IMAGE):
+        images.append(automatic.IMAGE)
+
+    def tell(message: str) -> None:
+        # Announce the automatic browser in plain words instead of its raw digest, and only once.
+        if message == f"Downloading {automatic.IMAGE}...":
             person.show("Downloading the automatic browser. It needs about 4 GB on disk, and this")
             person.show("only happens once. With --manual you use your own browser instead.")
-        images.append(automatic.IMAGE)
-    sandbox.pull_images(images)
+        else:
+            person.show(message)
+
+    sandbox.pull_images(images, tell=tell)
     if not options.manual:
         automatic.download_packages()
 

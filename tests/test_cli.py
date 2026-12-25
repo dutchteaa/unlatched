@@ -62,7 +62,7 @@ def test_a_login_from_the_test_values_is_tried(tmp_path, compose_file, monkeypat
     (tmp_path / "test.env").write_text("ADMIN_USER=boss\nADMIN_PASSWORD='a$b'")
     monkeypatch.setattr(run, "_get_ready", lambda *args: None)
     for step in ("check_isolation", "start", "wait_until_ready"):
-        monkeypatch.setattr(sandbox, step, lambda *args: None)
+        monkeypatch.setattr(sandbox, step, lambda *args, **_: None)
     monkeypatch.setattr(run.Replayer, "get", lambda *args: None)  # there is no proxy
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "")
     seen = []
