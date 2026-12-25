@@ -1030,7 +1030,9 @@ class Visitor:
     def enter_is_dangerous(self) -> bool:
         """Tell if Enter could press a button that we leave alone, such as "Delete list".
 
-        The browser presses the first button of the form, also one that nobody can see.
+        The browser presses the first button of the form, also one that nobody can see. It never
+        presses a link. Without a form it presses nothing, but JavaScript can still do the same as
+        a button to delete something right next to the field.
         """
         info, field = self.last_field
         controls = [found for found, _ in self.controls(self.around(field))]
@@ -1039,7 +1041,13 @@ class Visitor:
             controls += [found for found, _ in self.controls() if found["form"] == info["form"]]
         for found in controls:
             name = name_of(found)
-            if is_dangerous(found) or DANGER.search(name) or LOG_OUT.search(name):
+            if found["href"] is not None:
+                continue
+            if is_dangerous(found) or DANGER.search(name):
+                return True
+            if info["form"] is None:
+                continue
+            if LOG_OUT.search(name):
                 return True
             if found["submit"] and (NOT_SEND.search(name) or OTHER_LOGIN.search(name)):
                 return True
@@ -1966,11 +1974,12 @@ class Visitor:
         self.wrote, before = False, self.page.url
         if self.fill(self.page.locator("body"), self.canary, loose=True) and self.last_field:
             # Other buttons on the page have nothing to do with this field.
-            button = self.send_button(self.around(self.last_field[1]))
+            near = self.around(self.last_field[1])
+            button = self.send_button(near, outside=True, clear=True)
+            if not button and not self.press_enter():
+                button = self.send_button(near, outside=True)
             if button:
                 self.click(button, sends=True)
-            else:
-                self.press_enter()
             self.made += self.wrote or self.page.url != before
         self.open(address)
 

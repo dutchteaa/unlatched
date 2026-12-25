@@ -2417,13 +2417,22 @@ def test_a_text_is_not_sent_twice():
 )
 def test_enter_never_presses_a_button_that_we_leave_alone(label, values, pressed):
     button = control(label, **values)
-    for page, near, form in (([button | {"form": 0}], [], 0), ([], [button], None)):
-        visitor, typed, _ = with_enter(page, near, form)
+    for page, near in (([button | {"form": 0}], []), ([], [button])):
+        visitor, typed, _ = with_enter(page, near)
         assert visitor.press_enter() is pressed
         assert typed.pressed == ["Enter"] * pressed
     # In another form, it says nothing about ours.
     visitor, typed, _ = with_enter([button | {"form": 1}])
     assert visitor.press_enter()
+
+
+@pytest.mark.parametrize("label", ["Delete", "Log out", "Lijst verwijderen", "Items"])
+def test_enter_never_presses_a_link(label):
+    link = control(label, href="http://127.0.0.1:1/page")
+    for page, near, form in (([link | {"form": 0}], [], 0), ([], [link], 0), ([], [link], None)):
+        visitor, typed, _ = with_enter(page, near, form)
+        assert visitor.press_enter()
+        assert typed.pressed == ["Enter"]
 
 
 def test_enter_is_only_for_a_field_of_one_line():
@@ -2454,6 +2463,14 @@ def test_enter_is_only_for_a_field_of_one_line():
         ([], False, 0, (["Enter"], [])),
         ([control("Add", submit=True)], True, 0, ([], ["Add"])),  # the click here does nothing
         ([control("Delete list")], True, 0, ([], [])),
+        # Without a form, Enter presses no button at all, and we never press these.
+        ([control("Log out", submit=True)], True, 1, (["Enter"], [])),
+        ([control("Log out", submit=True)], False, 0, (["Enter"], [])),
+        ([control("Uitloggen", href="http://127.0.0.1:1/uit")], True, 1, (["Enter"], [])),
+        ([control("Cancel", submit=True)], True, 1, (["Enter"], [])),
+        # Only the last chance, because it can be about something else.
+        ([control("+", submit=True)], True, 1, (["Enter"], [])),
+        ([control("+", submit=True)], False, 0, (["Enter"], ["+"])),
     ],
 )
 def test_a_field_without_a_form_is_used_once(near, sends, made, expected):
