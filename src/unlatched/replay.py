@@ -78,6 +78,7 @@ Recorded = dict[Phase, list[Exchange]]
 TIME_IS_UP = "the time for this test was up"
 PROXY_STOPPED = "the proxy of the sandbox stopped (a very large upload can cause that)"
 UNREADABLE = "some pages are packed in a way that we can't open, so our text can be in them"
+LOGIN_ENDED = "the login already stopped working before the logout"
 APP_SILENT = "the app stopped answering during the test"
 # We ask for pages that are not packed, but some apps don't listen. Of these we only open the first
 # two, and never two at once. Other words here, such as `utf-8`, are mistakes, and mean nothing.
@@ -611,7 +612,7 @@ def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
     """
     limit, answered = replayer.limit, False
     with limit.keep_results():
-        for page in limit.each(first.private):
+        for page in limit.each([*first.private]):
             samples = []
             for _ in range(2):
                 headers = page.session.headers(page.exchange)
@@ -619,6 +620,8 @@ def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
                 answered = answered or not says_nothing(sample)
                 if sample is None or sample.status != page.samples[0].status:
                     first.session_ended = True
+                    if not says_nothing(sample):
+                        first.private.remove(page)  # the logout can't close it anymore
                     break
                 page.session.learn(sample.headers)
                 samples.append(sample)
@@ -824,13 +827,14 @@ def check_after_logout(
 ) -> LogoutCheck:
     """Request private pages with the credentials from before the logout."""
     if not first.private:
-        why = replayer.limit.why("no page was found that is protected by the login")
-        return LogoutCheck(not_tested=why)
+        why = "no page was found that is protected by the login"
+        why = LOGIN_ENDED if first.session_ended else why
+        return LogoutCheck(not_tested=replayer.limit.why(why))
     logout = next((e for e in after if _is_logout_request(e)), None)
     if logout is None:
         return LogoutCheck(not_tested=replayer.limit.why("no logout request was recorded"))
 
-    check = LogoutCheck()
+    check, why = LogoutCheck(), "the private pages did not answer"
     with replayer.limit.keep_results():
         for page in replayer.limit.each(first.private):
             # The app may have replaced the cookies right up to the logout itself.
@@ -843,6 +847,7 @@ def check_after_logout(
             if not still_open and (says_nothing(answer) or answer.unreadable):
                 continue
             if still_open and _open_to_all(replayer, page):
+                why = LOGIN_ENDED
                 continue
             check.tested += 1
             if still_open:
@@ -852,14 +857,15 @@ def check_after_logout(
                     check.credential = "Authorization"
     check.unanswered = len(first.private) - check.tested
     if not check.tested:
-        check.not_tested = replayer.limit.why("the private pages did not answer")
+        check.not_tested = replayer.limit.why(why)
     return check
 
 
 def _open_to_all(replayer: Replayer, page: Private) -> bool:
     """Tell if everyone can see this page. Then it says nothing about the old session.
 
-    A public page can show another tip or quote each time. By chance, it can look different without
+    If the login ended by itself, our newest samples can be of a login page that answers 200. And a
+    public page can show another tip or quote each time. By chance, it can look different without
     a login in the first check, and be the same after the logout.
     """
     nobody = [replayer.get(page.path, page.headers) for _ in range(2)]

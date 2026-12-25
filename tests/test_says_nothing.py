@@ -426,3 +426,31 @@ def test_an_old_session_stays_a_finding_if_strangers_get_no_answer(web, answer):
     replayer, first = first_check(web, "/notes/1")
     web.pages["/notes/1"] = page(f"note {CANARY}", stranger=answer)
     assert check_after_logout(replayer, first, [LOGOUT]).still_open == ["/notes/1"]
+
+
+# --- A login that ends by itself --------------------------------------------
+
+
+@pytest.mark.parametrize("login_page", [REFUSED, (200, {}, "<h1>Log in</h1>")])
+def test_a_login_that_already_ended_says_nothing_about_the_logout(web, login_page):
+    # Some tokens only work for a few minutes, and only the page itself can get a new one.
+    web.pages |= {path: page(f"mine {path}", stranger=login_page) for path in ("/a", "/c", "/b")}
+    web.default = login_page
+    replayer, first = first_check(web, "/a", "/c", "/b")
+    web.pages["/a"] = web.pages["/c"] = login_page
+    look_again(replayer, first)
+    logout = check_after_logout(replayer, first, [LOGOUT])
+    assert (logout.tested, logout.still_open, logout.not_tested) == (1, ["/b"], None)
+    web.pages["/b"] = login_page
+    look_again(replayer, first)
+    logout = check_after_logout(replayer, first, [LOGOUT])
+    assert (logout.tested, logout.still_open) == (0, [])
+    assert logout.not_tested == "the login already stopped working before the logout"
+
+
+def test_a_login_that_works_until_the_logout_is_tested(web):
+    replayer, first = first_check(web, "/", "/notes/1")
+    look_again(replayer, first)
+    web.pages = dict.fromkeys(web.pages, REFUSED)
+    logout = check_after_logout(replayer, first, [LOGOUT])
+    assert (logout.tested, logout.still_open, logout.not_tested) == (2, [], None)
