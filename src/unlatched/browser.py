@@ -63,6 +63,7 @@ CONTROLS = (
 FIELDS = "input, textarea, select, [contenteditable=true], [contenteditable='']"
 
 REFUSED = "could not create a second account"
+APP_FAILED = "not tested: the app answered with an error"
 
 VISIBLE = """
 const visible = e => {
@@ -247,6 +248,7 @@ class Visitor:
     # The port inside the container for each published port, but not for the one that we open.
     container_ports: dict[str, int] = {}
     sent = ()  # the addresses that got the last form, and their status
+    app_failed = False  # True: it gave an error instead of a page, or for something that we sent
     pages_left = False  # True: there was no time to open every page
     noting = False  # tell each step, for the file that people can share when we can't get in
     https_port = None  # the one of those where the pages send us with https://
@@ -296,11 +298,15 @@ class Visitor:
             with suppress(ValueError):  # an app can have broken links
                 if self.is_container(urlsplit(blocked).hostname):
                     self.remember_server(blocked)
-        if self.noting and response.request.method not in ("GET", "HEAD", "OPTIONS"):
+        request = response.request
+        wrote = request.method not in ("GET", "HEAD", "OPTIONS")
+        if self.noting and wrote:
             self.sent.append((response.url, response.status))
+        if response.status == 429 or response.status >= 500:
+            self.app_failed |= wrote or request.is_navigation_request()
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
-            self.on_answer(response.request)
+            self.on_answer(request)
 
     def on_failure(self, request):
         self.on_answer(request)
@@ -1277,7 +1283,8 @@ class Visitor:
             answer["sign_up"] = "a second visitor could create an account"
             guest.look_around()
         elif guest.sign_up_page:
-            answer["no_sign_up"] = REFUSED
+            # An app that fails did not refuse anything.
+            answer["no_sign_up"] = APP_FAILED if guest.app_failed else REFUSED
         else:
             answer["no_sign_up"] = "found no sign-up page"
         answer["sign_up_page"] = guest.sign_up_page or "/"
@@ -1303,12 +1310,15 @@ class Visitor:
             for user, password in self.common_logins:
                 if not guest.time_left():
                     break
-                answer["tried"] += 1
+                guest.app_failed = False
                 if guest.log_in(user, password):
+                    answer["tried"] += 1
                     answer["login"] = f"{user} / {password}"
                     break
+                answer["tried"] += not guest.app_failed
             if not answer["tried"]:
-                answer["no_login"] = "not tested: it took too long"
+                late = "not tested: it took too long"
+                answer["no_login"] = APP_FAILED if guest.app_failed else late
         answer["login_page"] = guest.login_page or "/"
         guest.context.close()
 
