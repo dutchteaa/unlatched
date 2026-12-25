@@ -254,6 +254,13 @@ def test_people_can_see_their_version():
     assert result.output == f"unlatched {version('unlatched')}\n"
 
 
+@pytest.mark.parametrize("args", [[], ["--help"]])
+def test_help_gives_an_example_and_points_to_all_options(args):
+    result = CliRunner().invoke(app, args)
+    assert "unlatched docker-compose.yml" in result.output
+    assert "unlatched run --help" in result.output
+
+
 def test_clean_says_what_it_does_not_remove(monkeypatch, state_dir):
     removed = []
     monkeypatch.setattr(sandbox, "leftover_runs", lambda: ["0123456789ab"])
@@ -273,6 +280,88 @@ def test_clean_says_what_it_does_not_remove(monkeypatch, state_dir):
 def test_options_work_before_the_file_name():
     result = CliRunner().invoke(app, ["--keep", "gone.yml"])
     assert "gone.yml" in result.output
+
+
+def test_missing_docker_gives_one_clear_message_for_run_and_clean(
+    compose_file, monkeypatch, state_dir, tmp_path
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    def missing(*args, **options):
+        raise FileNotFoundError(2, "No such file or directory", args[0][0])
+
+    monkeypatch.setattr(sandbox.subprocess, "Popen", missing)
+    path = compose_file({"web": {"image": "a"}})
+    for args in ([str(path), "--yes"], ["clean"]):
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 2
+        assert "Docker is not installed" in result.output
+        assert "Traceback" not in result.output
+        assert "FileNotFoundError" not in result.output
+        assert "Nothing to remove" not in result.output
+    assert not state_dir.exists() or not list(state_dir.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected"),
+    [
+        (
+            "permission denied while trying to connect to the docker API at "
+            "unix:///var/run/docker.sock",
+            "docker",
+        ),
+        (
+            "Cannot connect to the Docker daemon at unix:///nowhere.sock. "
+            "Is the docker daemon running?",
+            "Is Docker running?",
+        ),
+        (
+            "failed to connect to the docker API at unix:///nowhere.sock; "
+            "check if the path is correct and if the daemon is running: "
+            "dial unix /nowhere.sock: connect: no such file or directory",
+            "Is Docker running?",
+        ),
+    ],
+)
+def test_unreachable_or_denied_docker_says_it_once_and_leaves_no_folder(
+    compose_file, monkeypatch, state_dir, tmp_path, stderr, expected
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    path = compose_file({"web": {"image": "a"}})
+    project = {"services": {"web": {"image": "a", "expose": ["80"]}}}
+
+    def fake_run(args, *, env=None, show=False, timeout=None):
+        if args[:2] == ["docker", "compose"] and "config" in args:
+            return SimpleNamespace(
+                returncode=0,
+                stdout="{}" if "--variables" in args else json.dumps(project),
+                stderr="",
+            )
+        return SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(sandbox, "_run", fake_run)
+    result = CliRunner().invoke(app, [str(path), "--yes"])
+    assert result.exit_code == 2
+    assert expected in result.output
+    assert "docker` group" in result.output
+    assert result.output.count("docker` group") == 1
+    assert "Downloading the automatic browser" not in result.output
+    assert not state_dir.exists() or not list(state_dir.iterdir())
+
+
+def test_overwriting_an_earlier_report_is_mentioned(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "run_app", lambda *args: report([FINE]))
+    args = ["a.yml", "--yes", "--output", str(tmp_path)]
+    first = CliRunner().invoke(app, args)
+    assert first.exit_code == 0
+    assert "Saved as" in first.output
+    assert "replaced" not in first.output
+    second = CliRunner().invoke(app, args)
+    assert second.exit_code == 0
+    assert "replaced the earlier report" in second.output
+    assert "--output" in second.output
 
 
 @pytest.mark.parametrize(

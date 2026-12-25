@@ -136,19 +136,36 @@ def logins_from_compose(project: dict) -> list[tuple[str, str]]:
 
 def logins_from_logs(logs: str) -> list[tuple[str, str]]:
     """Find the password that some apps make up at the first start and print in their log."""
-    logins, user = [], "admin"
-    for line in logs.splitlines():
-        line = line[:1000]  # the patterns below are slow with a very long line
-        if named := re.search(r"\buser(?:name)?\b\W+(?:is\W+)?([\w.@-]+)", line, re.I):
-            if not re.fullmatch("password|name", named[1], re.I):
-                user = named[1]
-        # The password comes after `:` or `=`, or else after "is".
-        for sign in ("[:=]", r"\bis\b"):
-            pattern = rf"password\b.*?{sign}\s*[\"'`]?([^\s\"'`]{{6,}})"
-            if secret := re.search(pattern, line, re.I):
-                break
-        if secret:
-            logins.append((user, secret[1]))
+    other = (
+        r"(^|[^a-z])(db|database|mysql|mariadb|postgres\w*|mongo\w*|redis|smtp|mail\w*)([^a-z]|$)"
+    )
+    not_user = r"password|name|with|is|created|initialized|account|login|email"
+    not_secret = r"\([^)]*\)|<[^>]*>|\[[^\]]*\]|(.)\1{5,}|hidden|redacted|masked|none|null|empty"
+    user_re = re.compile(
+        r"(?<![a-z])(?:user(?:name)?\W+(?:is\W+)?|(?:email|login)\s*[:=]\s*[\"'`]?)([\w.@-]+)",
+        re.I,
+    )
+    keys = (r"password\b.*?[:=]", r"password\b.*?\bis\b", r"(?:pass|pwd)\s*[:=]")
+    secret_res = [re.compile(rf"(?<![a-z])(?:{k})\s*[\"'`]?([^\s\"'`]{{6,}})", re.I) for k in keys]
+    lines = [line[:1000] for line in logs.splitlines()]
+    logins, user, seen_user, skip = [], "admin", False, False
+    for index, line in enumerate(lines):
+        if section := re.fullmatch(r"---\s*(.+?)\s*---", line.strip()):
+            user, seen_user, skip = "admin", False, bool(re.search(other, section[1], re.I))
+            continue
+        if skip or re.search(r"\bpassword\s+reset\b", line, re.I):
+            continue
+        if (named := user_re.search(line)) and not re.fullmatch(not_user, named[1], re.I):
+            user, seen_user = named[1], True
+        secret = next((m[1] for p in secret_res if (m := p.search(line))), None)
+        if secret and not re.fullmatch(not_secret, secret, re.I):
+            account = user
+            if not seen_user and index + 1 < len(lines):
+                nxt = lines[index + 1]
+                if not re.fullmatch(r"---\s*.+\s*---", nxt.strip()) and (m := user_re.search(nxt)):
+                    if not re.fullmatch(not_user, m[1], re.I):
+                        account = m[1]
+            logins.append((account, secret))
     return logins[-4:]
 
 

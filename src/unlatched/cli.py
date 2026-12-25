@@ -121,7 +121,12 @@ def main(
         typer.Option("--version", callback=_show_version, is_eager=True, help="Show the version."),
     ] = False,
 ) -> None:
-    """Find out what your self-hosted apps leave open, before someone else does."""
+    """Find out what your self-hosted apps leave open, before someone else does.
+
+    Example: unlatched docker-compose.yml
+
+    Run `unlatched run --help` to see all options.
+    """
 
 
 @app.command()
@@ -171,13 +176,21 @@ def run(
             compare=load_report(compare) if compare else None,
         )
         report = run_app(compose_file, Prompts(yes), options)
+        existed = any(
+            (output / name).exists() for name in ("unlatched-report.md", "unlatched-report.json")
+        )
         try:
             saved = " and ".join(map(str, save_report(report, output)))
         except OSError as error:
             why = str(error) if error.strerror else "the folder changed at the same moment"
             typer.echo(f"\nCould not save the report: {printable(why)}", err=True)
         else:
-            typer.echo(f"\nSaved as {printable(saved)}")
+            note = (
+                " (replaced the earlier report; use --output to keep separate runs)"
+                if existed
+                else ""
+            )
+            typer.echo(f"\nSaved as {printable(saved)}{note}")
         if report.found:
             raise typer.Exit(1)
         if report.incomplete:
@@ -195,13 +208,14 @@ def clean(
             if run_id not in runs:
                 raise SandboxError(f"There is nothing left from a run called {run_id}.")
             runs = [run_id]
+        others = sandbox.not_ours() if run_id is None else []
         if not runs:
             typer.echo("Nothing to remove.")
         for found in runs:
             if typer.confirm(f"Remove run {found}? It may still be in use in another terminal"):
                 clean_up(found)
                 typer.echo(f"Removed {found}.")
-        if run_id is None and (others := sandbox.not_ours()):
+        if others:
             typer.echo(
                 "These were not removed. They have a label of unlatched, but they may be a real "
                 f"app of yours, or a run by another user: {printable(', '.join(others))}"
