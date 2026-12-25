@@ -621,10 +621,14 @@ def test_a_normal_start_page_is_ready_at_once(wait, headers, body):
     assert messages == []
 
 
-def test_a_start_page_that_never_stops_reloading_still_goes_on(wait):
+def test_a_start_page_that_never_stops_reloading_still_goes_on(wait, monkeypatch):
+    # A dashboard that always refreshes itself must not cost the full 120s timeout.
+    monkeypatch.setattr(sandbox, "ERROR_WAIT", 0.6)
     messages = []
     reloading = (200, HTML, '<meta http-equiv="refresh" content="5"><p>...</p>')
-    seen = wait(reloading, timeout=0.8, tell=messages.append)
+    started = time.monotonic()
+    seen = wait(reloading, timeout=10, tell=messages.append)
+    assert time.monotonic() - started < 3
     assert len(seen) >= 2
     assert len(messages) == 1
 

@@ -715,7 +715,7 @@ def wait_until_ready(
     # The first header keeps our own requests out of the recording.
     headers = {REPLAY_HEADER: request_value(ours), **({"Host": host} if host else {})}
     first_error = None
-    told_reloading = False
+    first_reloading = None
     last_answered = False
     while time.monotonic() < deadline:
         last_answered = False
@@ -740,12 +740,14 @@ def wait_until_ready(
                         if not _is_reloading_page(body, response.headers.get("refresh", "")):
                             return
                         last_answered = True
-                        if not told_reloading:
-                            told_reloading = True
+                        if first_reloading is None:
+                            first_reloading = time.monotonic()
                             say(
                                 "The start page keeps reloading itself. "
                                 "Waiting until the app is ready..."
                             )
+                        if time.monotonic() - first_reloading >= ERROR_WAIT:
+                            return
                     elif status not in (502, 503, 504):
                         return
                 # The proxy can't put our header on the page that it makes without an answer.
