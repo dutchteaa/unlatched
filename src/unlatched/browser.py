@@ -17,12 +17,7 @@ from contextlib import suppress
 from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
-# Not "Sign in history": that is about logins, and only for who is in.
-LOG_IN = re.compile(
-    r"\b(log|sign)[ -]?(in|on)\b"
-    r"(?!\W+(history|activity|attempts?|methods?|sessions?|logs?|records?|events?|alerts?)\b)",
-    re.I,
-)
+LOG_IN = re.compile(r"\b(log|sign)[ -]?(in|on)\b", re.I)
 SIGN_UP = re.compile(
     r"\bsign[ -]?up\b|\bregist(er|ration)\b|\bcreate\b.{0,12}\b(account|user)\b|\bget started\b"
     r"|\bset ?up\b|\binstall(ation)?\b",
@@ -482,6 +477,9 @@ class Visitor:
         return []
 
     def find(self, pattern, root=None, visible=True, avoid=None):
+        return next(self.find_all(pattern, root, visible, avoid), None)
+
+    def find_all(self, pattern, root=None, visible=True, avoid=None):
         for info, control in self.controls(root):
             href = info["href"] or self.base
             if not href.startswith("javascript:") and not self.is_ours(href):
@@ -489,8 +487,7 @@ class Visitor:
             text = info["label"] + " " + unquote(urlsplit(href).path)
             if (info["visible"] or not visible) and pattern.search(text):
                 if not (avoid and avoid.search(text)):
-                    return info, control
-        return None
+                    yield info, control
 
     def click(self, control, sends: bool = False) -> bool:
         # After the click it can be gone.
@@ -736,12 +733,13 @@ class Visitor:
 
     def got_in(self) -> bool:
         """Tell if the form that we just sent let us in."""
-        landed = "/" if self.wants_password() else self.here()
+        landed = "" if self.wants_password() else self.here()
         if not landed.startswith(("/", "http")):
-            landed = "/"  # the connection was lost, and this is a page of the browser itself
+            landed = ""  # the connection was lost, and this is a page of the browser itself
         answers = [self.logged_in()]
-        # Some start pages are the same for everyone. Then look at the page where we ended up.
-        if not answers[0] and landed != "/":
+        # Some start pages are the same for everyone. Then look at the page where we ended up. If
+        # that is the start page, a "no" only means that we saw no sign there, so look closer.
+        if landed and not answers[0] and (landed != "/" or answers[0] is False):
             answers.append(self.logged_in(landed))
             if answers[1]:
                 self.home = landed
@@ -774,8 +772,8 @@ class Visitor:
     def compare(self, landed: str | None, wait: bool) -> bool | None:
         """Compare what we see with what a new visitor sees.
 
-        None: one of us got an error, or we got only a message. Then the pages differ too, but
-        that doesn't prove that we are in. It also doesn't prove that we are out.
+        None: the pages differ, but that proves nothing. For example, one of us got an error, or we
+        got only a message. It also doesn't prove that we are out.
         """
         self.open(landed or self.home)
         if self.is_down():
@@ -803,17 +801,43 @@ class Visitor:
             # The app can also refuse only us. But a page that doesn't exist is only for us if a
             # visitor has to log in first.
             refused = status >= 400 and status not in (404, self.status)
-            if refused or self.is_small(self.page):
-                return self.proves_login(landed or self.home, page) or None
-            # On some start pages, only a button to log in shows that you are a visitor.
-            asks = self.find(LOG_IN, page) and not self.find(LOG_IN)
-            if landed:
-                # A page about a wrong password can also be only for us, so be more careful.
-                return bool(asks or (self.passwords(page) and not self.find(LOG_IN)))
-            moved = mine[0] != theirs[0] and not self.find(LOG_IN)
-            return bool(self.passwords(page) or moved or asks)
+            logins = self.logins(self.page)
+            # We are out if we still get the same button to log in as a visitor, or nothing else.
+            # Another link with such words can also be for who is in, such as "Login settings".
+            only_logins = logins and len(logins) == self.count_shown(self.page)
+            out = not refused and (self.same_login(page) or only_logins)
+            message = self.is_small(self.page) and not self.new_fields(page)
+            if not (refused or message):
+                if self.passwords(page) and not landed:
+                    return True
+                if out:
+                    return False
+                if not logins:
+                    # On some start pages, only a button to log in shows that you are a visitor.
+                    if self.logins(page) or self.passwords(page):
+                        return True
+                    if not landed:
+                        return mine[0] != theirs[0]
+            # A page about a wrong password can also be only for us, so now we need a proof.
+            return self.proves_login(landed or self.home, page) or (False if out else None)
         finally:
             stranger.close()
+
+    def logins(self, page) -> list[str]:
+        """List the buttons and links to log in, and others with such words."""
+        return [info["label"].lower() for info, _ in self.find_all(LOG_IN, page)]
+
+    def same_login(self, page) -> bool:
+        return not set(self.logins(self.page)).isdisjoint(self.logins(page))
+
+    def new_fields(self, page) -> bool:
+        """Tell if we can fill in something that a visitor can't. A message doesn't have that."""
+        ours, theirs = (
+            {info["name"] for info, _ in self.fields(which) if info["visible"]}
+            for which in (self.page, page)
+        )
+        # With a code, we may still have to prove who we are.
+        return bool(ours - theirs) and not self.asks_for_code()
 
     def is_small(self, page) -> bool:
         """Tell if a page is empty, or has only a few words and almost nothing to click on.
@@ -853,8 +877,8 @@ class Visitor:
         if not ours.strip() or ours == start:
             return False  # if the app blocks us, every page says the same
         self.open(link, page)
-        asks = self.passwords(page) or self.find(LOG_IN, page)
-        return bool(asks and not self.is_down() and not self.find(LOG_IN))
+        asks = self.passwords(page) or self.logins(page)
+        return bool(asks and not self.is_down() and not self.same_login(page))
 
     def count_shown(self, page) -> int:
         """Count what you can click on or fill in."""

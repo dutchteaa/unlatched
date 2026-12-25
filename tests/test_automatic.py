@@ -999,8 +999,12 @@ class Compared(browser.Visitor):
 
     def __init__(self, landed, pages):
         self.pages = {"/": ("Sign in", "Sign in"), **pages}
-        self.base, self.page = "http://127.0.0.1:1", SimpleNamespace(url="", number=0)
+        self.base = "http://127.0.0.1:1"
+        self.page = SimpleNamespace(number=0, wait_for_timeout=lambda _: None)
         self.open(landed)
+
+    def click(self, control, sends=False):
+        return False
 
     def new_context(self, **_):
         page = SimpleNamespace(url="", number=1)
@@ -1021,7 +1025,11 @@ class Compared(browser.Visitor):
     def find(self, pattern, page=None, visible=True):
         return pattern.search(self.look(page or self.page)[1])
 
-    to_click = 9  # links and buttons on every page
+    def logins(self, page):
+        words = re.split(r"[.,] *", self.look(page)[1])
+        return [label for label in words if browser.LOG_IN.search(label)]
+
+    to_click, deadline = 9, float("inf")  # links and buttons on every page
     user, email, names = "me", "me@example.com", ()
 
     def controls(self, page=None):
@@ -1127,6 +1135,7 @@ def test_after_a_bad_moment_the_app_did_look_at_the_login():
 def test_a_page_that_only_says_something_is_no_proof(ours, to_click, answer):
     visitor = Unsteady({"/": (ours, "password")})
     visitor.to_click = to_click
+    visitor.logins = lambda page: []  # these are words, and not a button
     assert visitor.logged_in() is answer
 
 
@@ -1134,13 +1143,15 @@ def test_a_page_that_only_says_something_is_no_proof(ours, to_click, answer):
     ("ours", "ours_status", "theirs_status", "answer"),
     [
         ("Sorry", 403, 200, None),  # it only refuses us
+        ("Sorry, Sign in", 403, 200, None),  # and then we don't know if the login was right
         ("My rooms", 403, 403, True),  # some apps make every page in the browser
         ("Not found", 404, 200, True),  # a visitor has to log in before the app says that
         ("My rooms, log out", 403, 200, True),
     ],
 )
 def test_a_page_that_is_refused_is_no_proof(ours, ours_status, theirs_status, answer):
-    visitor = Unsteady({"/": (ours, "password")}, [ours_status] * 9, [theirs_status] * 9)
+    pages = {"/": (ours, "password, Sign in")}
+    visitor = Unsteady(pages, [ours_status] * 9, [theirs_status] * 9)
     visitor.look = lambda page: Compared.look(visitor, page)
     assert visitor.logged_in() is answer
 
@@ -1220,12 +1231,6 @@ def test_waiting_until_the_app_wants_to_answer(answers, waits, status):
     assert visitor.status == status
 
 
-def test_a_button_about_old_logins_is_not_for_logging_in():
-    assert Compared("/", {"/": ("Sign in history", "Sign in")}).logged_in() is True
-    assert Compared("/home", {"/home": ("Sign-in methods", "Sign in")}).got_in() is True
-    assert Compared("/", {"/": ("Sign in", "Log in")}).logged_in() is False
-
-
 class WithMenu(Unsteady):
     """The page is only a message, but has a button that opens a menu. `menus` is ours, theirs."""
 
@@ -1298,6 +1303,8 @@ class WithLinks(Unsteady):
         (("Help", "Help"), None),
         (("password", "password"), None),
         (("Rooms", "password"), None),
+        # We still have to log in there, and only the words around that button are different.
+        (("Unknown name, Log in", "Welcome, Log in"), None),
         # This page is different for a visitor, but doesn't ask to log in.
         (("Welcome back", "Welcome"), None),
         # Nothing is loaded.
@@ -1350,6 +1357,84 @@ def test_only_the_logout_itself_tries_buttons_without_a_name():
     assert not visitor.find_log_out()
     assert not visitor.opened
     assert visitor.find_log_out(nameless=True)
+
+
+ABOUT_LOGINS = [
+    "Sign in history",
+    "Login settings",
+    "Sign-in & security",
+    "Login page",
+    "Last login: today",
+    "Log in as another user",
+]
+
+
+@pytest.mark.parametrize("label", ABOUT_LOGINS)
+@pytest.mark.parametrize("landed", [None, "/"])
+def test_a_link_about_logins_does_not_mean_that_we_are_out(label, landed):
+    # This is a normal page, with enough to click on. A link proves that we are in.
+    links = {name: "/kitchen" for name in ("Kitchen", "Garden", "Attic", "Hall", label)}
+    pages = {"/": (f"Rooms, {label}", "Welcome, Log in")}
+    # The menu with that link can be on every page.
+    private = {"/kitchen": (f"Kitchen, {label}", "password, Log in")}
+    assert WithLinks(links, pages | private).logged_in(landed) is True
+    # Without any proof, we don't know. And that is not a "no".
+    public = {"/kitchen": ("Kitchen", "Kitchen")}
+    assert WithLinks(links, pages | public).logged_in(landed) is None
+
+
+@pytest.mark.parametrize("landed", [None, "/"])
+@pytest.mark.parametrize("to_click", [2, 9])
+@pytest.mark.parametrize("ours", ["Welcome, Wrong password, Log in", "Welcome admin, Log in"])
+def test_who_still_gets_the_same_login_button_is_out(ours, to_click, landed):
+    visitor = Unsteady({"/": (ours, "Welcome, Log in")})
+    visitor.to_click = to_click
+    assert visitor.logged_in(landed) is False
+
+
+def test_a_refused_login_costs_no_extra_visits():
+    # Most logins that we try are refused, and an app can block who asks too much.
+    links = dict.fromkeys(("Kitchen", "Garden", "Attic", "Hall", "Log in"), "/kitchen")
+    visitor = WithLinks(links, {"/": ("Welcome admin, Log in", "Welcome, Log in")})
+    assert visitor.logged_in() is False
+    assert visitor.opened == ["/", "/", "/"]  # the first one is of this stand-in
+
+
+def test_who_can_only_log_in_is_out():
+    visitor = Unsteady({"/sorry": ("That did not work, Log in again", "password, Sign in")})
+    visitor.to_click = 1
+    assert visitor.logged_in("/sorry") is False
+    visitor.to_click = 2  # there is something else, and we don't know what that means
+    assert visitor.logged_in("/sorry") is None
+
+
+@pytest.mark.parametrize(
+    ("name", "theirs", "answer"),
+    [
+        ("title", "password", True),  # a small setup page after the first login
+        ("setup token", "password", None),  # we have to prove something first
+        ("name", "name", None),  # the login form, in another language
+    ],
+)
+def test_a_message_has_nothing_new_to_fill_in(name, theirs, answer):
+    visitor = Unsteady({"/": ("Almost done", "password")})
+    visitor.to_click = 1
+    visitor.fields = lambda page=None: [
+        ({"visible": True, "kind": "text", "name": theirs if page and page.number else name}, None)
+    ]
+    assert visitor.logged_in() is answer
+
+
+def test_a_start_page_that_changes_is_not_a_no():
+    # Nothing on it tells who we are. After the login we came back here, without the form.
+    visitor = Unsteady({"/": ("Tip: cats", "Tip: dogs")})
+    assert visitor.got_in() is False
+    assert visitor.unclear
+    # But if we got the login form again, then the login was refused.
+    visitor = Unsteady({"/": ("Tip: cats", "Tip: dogs"), "/login": LOGIN_PAGE})
+    visitor.page.url = visitor.base + "/login"
+    assert visitor.got_in() is False
+    assert not visitor.unclear
 
 
 def test_an_error_page_of_the_browser_is_not_where_we_ended_up():
@@ -1413,7 +1498,8 @@ def test_the_name_of_a_login_can_be_on_its_menu(works):
         ("/desk", None, False, False, True),
         ("/desk", False, False, False, False),
         ("/", None, None, False, True),
-        ("/", False, None, False, False),
+        ("/", False, None, False, True),
+        ("/", False, False, False, False),
         ("/", True, None, True, False),
     ],
 )
