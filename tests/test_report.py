@@ -730,12 +730,20 @@ def test_what_the_app_asks_for_is_in_the_report():
 def test_ports_that_were_not_tested_are_shown(write):
     built = report([FINE], untested_ports=["admin on port 8081", "db on port 5432"])
     text = " ".join(write(built).split())
-    assert "admin on port 8081, db on port 5432" in text
-    assert "--service" in text
+    assert "admin on port 8081" in text
+    assert "Use --service and --port to test another web page" in text
+    assert "db on port 5432 (not a web page, so we did not test that)" in text
     # Not testing something is not a finding.
     assert not built.found
     assert "also opens" not in write(report([FINE]))
     assert json.loads(to_json(built))["untested_ports"] == ["admin on port 8081", "db on port 5432"]
+    # A database or UDP port alone never tells the user to test it as a web page.
+    only_db = " ".join(
+        write(report([FINE], untested_ports=["db on port 5432", "web on port 5353/udp"])).split()
+    )
+    assert "db on port 5432, web on port 5353/udp" in only_db
+    assert "not a web page" in only_db
+    assert "--service" not in only_db
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])

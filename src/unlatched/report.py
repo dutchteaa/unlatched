@@ -17,7 +17,7 @@ from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED, UNCLEAR
 from unlatched.classify import Result, Verdict
 from unlatched.compare import FORMAT, Check, Comparison, Page
-from unlatched.compose import Change, one_line, only_docker_knows
+from unlatched.compose import NOT_A_WEBSITE, Change, one_line, only_docker_knows
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
     APP_REFUSES,
@@ -620,6 +620,12 @@ def _first(addresses: list[str]) -> str:
     return ", ".join(addresses[:3]) + (f" and {more} more" if more > 0 else "")
 
 
+def _is_not_a_website(port: str) -> bool:
+    """Tell if an untested-port line is UDP or a known non-web port such as a database."""
+    match = re.search(r" on port (\d+)(/udp)?$", port)
+    return bool(match and (match[2] or int(match[1]) in NOT_A_WEBSITE))
+
+
 def _details(report: Report) -> list[str]:
     tested = ", ".join(f"{count} {verdict.value}" for verdict, count in report.verdicts.items())
     skipped = ", ".join(f"{count} {why}" for why, count in report.skipped.items())
@@ -683,10 +689,18 @@ def _details(report: Report) -> list[str]:
             "another web page"
         )
     if report.untested_ports:
-        lines.append(
-            f"Careful: the compose file also opens {', '.join(report.untested_ports)}, and we did "
-            "not test that. Use --service and --port to test another web page"
-        )
+        other = [p for p in report.untested_ports if _is_not_a_website(p)]
+        web = [p for p in report.untested_ports if p not in other]
+        if web:
+            lines.append(
+                f"Careful: the compose file also opens {', '.join(web)}, and we did "
+                "not test that. Use --service and --port to test another web page"
+            )
+        if other:
+            lines.append(
+                f"The compose file also opens {', '.join(other)} "
+                "(not a web page, so we did not test that)"
+            )
     if report.session_ended:
         lines.append(
             "Careful: the session ended during the test, so some pages may not be tested well"
