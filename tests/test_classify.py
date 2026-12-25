@@ -205,6 +205,31 @@ def test_a_repeated_address_is_not_a_leak(template, options):
     assert verdict(anonymous, path=FILE, echoes=echoes(template, **options)) == Verdict.PROTECTED
 
 
+REFUSED = [
+    ("no", {"status": 401}),
+    ("no", {"status": 403}),
+    ("no", {"status": 404}),
+    ("", {"status": 302, "Location": "/login"}),
+]
+
+
+@pytest.mark.parametrize(("body", "options"), REFUSED)
+def test_a_refusal_with_the_canary_is_not_protected_if_we_could_not_compare(body, options):
+    # The answers for the made-up names got lost, so this can be a leak or the address again.
+    refused = answer(body, path=FILE, **options)
+    found = answer(f"{body} {CANARY}", path=FILE, **options)
+    assert verdict(found, path=FILE, echoes=None) == Verdict.SKIPPED
+    assert verdict(refused, path=FILE, echoes=None) == Verdict.PROTECTED
+
+
+def test_a_refusal_that_everyone_gets_for_any_address_is_protected():
+    # Here we don't need the made-up names: it is the page for an address that doesn't exist.
+    samples = [answer(f"no {n}.txt here", 404, path=f"/files/{n}.txt") for n in ("1a2b", "3c4d")]
+    options = {"path": FILE, "echoes": None, "known_pages": [samples]}
+    assert verdict(answer(f"no {CANARY}.txt here", 404, FILE), **options) == Verdict.PROTECTED
+    assert verdict(answer(f"yes {CANARY}.txt", 404, FILE), **options) == Verdict.SKIPPED
+
+
 def test_a_leaked_file_is_confirmed_although_its_address_has_the_canary():
     missing = echoes("File {name}.txt was not found", status=404)
     assert verdict(answer(CANARY, path=FILE), path=FILE, echoes=missing) == Verdict.CONFIRMED

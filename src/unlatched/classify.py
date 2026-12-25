@@ -79,13 +79,17 @@ def classify(
     if contains(anonymous, canary) and echoes is not None:
         if not (echoes and same_page(anonymous, echoes, also_ignore=[canary])):
             return Classified(Verdict.CONFIRMED, f"the answer contains {canary}")
-    if anonymous.status in REFUSALS or anonymous.status in REDIRECTS:
+    refused = anonymous.status in REFUSALS or anonymous.status in REDIRECTS
+    not_sure = echoes is None and contains(anonymous, canary)
+    if refused and not not_sure:
         return Classified(Verdict.PROTECTED)
     # Some apps show their login page on every address, also before login. So look at this before
     # calling a page public, but don't compare a page with itself.
     others = [samples for samples in known_pages if samples[0].path != anonymous.path]
     if any(same_page(anonymous, samples) for samples in others):
         return Classified(Verdict.PROTECTED)
+    if refused:
+        return Classified(Verdict.SKIPPED, "could not see if it only repeats the address")
     if public_before:
         return Classified(Verdict.PUBLIC)
     if anonymous.ok and came_with_the_app(anonymous, started):
