@@ -49,7 +49,7 @@ Not directly. It needs Linux and Docker Engine. A virtual machine with Linux wor
 
 ## Does it send anything to the internet?
 
-It downloads the app, the browser and the proxy, and nothing else. The report stays on your computer.
+It downloads the app, the browser, the small browser library from PyPI, and the proxy, and nothing else. The report stays on your computer.
 
 ## How do I remove everything?
 
