@@ -434,6 +434,7 @@ ONLY_ENGLISH = {
     r"|\bget started\b|\bset ?up\b|\binstall(ation)?\b",
     "LOG_OUT": r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])",
     "MENU": r"account|profile|user|avatar|menu|settings",
+    "REMOVES": r"delete|remove|destroy|erase|trash|uninstall|purge",
     "DANGER": r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear"
     r"|purge|shut ?down|restart|reboot|leave|archive|block",
     "ADD": r"^\W*(new|add|create|compose|write|upload|start)\b|^\W*\+\W*$|\b(add|new)$",
@@ -2704,6 +2705,35 @@ def test_only_a_form_that_was_really_sent_counts(happens, made):
     visitor.send = send
     visitor.use_forms(visitor.page.url)
     assert visitor.made == made
+
+
+@pytest.mark.parametrize(
+    ("hint", "pressed"),
+    [
+        ("check /archive/new", True),
+        ("box archive", True),
+        ("blocks", True),
+        ("clear all", True),
+        ("trash", False),
+        ("trash /archive/new", False),
+        ("/notes/delete", False),
+        ("prullenbak", False),
+        ("Kontolöschung", False),
+    ],
+)
+def test_only_an_icon_that_removes_something_is_no_button_for_our_form(hint, pressed):
+    href = "http://127.0.0.1:1/documents"
+    send = control("", submit=True) | {"hint": hint, "index": 0}
+    link = icon(hint, href=href)
+    visitor = page_with("/notes", controls=[send, link])
+    visitor.old_labels, visitor.canary, visitor.in_setup = set(), "c", lambda: False
+    visitor.controls = lambda root=None: [(send, "send"), (link, "link")]
+    assert visitor.send_button(None) == ("send" if pressed else None)
+    assert visitor.links() == ([href] if pressed else [])
+    # Words on it, or the address of a link, still have to be harmless.
+    send["label"], link["href"] = "Archive", "http://127.0.0.1:1/archive"
+    assert visitor.send_button(None) is None
+    assert visitor.links() == []
 
 
 ABOUT_LOGINS = [

@@ -66,28 +66,35 @@ MENU = re.compile(
 # Never click on these. Losing the account or the test data would end the test.
 # Watch words that mean something else in another language: no "leer" (Spanish: read), no "mull"
 # (English) and no "herstellen" (German: make).
+REMOVES = re.compile(
+    r"delete|remove|destroy|erase|trash|uninstall|purge"
+    r"|verwijder|weggooi|vernietig|l[öo]sch|entfern|zerst[öo]r|supprim|eliminaci[óo]n|"
+    + words(
+        r"wis|wissen|prullenbak|de-?install?e\w*|leegmak\w*"
+        r"|papierkorb|müll|m[üu]ll(eimer|tonne)|leeren|verwerf\w*"
+        r"|effac(er|ez|ement)|d[ée]trui\w*|corbeille|d[ée]sinstall\w*|vider|purger|enlev\w*|jeter"
+        r"|eliminar\w*|elimina|borrar?|destruir|destruye|papelera|desinstal\w*|vaciar|vac[ií]a"
+        r"|quitar|suprimir|descartar?"
+    ),
+    re.I,
+)
 DANGER = re.compile(
-    r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear|purge"
+    rf"{REMOVES.pattern}|reset|deactivate|disable|revoke|clear"
     r"|shut ?down|restart|reboot|leave|archive|block|close\b.{0,12}\baccount"
-    r"|verwijder|weggooi|opschon|ontkoppel|loskoppel|uitschakel|vernietig|herstart|blokke"
-    r"|l[öo]sch|entfern|zerst[öo]r|zur[üu]cksetz|deaktivier|widerruf|ausschalt|neustart|archivier"
+    r"|opschon|ontkoppel|loskoppel|uitschakel|herstart|blokke"
+    r"|zur[üu]cksetz|deaktivier|widerruf|ausschalt|neustart|archivier"
     # Not "Ankündigung" (an announcement), "Verkündigung" or "entsperren" (to unlock).
     r"|(?<!an)(?<!ver)kündig|(?<!ent)sperr(en|ung)"
-    r"|supprim|r[ée]initialis|d[ée]sactiv|eliminaci[óo]n|"
+    r"|r[ée]initialis|d[ée]sactiv|"
     + words(
-        r"wis|wissen|prullenbak|deactiveer|deactiveren|intrekken|de-?install?e\w*|leegmak\w*"
-        r"|afsluit\w*|verlaat|verlaten|archiveer|archiveren|opheffen|opzeggen|terugzetten"
-        r"|account\s+sluiten|sluit\w*\b.{0,12}\baccount"
-        r"|papierkorb|müll|m[üu]ll(eimer|tonne)|leeren|herunterfahr\w*|neu start\w*|verlass\w*"
-        r"|sperr\w*|kundig\w*|verwerf\w*|trenn\w*|konto\s+schlie[ßs]\w*"
-        r"|schlie[ßs]\w*\b.{0,12}\bkonto"
-        r"|effac(er|ez|ement)|d[ée]trui\w*|corbeille|r[ée]voqu\w*|d[ée]sinstall\w*|vider|purger"
-        r"|[ée]teindre|arr[êe]ter|red[ée]marr\w*|quitter|bloquer|cl[ôo]tur\w*"
-        r"|r[ée]sili(er|ez|ation)|retirer|enlev\w*|jeter|d[ée]sabonn\w*|fermer\b.{0,12}\bcompte"
-        r"|eliminar\w*|elimina|borrar?|destruir|destruye|papelera|restablec\w*|reinici\w*"
-        r"|inhabilit\w*|revocar|desinstal\w*|vaciar|vac[ií]a|limpiar|apagar|abandonar|archivar"
-        r"|bloquear|quitar|suprimir|dar de baja|descartar?|desvincul\w*|anular"
-        r"|cerrar\b.{0,12}\bcuenta"
+        r"deactiveer|deactiveren|intrekken|afsluit\w*|verlaat|verlaten|archiveer|archiveren"
+        r"|opheffen|opzeggen|terugzetten|account\s+sluiten|sluit\w*\b.{0,12}\baccount"
+        r"|herunterfahr\w*|neu start\w*|verlass\w*|sperr\w*|kundig\w*|trenn\w*"
+        r"|konto\s+schlie[ßs]\w*|schlie[ßs]\w*\b.{0,12}\bkonto"
+        r"|r[ée]voqu\w*|[ée]teindre|arr[êe]ter|red[ée]marr\w*|quitter|bloquer|cl[ôo]tur\w*"
+        r"|r[ée]sili(er|ez|ation)|retirer|d[ée]sabonn\w*|fermer\b.{0,12}\bcompte"
+        r"|restablec\w*|reinici\w*|inhabilit\w*|revocar|limpiar|apagar|abandonar|archivar"
+        r"|bloquear|dar de baja|desvincul\w*|anular|cerrar\b.{0,12}\bcuenta"
     ),
     re.I,
 )
@@ -430,6 +437,15 @@ def name_of(info: dict) -> str:
     button "Save" with a picture of an archive saves.
     """
     return info["label"] or info.get("hint", "")
+
+
+def is_dangerous(info: dict) -> bool:
+    """Tell if we may not press the button of a form, or open a link.
+
+    Without words on it, only a clue that something is removed counts. "Archive" can also be the
+    place where the form saves something, and then a leak would stay hidden.
+    """
+    return bool(DANGER.search(info["label"]) or REMOVES.search(name_of(info)))
 
 
 def says_other(info: dict) -> bool:
@@ -939,7 +955,7 @@ class Visitor:
         options = []
         for info, control in self.controls(root):
             label = info["label"]
-            if not info["visible"] or DANGER.search(name_of(info)) or OTHER_LOGIN.search(label):
+            if not info["visible"] or is_dangerous(info) or OTHER_LOGIN.search(label):
                 continue
             if not label and LOG_OUT.search(name_of(info)):
                 continue
@@ -1168,8 +1184,8 @@ class Visitor:
             and info["href"]
             and self.is_ours(info["href"])
             # Look at the address too: "Bye" can lead to /logout.
-            and not DANGER.search(text := f"{name_of(info)} {unquote(info['href'])}")
-            and not LOG_OUT.search(text)
+            and not (is_dangerous(info) or DANGER.search(unquote(info["href"])))
+            and not LOG_OUT.search(f"{name_of(info)} {unquote(info['href'])}")
         ]
         if self.find_log_out() and not self.find_log_out(page):
             # On another page, that button says nothing about this one.
@@ -1702,8 +1718,9 @@ class Visitor:
                 continue
             if "#" in href and "#/" not in href and "#!" not in href:
                 href = href.partition("#")[0]
-            words = f"{name_of(info)} {unquote(href.removeprefix(self.base))}"
-            if not DANGER.search(words) and not LOG_OUT.search(words):
+            path = unquote(href.removeprefix(self.base))
+            words = f"{name_of(info)} {path}"
+            if not (is_dangerous(info) or DANGER.search(path) or LOG_OUT.search(words)):
                 # Links named after the canary lead to what we made.
                 links[href] = self.canary in words
         return sorted(links, key=lambda link: not links[link])
