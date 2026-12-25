@@ -20,6 +20,7 @@ from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from urllib.parse import urljoin
 
 import httpx
 import pytest
@@ -1024,7 +1025,8 @@ class Compared(browser.Visitor):
     user, email, names = "me", "me@example.com", ()
 
     def controls(self, page=None):
-        return [({"visible": True, "label": "Rooms", "menu": False}, None)] * self.to_click
+        info = {"visible": True, "label": "Rooms", "menu": False, "href": None}
+        return [(info, None)] * self.to_click
 
     def fields(self, page=None):
         return []
@@ -1107,13 +1109,16 @@ def test_after_a_bad_moment_the_app_did_look_at_the_login():
         ("Unknown user", 1, None),
         ("Your account is disabled", 1, None),
         ("Login failed", 1, None),
-        # The same words about something else.
-        ("No backups yet. Status: unknown. User: boss", 3, True),
-        ("Last backup: failed. Notifications: disabled.", 1, True),
-        ("Last error: none. Updates: unavailable", 2, True),
-        # The same words on a page where you can do things are about something else.
+        # No list of words is complete, so what it says doesn't matter.
+        ("You are blocked. Home", 1, None),
+        ("Banned", 2, None),
+        ("Incorrect", 1, None),
+        ("Not authorized", 1, None),
+        ("Je bent geblokkeerd", 3, None),
+        ("My rooms", 3, None),
+        # On a page where you can do things, it is about something else.
+        ("My rooms", 4, True),
         ("Queries blocked, accounts locked", 9, True),
-        ("My rooms", 1, True),
         ("A long story. " * 30, 0, True),
         # Where you can log out, you are logged in.
         ("Too many notes. Log out", 1, True),
@@ -1261,6 +1266,88 @@ def test_a_small_page_can_have_its_logout_in_a_menu(menus, answer):
     )
     visitor.page.keyboard = MagicMock()
     assert visitor.logged_in() is answer
+
+
+class WithLinks(Unsteady):
+    """A very small page with these links. The other pages are ours, theirs."""
+
+    def __init__(self, links, pages, ours="Rooms", **answers):
+        self.places = {"http://127.0.0.1:1"}
+        self.links, self.opened = links, []
+        super().__init__({"/": (ours, "password"), **pages}, **answers)
+
+    def controls(self, page=None):
+        info = {"visible": True, "menu": False}
+        return [
+            ({**info, "label": label, "href": urljoin(self.base, address)}, None)
+            for label, address in self.links.items()
+        ]
+
+    def open(self, address, page=None):
+        address = address.removeprefix(self.base)
+        self.opened.append(address)
+        return super().open(address, page)
+
+
+@pytest.mark.parametrize(
+    ("page", "answer"),
+    [
+        (("Kitchen", "password"), True),
+        (("Kitchen", "Sign in"), True),
+        # Everyone sees this, or a login page, or we get the same message on every page.
+        (("Help", "Help"), None),
+        (("password", "password"), None),
+        (("Rooms", "password"), None),
+        # This page is different for a visitor, but doesn't ask to log in.
+        (("Welcome back", "Welcome"), None),
+        # Nothing is loaded.
+        (("", "password"), None),
+    ],
+)
+def test_a_link_to_a_private_page_proves_that_we_are_in(page, answer):
+    visitor = WithLinks({"Kitchen": "/kitchen"}, {"/kitchen": page})
+    assert visitor.logged_in() is answer
+    if answer:  # the next step starts where it always did
+        assert visitor.page.url == "http://127.0.0.1:1/"
+
+
+@pytest.mark.parametrize("status", [0, 403, 404, 429, 500])
+def test_a_link_that_does_not_work_proves_nothing(status):
+    visitor = WithLinks({"Kitchen": "/kitchen"}, {"/kitchen": ("Kitchen", "password")})
+    opened = visitor.open
+
+    def open_and_fail(address, page=None):
+        opened(address, page)
+        if visitor.opened[-1] == "/kitchen" and not page:
+            visitor.status = status
+        return True
+
+    visitor.open = open_and_fail
+    assert visitor.logged_in() is None
+
+
+def test_we_never_follow_a_link_that_does_something():
+    links = {
+        "Delete": "/a",
+        "Log out": "/b",
+        "Bye": "/logout",
+        "Gone": "/delete/1",
+        "Elsewhere": "https://app.example.com/c",
+    }
+    visitor = WithLinks(links, {})
+    visitor.find = lambda *_, **__: None
+    visitor.logged_in()
+    assert set(visitor.opened) == {"/"}
+
+
+def test_only_the_logout_itself_tries_buttons_without_a_name():
+    visitor = WithMenu(("Log out", "Help"))
+    visitor.page.keyboard = MagicMock()
+    info = {"visible": True, "label": "", "menu": False, "href": None}
+    visitor.controls = lambda page=None: [(info, 0)]
+    assert not visitor.find_log_out()
+    assert not visitor.opened
+    assert visitor.find_log_out(nameless=True)
 
 
 def test_an_error_page_of_the_browser_is_not_where_we_ended_up():

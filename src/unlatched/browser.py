@@ -46,17 +46,6 @@ SEND = re.compile(
     re.I,
 )
 NEXT = re.compile(r"\b(next|continue|proceed|finish|complete)\b", re.I)
-# A small page with words such as these is a message, and doesn't show if we are logged in. Words
-# such as "failed" have to be about the login: "Last backup: failed" is on a page of the app.
-MESSAGE = re.compile(
-    r"\b(wrong|invalid|incorrect|unknown|no such|failed)\b[^.:]{0,20}"
-    r"\b(user ?name|user|name|e-?mail|password|log-?in|sign-?in|credentials?|account)\b"
-    r"|\b(user ?name|user|password|log-?in|sign-?in|credentials?|account)\b[^.:]{0,20}"
-    r"\b(wrong|invalid|incorrect|unknown|failed|denied|locked|blocked|banned|suspended|disabled)\b"
-    r"|\b(too many|locked out|access denied|permission denied|forbidden|went wrong|try again"
-    r"|loading|please wait)\b",
-    re.I,
-)
 SETUP = re.compile(r"\b(set ?up|install(ation|er)?|wizard|first run|onboarding)\b", re.I)
 GO_AWAY = re.compile(
     r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close|dismiss)\b", re.I
@@ -814,11 +803,8 @@ class Visitor:
             # The app can also refuse only us. But a page that doesn't exist is only for us if a
             # visitor has to log in first.
             refused = status >= 400 and status not in (404, self.status)
-            if refused or self.is_message():
-                # A small page can have its button to log out in a menu. On another page, that
-                # button says nothing about this one.
-                only_ours = self.find_log_out() and not self.find_log_out(page)
-                return True if only_ours and self.look(self.page)[0] == mine[0] else None
+            if refused or self.is_small(self.page):
+                return self.proves_login(landed or self.home, page) or None
             # On some start pages, only a button to log in shows that you are a visitor.
             asks = self.find(LOG_IN, page) and not self.find(LOG_IN)
             if landed:
@@ -829,13 +815,46 @@ class Visitor:
         finally:
             stranger.close()
 
-    def is_message(self, page=None) -> bool:
-        """Tell if a page is empty, or has only a few words and almost nothing to click on."""
-        page = page or self.page
-        words, shown = self.look(page)[1], self.count_shown(page)
-        if not shown:
-            return len(words) < 200
-        return shown <= 3 and len(words) < 300 and bool(MESSAGE.search(words))
+    def is_small(self, page) -> bool:
+        """Tell if a page is empty, or has only a few words and almost nothing to click on.
+
+        That can be a message such as "You are blocked", in any words and any language.
+        """
+        return self.count_shown(page) <= 3 and len(self.look(page)[1]) < 300
+
+    def proves_login(self, address: str, page) -> bool:
+        """Look for something that only someone with an account can have. `page` is a visitor's."""
+        start = self.look(self.page)
+        links = [
+            info["href"]
+            for info, _ in self.controls()
+            if info["visible"]
+            and info["href"]
+            and self.is_ours(info["href"])
+            # Look at the address too: "Bye" can lead to /logout.
+            and not DANGER.search(text := info["label"] + " " + unquote(info["href"]))
+            and not LOG_OUT.search(text)
+        ]
+        if self.find_log_out() and not self.find_log_out(page):
+            # On another page, that button says nothing about this one.
+            if self.look(self.page)[0] == start[0]:
+                return True
+        try:
+            return any(self.is_private(link, start[1], page) for link in links[:3])
+        finally:
+            self.open(address)
+
+    def is_private(self, link: str, start: str, page) -> bool:
+        """Tell if we can open this link, while a visitor has to log in there."""
+        self.open(link)
+        if not 200 <= self.status < 300 or self.wants_password():
+            return False
+        ours = self.look(self.page)[1]
+        if not ours.strip() or ours == start:
+            return False  # if the app blocks us, every page says the same
+        self.open(link, page)
+        asks = self.passwords(page) or self.find(LOG_IN, page)
+        return bool(asks and not self.is_down() and not self.find(LOG_IN))
 
     def count_shown(self, page) -> int:
         """Count what you can click on or fill in."""
@@ -844,7 +863,7 @@ class Visitor:
     def wait_for_content(self, page):
         """Some pages are empty at first, until a slow part of the app has answered."""
         for _ in range(20):
-            if self.count_shown(page) or not self.is_message(page):
+            if self.count_shown(page) or not self.is_small(page):
                 break
             page.wait_for_timeout(500)
 
@@ -1306,8 +1325,11 @@ class Visitor:
 
     # --- Getting out --------------------------------------------------------
 
-    def find_log_out(self, page=None):
-        """Find the button to log out. It is usually in a menu behind a name or a picture."""
+    def find_log_out(self, page=None, nameless=False):
+        """Find the button to log out. It is usually in a menu behind a name or a picture.
+
+        `nameless`: also try buttons that don't say what they do.
+        """
         page = page or self.page
         if found := self.find(LOG_OUT, page):
             return found
@@ -1315,7 +1337,8 @@ class Visitor:
         own_name = re.compile(rf"(?<![\w-])({names})(?![\w-])", re.I)
         for info, control in self.controls(page):
             label = info["label"]
-            opens_menu = info["menu"] or not label or MENU.search(label) or own_name.search(label)
+            opens_menu = info["menu"] or MENU.search(label) or own_name.search(label)
+            opens_menu = opens_menu or (nameless and not label)
             if info["visible"] and opens_menu and not DANGER.search(label):
                 if self.time_left() and self.click(control):
                     if found := self.find(LOG_OUT, page):
@@ -1327,7 +1350,7 @@ class Visitor:
         self.deadline = time.monotonic() + 60
         self.open(getattr(self, "start", "/"))
         self.clear_the_way()
-        found = self.find_log_out()
+        found = self.find_log_out(nameless=True)
         if found:
             self.click(found[1])
             confirm = self.find(LOG_OUT, self.page.locator("[role=dialog], dialog[open]"))

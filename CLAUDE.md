@@ -48,8 +48,8 @@ The automatic browser tries this, in this order:
 
 - Some apps want a new password right after the first login, or also a new name. Choose them, and use only those from then on, because the old ones don't work anymore.
 - **Are we in?** Compare the start page with what a new visitor gets. Keep that visit out of the recording.
-- An error (no answer, `429`, `5xx`) on our page or on the visitor's is no proof that we are in, and neither is an empty page or a short message on ours. It is also no proof that we are out. Then wait and compare again.
-- Such a small page can have "Log out" in a menu. If only ours has it, we are in.
+- An error (no answer, `429`, `5xx`) on our page or on the visitor's is no proof that we are in, and neither is a very small page on ours (`is_small()`). It is also no proof that we are out. Then wait and compare again.
+- A small page can be a message such as "You are blocked". Never decide that by its words: there are always more words, and more languages. Look for a fact (`proves_login()`): "Log out" in a menu that only we have, or a link that we can open while a visitor has to log in there.
 - **"Can't tell" is never "no".** `got_in()` remembers it in `unclear`. Then a login doesn't count as tried or refused, and the line of that check says `"not tested: the app did not show if ..."`. Like every single check that is not tested, this doesn't change the exit code.
 - `open()` in `browser.py` waits for a `429`, `502` or `503`, and follows `Retry-After`, up to 60 seconds in total for each visitor.
 - Some start pages are the same for everyone. Then compare the page where the login brought us, and be more careful there: a page about a wrong password can also look different for a visitor. In step 7, that would be a false alarm.
@@ -229,7 +229,7 @@ Containers are not a perfect security boundary. The README must recommend runnin
 
 **A repeated address is not a leak.** "Cannot GET /files/unlatched-3f9c1a7e.txt" contains the canary but reveals nothing. If the URL itself contains the canary, also request it with a made-up name. If the answers are the same apart from that name, the canary doesn't count. If an answer for a made-up name gets lost, or two made-up names get different answers, the page can't be confirmed.
 
-**An answer that says nothing.** No answer, `429` and `5xx` don't prove that a page is closed or open. Ask once more, and then don't count the page as tested (our own text on an error page is still a leak). If the app stops answering or refuses everything (`403` on visitor pages), mark the run not complete.
+**An answer that says nothing.** No answer, `429` and `5xx` don't prove that a page is closed or open. Ask once more, and then don't count the page as tested (our own text on an error page is still a leak). If the app stops answering, or if visitors can't open any page anymore, mark the run not complete.
 
 ### 1. Answers without a login
 
