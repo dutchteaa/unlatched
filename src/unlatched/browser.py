@@ -1773,7 +1773,8 @@ class Visitor:
         for info, control in self.controls(page):
             label, name = info["label"], name_of(info)
             opens_menu = info["menu"] or MENU.search(name) or own_name.search(label)
-            opens_menu = opens_menu or (nameless and not label and not info.get("submit"))
+            # A plain <button> with only a picture counts as a submit button, also without a form.
+            opens_menu = opens_menu or (nameless and not label)
             if info["visible"] and opens_menu and not DANGER.search(name):
                 if self.time_left() and self.click(control):
                     if found := self.find(LOG_OUT, page):

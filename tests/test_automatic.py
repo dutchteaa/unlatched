@@ -2280,10 +2280,11 @@ def test_we_never_follow_a_link_that_does_something(label, address, followed):
     assert (address in visitor.opened) is followed
 
 
-def test_only_the_logout_itself_tries_buttons_without_a_name():
+@pytest.mark.parametrize("submit", [True, False])
+def test_only_the_logout_itself_tries_buttons_without_a_name(submit):
     visitor = WithMenu(("Log out", "Help"))
     visitor.page.keyboard = MagicMock()
-    info = {"visible": True, "label": "", "menu": False, "href": None}
+    info = {"visible": True, "label": "", "menu": False, "href": None, "submit": submit}
     visitor.controls = lambda page=None: [(info, 0)]
     assert not visitor.find_log_out()
     assert not visitor.opened
