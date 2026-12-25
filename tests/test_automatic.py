@@ -1017,6 +1017,177 @@ def test_a_new_password_that_the_app_refuses_is_not_remembered():
     assert visitor.given_logins == []
 
 
+def control(label, submit=False, href=None, visible=True, menu=False):
+    return {"visible": visible, "label": label, "submit": submit, "href": href, "menu": menu}
+
+
+def page_with(path="/", title="", body="", fields=(), controls=()):
+    visitor = object.__new__(browser.Visitor)
+    visitor.base = "http://127.0.0.1:1"
+    visitor.places = {visitor.base}
+    visitor.page = SimpleNamespace(url=visitor.base + path, title=lambda: title)
+    visitor.fields = lambda root=None: [(info, None) for info in fields]
+    visitor.controls = lambda root=None: [(info, None) for info in controls]
+    visitor.look = lambda page: (path, body)
+    return visitor
+
+
+@pytest.mark.parametrize(
+    ("path", "title", "body", "fields", "controls", "expected"),
+    [
+        # Two-step login pages.
+        (
+            "/login",
+            "Sign in",
+            "Sign in Email Next",
+            [field("email", "email")],
+            [control("Next", submit=True)],
+            True,
+        ),
+        (
+            "/",
+            "Sign in",
+            "Sign in Username Continue",
+            [field("username")],
+            [control("Continue", submit=True)],
+            True,
+        ),
+        (
+            "/",
+            "Workspace",
+            "Sign in with your account Email Next",
+            [field("email", "email")],
+            [control("Next", submit=True)],
+            True,
+        ),
+        (
+            "/auth/login",
+            "Workspace",
+            "Account Next",
+            [field("login")],
+            [control("Next", submit=True)],
+            True,
+        ),
+        # Search boxes and generic inputs on a start page are not a login.
+        (
+            "/",
+            "Wiki",
+            "Search the wiki",
+            [field("q", "search", search=True)],
+            [control("Search", submit=True)],
+            False,
+        ),
+        (
+            "/",
+            "Wiki",
+            "Search the wiki",
+            [field("query")],
+            [control("Go", submit=True)],
+            False,
+        ),
+        # Newsletter and contact forms on a start page are not a login.
+        (
+            "/",
+            "Blog",
+            "Join our newsletter",
+            [field("email", "email")],
+            [control("Subscribe", submit=True)],
+            False,
+        ),
+        (
+            "/",
+            "Blog",
+            "Get weekly updates",
+            [field("newsletter_email", "email")],
+            [control("OK", submit=True)],
+            False,
+        ),
+        (
+            "/",
+            "Blog",
+            "Log in Get weekly tips",
+            [field("email", "email")],
+            [
+                control("Log in", href="http://127.0.0.1:1/login"),
+                control("OK", submit=True),
+            ],
+            False,
+        ),
+        (
+            "/",
+            "Contact",
+            "Send us a message",
+            [field("email", "email"), field("message", "textarea")],
+            [control("Send", submit=True)],
+            False,
+        ),
+        # A setup code field, a logged-in page, or an SSO-only button is not a two-step login.
+        (
+            "/setup",
+            "Setup",
+            "Enter your token",
+            [field("setup_token")],
+            [control("Continue", submit=True)],
+            False,
+        ),
+        (
+            "/profile",
+            "Sign in settings",
+            "Email Save Log out",
+            [field("email", "email")],
+            [control("Save", submit=True), control("Log out", href="http://127.0.0.1:1/logout")],
+            False,
+        ),
+        (
+            "/login",
+            "Sign in",
+            "Sign in with Google",
+            [field("email", "email")],
+            [control("Sign in with Google", submit=True)],
+            False,
+        ),
+    ],
+)
+def test_a_two_step_login_page_is_recognised_and_other_forms_are_not(
+    path, title, body, fields, controls, expected
+):
+    visitor = page_with(path, title, body, fields, controls)
+    assert visitor.has_login_step() is expected
+
+
+def test_go_to_login_finds_a_two_step_page_and_ignores_a_newsletter():
+    pages = {
+        "/": ("/login", "Sign in", [field("email", "email")], [control("Next", submit=True)]),
+    }
+    visitor = page_with()
+
+    def open_page(address):
+        path, title, fields, controls = pages.get(address, (address, "Not found", [], []))
+        visitor.page = SimpleNamespace(url=visitor.base + path, title=lambda t=title: t)
+        visitor.fields = lambda root=None, f=fields: [(info, None) for info in f]
+        visitor.controls = lambda root=None, c=controls: [(info, None) for info in c]
+        visitor.look = lambda page, p=path, t=title: (p, t)
+        return True
+
+    visitor.open = open_page
+    assert visitor.go_to_login() is True
+    # Only a newsletter on `/` and nothing on LOGIN_PATHS is not a login page.
+    pages["/"] = ("/", "Blog", [field("email", "email")], [control("Subscribe", submit=True)])
+    assert visitor.go_to_login() is False
+
+
+def test_a_two_step_login_submits_both_steps_and_stops_if_step_two_never_appears():
+    visitor = FakePages(form("user"), form("password"))
+    assert visitor.log_in("alice@example.com", "secret")
+    assert visitor.typed == [{"user": "alice@example.com"}, {"password": "secret"}]
+    assert visitor.known_as() == ["alice@example.com"]
+    # If step 1 fails and never leads to a password field, stop instead of submitting again.
+    stuck = FakePages(form("user"), form("user"))
+    assert not stuck.log_in("alice@example.com", "secret")
+    assert len(stuck.typed) == 1
+    assert stuck.known_as() == []
+
+
 class Compared(browser.Visitor):
     """Our browser and that of a new visitor. Each address has what we see, and what they see.
 

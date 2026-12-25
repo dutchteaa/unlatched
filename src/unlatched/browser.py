@@ -52,6 +52,9 @@ OTHER_CODE = re.compile(r"post|zip|country|\barea|phone|currency|language|promo|
 # How forms that change a password name their fields.
 OLD_PASSWORD = re.compile(r"current|existing|old", re.I)
 NEW_PASSWORD = re.compile(r"new|confirm|repeat|again", re.I)
+# First step of a two-step login asks for an email or name, not a search or a newsletter.
+LOGIN_FIELD = re.compile(r"mail|user|login|account|identifier", re.I)
+NOT_LOGIN_FORM = re.compile(r"newsletter|subscrib|mailing|updates|contact|comment|feedback", re.I)
 
 LOGIN_PATHS = ("/login", "/signin", "/auth/login", "/user/login", "/admin", "/account/login")
 SIGNUP_PATHS = ("/signup", "/register", "/setup", "/install", "/auth/register", "/auth/signup")
@@ -985,7 +988,7 @@ class Visitor:
                 "ok": False,
                 "why": f"{why}. If its setup needs one, its log may say where it is",
             }
-        if not self.passwords() and not self.find(LOG_IN):
+        if not self.passwords() and not self.has_login_step() and not self.find(LOG_IN):
             return {"ok": False, "why": "found no login or sign-up page"}
         return {"ok": False, "why": "could not create an account or log in"}
 
@@ -1040,6 +1043,12 @@ class Visitor:
             # Some apps ask for the name first and the password on the next page.
             self.fill(root, user, user=user)
             self.send(root)
+            if not self.passwords():
+                before, self.account = self.account, user
+                if self.got_in():
+                    return True
+                self.account = before
+                return False
             root = self.form_with_password()
         asked = self.asks_new_password()
         self.fill(root, user, user=user, password=password)
@@ -1090,14 +1099,58 @@ class Visitor:
         # Some apps want you to log in again after this.
         return self.got_in() or any(self.log_in(*login) for login in logins)
 
+    def has_login_step(self) -> bool:
+        """Tell if this page is step 1 of a two-step login (email or name, then password)."""
+        if self.passwords() or self.find(LOG_OUT):
+            return False
+        fields = [info for info, _ in self.fields() if info["visible"] and not info["search"]]
+        if any(info["kind"] == "textarea" for info in fields):
+            return False
+        texts = [info for info in fields if info["kind"] in ("email", "text")]
+        if not texts or len(texts) > 2:
+            return False
+        if any(NOT_LOGIN_FORM.search(info["name"]) for info in texts):
+            return False
+        has_id = any(
+            info["kind"] == "email"
+            or (LOGIN_FIELD.search(info["name"]) and not self.is_for_code(info))
+            for info in texts
+        )
+        if not has_id:
+            return False
+        controls = [info for info, _ in self.controls() if info["visible"]]
+        has_button = any(
+            not info["href"]
+            and (info["submit"] or SEND.search(info["label"]) or NEXT.search(info["label"]))
+            and not NOT_LOGIN_FORM.search(info["label"])
+            and not OTHER_LOGIN.search(info["label"])
+            for info in controls
+        )
+        if not has_button:
+            return False
+        page = getattr(self, "page", None)
+        path = unquote(urlsplit(getattr(page, "url", "")).path).lower()
+        title = ""
+        with suppress(Exception):
+            title = page.title() if page else ""
+        if LOG_IN.search(path) or LOG_IN.search(title):
+            return True
+        # Without a login path or title, only accept if the page asks to log in and has no
+        # separate login link or newsletter/contact wording.
+        has_login_link = any(info["href"] and LOG_IN.search(info["label"]) for info in controls)
+        body = self.look(page)[1] if page else ""
+        return not has_login_link and bool(LOG_IN.search(body)) and not NOT_LOGIN_FORM.search(body)
+
     def go_to_login(self) -> bool:
         self.open("/")
-        if self.passwords():
+        if self.passwords() or self.has_login_step():
             return True
         found = self.find(LOG_IN, avoid=OTHER_LOGIN)
         if found and self.click(found[1]) and any(i["visible"] for i, _ in self.fields()):
             return True
-        return any(self.open(path) and self.passwords() for path in LOGIN_PATHS)
+        return any(
+            self.open(path) and (self.passwords() or self.has_login_step()) for path in LOGIN_PATHS
+        )
 
     tried_sign_up = False
 
