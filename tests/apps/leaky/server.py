@@ -5,6 +5,8 @@ same things right, including some that look like a bug but are not.
 
 Everyone has their own notes and files. With SHARED=1 all accounts see everything, on purpose, like
 in a wiki. OPEN_SIGN_UP=1 lets more people make an account, which only the owner can do otherwise.
+With TRUSTS_HEADER=1 it has one bug: it believes everyone who says who they are. HTTPS=1 is for an
+app that only speaks HTTPS, and writes its full address in every link.
 """
 
 import html
@@ -12,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import ssl
 import time
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +23,8 @@ from urllib.parse import parse_qs, quote, unquote
 LEAKY = os.environ.get("LEAKY") == "1"
 SHARED = os.environ.get("SHARED") == "1"
 OPEN_SIGN_UP = os.environ.get("OPEN_SIGN_UP") == "1"
+TRUSTS_HEADER = os.environ.get("TRUSTS_HEADER") == "1"
+HTTPS = os.environ.get("HTTPS") == "1"
 USERS, SESSIONS = {}, {}
 NOTES, FILES = {}, {}  # the owner comes first in every value
 if LEAKY:  # bug: a login that everyone knows, and nobody has to change it
@@ -109,6 +114,9 @@ class Handler(BaseHTTPRequestHandler):
         return match[1] if match else None
 
     def user(self):
+        name = self.headers.get("Remote-User")
+        if TRUSTS_HEADER and name in USERS:  # bug: this can come from anyone, not only a proxy
+            return name
         return SESSIONS.get(self.session())
 
     def mine(self, things):
@@ -149,11 +157,12 @@ class Handler(BaseHTTPRequestHandler):
             self.redirect("/", cookie="session=; Path=/; Max-Age=0")
         elif not self.user():
             # The same page for everything, also for paths that don't exist, and always with 200.
-            self.answer(
-                LOGIN.format(
-                    token=secrets.token_hex(8), path=html.escape(self.path), now=time.time()
-                )
+            page = LOGIN.format(
+                token=secrets.token_hex(8), path=html.escape(self.path), now=time.time()
             )
+            if name := self.headers.get("Remote-User"):
+                page += f"<p>Welcome back, {html.escape(name)}!</p>"  # you still have to log in
+            self.answer(page)
         elif path == "/setup":
             self.answer(SETUP)
         elif path == "/" and self.user() not in READY:
@@ -244,9 +253,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def answer(self, content, kind="text/html; charset=utf-8", modified=None, status=200):
+        if HTTPS and isinstance(content, str):
+            here = f"https://{self.headers['Host']}/"
+            content = content.replace('<a href="/', f'<a href="{here}')
+            content = content.replace('action="/', f'action="{here}')
         data = content if isinstance(content, bytes) else content.encode()
         self.send_response(status)
         self.send_header("Content-Type", kind)
+        # Many apps send this, also the ones that only speak plain HTTP.
+        self.send_header("Content-Security-Policy", "upgrade-insecure-requests")
         self.send_header("Content-Length", str(len(data)))
         if modified:
             self.send_header("Last-Modified", formatdate(modified, usegmt=True))
@@ -257,4 +272,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-ThreadingHTTPServer(("", 8000), Handler).serve_forever()
+server = ThreadingHTTPServer(("", 8443 if HTTPS else 8000), Handler)
+if HTTPS:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("/srv/test-only-cert.pem", "/srv/test-only-key.pem")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+server.serve_forever()

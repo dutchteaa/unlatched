@@ -4,21 +4,26 @@ import contextlib
 import ipaddress
 import json
 import os
+import platform
 import re
 import secrets
+import shlex
 import shutil
+import signal
 import socket
+import stat
 import subprocess
 import tarfile
 import tempfile
 import time
 from collections.abc import Container
 from dataclasses import dataclass, field
+from importlib.metadata import version
 from pathlib import Path
 
 import httpx
 
-from unlatched.addon import REPLAY_HEADER
+from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER, request_value
 from unlatched.compose import (
     COPIES_NAME,
     DNS_SERVICE,
@@ -26,14 +31,18 @@ from unlatched.compose import (
     ISOLATED_NETWORK,
     LABEL,
     LOOKUPS_NAME,
+    MAX_FILE_SIZE,
     PROXY_IMAGE,
     PROXY_SERVICE,
     RECORDING_NAME,
+    BuiltImage,
     Change,
     ComposeError,
     FileCopy,
+    add_limits,
     check_files,
     env_file_paths,
+    is_an_address,
     use_dns,
 )
 
@@ -41,6 +50,8 @@ ADDON = Path(__file__).with_name("addon.py")
 LOOKUPS = Path(__file__).with_name("lookups.py")
 NETWORK_SETTINGS = Path("/proc/sys/net/ipv4/conf")
 MAX_SECRET_SIZE = 1024  # bytes
+MAX_LOG_LINE = 2000  # characters
+START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
 
 
 class SandboxError(Exception):
@@ -50,17 +61,31 @@ class SandboxError(Exception):
 # --- Running docker ---------------------------------------------------------
 
 
-def _run(args: list[str], *, env: dict | None = None, show: bool = False):
+def _run(
+    args: list[str], *, env: dict | None = None, show: bool = False, timeout: float | None = None
+) -> subprocess.CompletedProcess:
     """Run a command. Its own session keeps Ctrl+C from also killing a cleanup command."""
-    return subprocess.run(
+    pipe = None if show else subprocess.PIPE
+    with subprocess.Popen(
         args,
         env=env,
-        capture_output=not show,
+        stdout=pipe,
+        stderr=pipe,
         encoding="utf-8",
         errors="replace",  # app logs can contain anything
         start_new_session=True,
-        check=False,
-    )
+    ) as process:
+        try:
+            output, error = process.communicate(timeout=timeout)
+        except BaseException as problem:
+            # Also what it started itself: `docker compose` is another program than `docker`.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            if isinstance(problem, subprocess.TimeoutExpired):
+                name = " ".join(args[:2])
+                raise SandboxError(f"`{name}` took too long, so we stopped it.") from None
+            raise
+    return subprocess.CompletedProcess(args, process.returncode, output, error)
 
 
 def docker(*args: str) -> str:
@@ -93,13 +118,67 @@ def has_image(image: str) -> bool:
     return _run(["docker", "image", "inspect", image]).returncode == 0
 
 
+HOSTS = Path("/etc/hosts")  # the names that this computer knows without asking anyone
+
+
+def _comes_from_an_address(image: str) -> bool:
+    """Tell if Docker would download this image from an address, and not from a website."""
+    server, slash, _ = image.partition("/")
+    if not slash or not re.search(r"[.:A-Z]|^localhost$", server):
+        return False  # then it is from Docker Hub, and the first part is only a name
+    name = server.partition(":")[0]
+    return server.startswith("[") or is_an_address(name) or _leads_to_this_computer(name)
+
+
+def _leads_to_this_computer(name: str) -> bool:
+    """Tell if this name means the computer itself, such as `ip6-localhost`.
+
+    We don't ask a DNS server. Any other name is in the list of changes, so the user saw it.
+    """
+    try:
+        lines = HOSTS.read_text(errors="replace").lower().splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        address, *names = line.partition("#")[0].split() or [""]
+        if name.lower() in names:
+            with contextlib.suppress(ValueError):  # not a real address
+                found = ipaddress.ip_address(address)
+                if found.is_loopback or found.is_unspecified:
+                    return True
+    return False
+
+
 def pull_images(images: list[str]) -> None:
     """Pull with the user's normal Docker login, because `compose up` won't have access to it."""
     for image in dict.fromkeys(images):
         if has_image(image):
             continue
+        if image.startswith("sha256:"):
+            raise SandboxError(
+                f"The local image {image} is gone. Build it again with `docker compose build`."
+            )
+        if _comes_from_an_address(image):
+            raise SandboxError(
+                f"The image {image} comes from an address instead of a website, and that can be "
+                "anything in your own network. If it is your own registry, run `docker pull "
+                f"{image}` yourself first."
+            )
         if _run(["docker", "pull", image], show=True).returncode:
-            raise SandboxError(f"Could not download the image {image}.")
+            hint = (
+                ""
+                if "@sha256:" in image
+                else " If you build it yourself, build it with `docker compose build` first."
+            )
+            raise SandboxError(f"Could not download the image {image}.{hint}")
+
+
+def versions() -> str:
+    """Return the versions that matter for a problem, on one line."""
+    server = docker("version", "--format", "{{.Server.Version}}")
+    compose = docker("compose", "version", "--short")
+    unlatched = version("unlatched")
+    return f"unlatched {unlatched}, Docker {server}, Compose {compose}, {platform.machine()}"
 
 
 def image_digest(image: str) -> str:
@@ -107,6 +186,11 @@ def image_digest(image: str) -> str:
     found = json.loads(docker("image", "inspect", image))[0]
     # An image that was built on this machine only has an id.
     return next((d.partition("@")[2] for d in found.get("RepoDigests") or []), found["Id"])
+
+
+def was_downloaded(image: str) -> bool:
+    """Tell if this image is from a registry. Newer versions of Docker can't always tell."""
+    return bool(json.loads(docker("image", "inspect", image))[0].get("RepoDigests"))
 
 
 # --- Reading the compose file -----------------------------------------------
@@ -117,6 +201,7 @@ class Parsed:
     project: dict
     test_env: dict[str, str] = field(default_factory=dict)
     blank_variables: list[str] = field(default_factory=list)
+    built: dict[str, BuiltImage] = field(default_factory=dict)
 
 
 def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
@@ -156,8 +241,49 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
     if env_file:
         used = [Path(p) for paths in env_file_paths(project).values() for p in paths]
         _refuse_real_env_file(env_file, used)
+    built = _resolve_built_images(project, path)
     blank = sorted(n for n, v in unset.items() if not v["PresenceValue"])
-    return Parsed(project, test_env, blank)
+    return Parsed(project, test_env, blank, built)
+
+
+def _local_image(name: str) -> tuple[str, str] | None:
+    """Return (id, date) of a local image, or None if it is not on this machine."""
+    result = _run(["docker", "image", "inspect", name])
+    if result.returncode:
+        error = result.stderr.strip()
+        if "no such image" in error.lower():
+            return None
+        raise SandboxError(f"`docker image` failed: {error}")
+    found = json.loads(result.stdout)[0]
+    image_id = found.get("Id", "")
+    if not image_id.startswith("sha256:"):
+        return None
+    return image_id, (found.get("Created") or "")[:10]
+
+
+def _resolve_built_images(project: dict, path: Path) -> dict[str, BuiltImage]:
+    """Replace services without `image:` with the id of the image the user built locally.
+
+    Passing the id (`sha256:...`) instead of `<project>-<service>` keeps Docker from ever
+    downloading a stranger's image with the same name from Docker Hub.
+    """
+    project_name = project.get("name") or path.parent.name
+    built = {}
+    for name, service in project["services"].items():
+        if service.get("image") or not service.get("build"):
+            continue
+        image = f"{project_name}-{name}"
+        found = _local_image(image)
+        if found is None:
+            command = f"docker compose -f {shlex.quote(str(path))} -p {project_name} build"
+            raise ComposeError(
+                f"Service `{name}` is built from source, and the image `{image}` is not on this "
+                f"computer. unlatched never builds apps itself. Run `{command}` first, and try "
+                "again."
+            )
+        service["image"], built_date = found
+        built[name] = BuiltImage(image, built_date)
+    return built
 
 
 def _refuse_real_env_file(env_file: Path, real: list[Path]) -> None:
@@ -211,7 +337,17 @@ def create_run_dir(run_id: str) -> Path:
     path.mkdir(mode=0o700)
     recording_file(run_id).parent.mkdir(mode=0o700)
     lookups_file(run_id).parent.mkdir(mode=0o700)
+    with open(path / "secret", "x", opener=lambda *args: os.open(*args, 0o600)) as file:
+        file.write(secrets.token_hex(32))
     return path
+
+
+def secret(run_id: str) -> str:
+    """Return the secret of this run. Only we and our proxy know it, and never the app.
+
+    It proves to us that an answer comes from the proxy, so we never send it with a request.
+    """
+    return (run_dir(run_id) / "secret").read_text()
 
 
 def recording_file(run_id: str) -> Path:
@@ -317,12 +453,38 @@ def free_port(avoid: Container[int] = ()) -> int:
             return port
 
 
+def copy_file(copy: FileCopy) -> None:
+    """Copy a file of the user, but only the one that we checked.
+
+    The user answered a question since then. A live app that can write in that folder could have put
+    a link in its place, to any other file.
+    """
+    changed = SandboxError(
+        f"{copy.source} changed since we checked it, so we don't use it. Please start again."
+    )
+    try:
+        file = os.open(copy.source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise changed from None
+    with os.fdopen(file, "rb") as source:
+        found = os.fstat(file)
+        same = (found.st_dev, found.st_ino) == copy.identity
+        if not same or not stat.S_ISREG(found.st_mode) or found.st_size > MAX_FILE_SIZE:
+            raise changed
+        content = source.read(MAX_FILE_SIZE + 1)  # it can still grow
+    if len(content) > MAX_FILE_SIZE:
+        raise changed
+    copy.target.parent.mkdir(exist_ok=True)
+    copy.target.write_bytes(content)
+    copy.target.chmod(stat.S_IMODE(found.st_mode) & 0o777)
+
+
 def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
     folder = run_dir(run_id)
     for copy in copies:
-        copy.target.parent.mkdir(exist_ok=True)
-        shutil.copy(copy.source, copy.target)
+        copy_file(copy)
     file = folder / "compose.json"
+    compose = add_limits(compose, os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
 
     with _clean_environment() as env:
         # The clean environment also hides which Docker the user has selected.
@@ -333,7 +495,7 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
         ]
 
         def up(*args: str) -> None:
-            result = _run([*command, *args], env=env)
+            result = _run([*command, *args], env=env, timeout=START_TIMEOUT)
             if result.returncode:
                 raise SandboxError(f"The app did not start:\n{result.stderr.strip()}")
 
@@ -341,14 +503,14 @@ def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
         # user's network. So that one starts first, and then the app is told where it is.
         file.write_text(json.dumps(compose, indent=2))
         up(DNS_SERVICE)
-        compose = use_dns(compose, _dns_address(run_id))
+        compose = use_dns(compose, dns_address(run_id), secret(run_id))
         file.write_text(json.dumps(compose, indent=2))
         up("--no-start")
         _make_volumes_writable(run_id)
         up()
 
 
-def _dns_address(run_id: str, timeout: float = 15) -> ipaddress.IPv4Interface:
+def dns_address(run_id: str, timeout: float = 15) -> ipaddress.IPv4Interface:
     """Wait until our DNS server is ready. Return its address, with the network of the app."""
     deadline = time.monotonic() + timeout
     while not lookups_file(run_id).exists():
@@ -398,21 +560,34 @@ def wait_until_ready(
     `host` is the address of another part of the app, such as `localhost:8000`.
     """
     deadline = time.monotonic() + timeout
+    ours = secret(run_id)
     # The first header keeps our own requests out of the recording.
-    headers = {REPLAY_HEADER: "1", **({"Host": host} if host else {})}
+    headers = {REPLAY_HEADER: request_value(ours), **({"Host": host} if host else {})}
     while time.monotonic() < deadline:
         with contextlib.suppress(httpx.TransportError):
             # trust_env=False: never send this through a proxy from the user's settings. And read
             # nothing of the page itself, because it can be endless.
             options = {"timeout": 5, "trust_env": False, "headers": headers}
             with httpx.stream("GET", url, **options) as response:
-                if response.status_code not in (502, 503, 504):
-                    return
+                status, server = response.status_code, response.headers.get("Server", "")
+                if response.headers.get(ANSWER_HEADER) == ours:
+                    if status not in (502, 503, 504):
+                        return
+                # The proxy can't put our header on the page that it makes without an answer.
+                elif status != 502 or not server.startswith("mitmproxy"):
+                    raise SandboxError(
+                        "The proxy of the sandbox stopped, and another program has its port now."
+                    )
         for name in (service, PROXY_SERVICE):
             if any(state in ("exited", "dead") for state in _states(run_id, name)):
                 raise SandboxError(f"Service `{name}` stopped, so the app can't be used.")
         time.sleep(0.5)
     raise SandboxError(f"The app did not answer within {timeout:.0f} seconds.")
+
+
+def proxy_runs(run_id: str) -> bool:
+    """Tell if our own proxy still runs. If not, another program can have its port now."""
+    return _states(run_id, PROXY_SERVICE) == ["running"]
 
 
 def _states(run_id: str, service: str) -> list[str]:
@@ -459,8 +634,10 @@ def app_containers(run_id: str) -> list[tuple[str, str]]:
 
 
 def container_log(container: str, lines: int) -> str:
+    """Return the last lines, without the end of very long ones. An app can write anything."""
     result = _run(["docker", "logs", "--tail", str(lines), container])
-    return printable(result.stdout + result.stderr)
+    text = printable(result.stdout + result.stderr)
+    return "\n".join(line[:MAX_LOG_LINE] for line in text.split("\n"))
 
 
 def app_logs(run_id: str, lines: int = 20, only: Container[str] | None = None) -> str:
@@ -562,7 +739,14 @@ def _has_our_name(names: str, run_id: str) -> bool:
 def cleanup(run_id: str) -> None:
     """Remove everything from one run, and nothing else."""
     folder = run_dir(run_id)
-    _remove_docker_objects(run_id)
+    try:
+        _remove_docker_objects(run_id)
+    except SandboxError:
+        # Then the folder has to stay, because it tells `clean` that this run is ours. But nothing
+        # in it: the recordings have sessions.
+        for path in folder.iterdir() if folder.exists() else []:
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+        raise
     if folder.exists():
         shutil.rmtree(folder)
 

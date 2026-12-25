@@ -28,11 +28,12 @@ The user answers one question and gets a report. By default, a browser in the sa
 5. Run the logged-out check while the session is still valid. Then sign up a second time, let that account look around, and run the check for other accounts. It needs both sessions, so it also comes before the logout.
 6. **After logout:** log out. Run the logout check.
 7. **As a stranger:** come back without the account, and try to log in with a few well-known logins.
-8. Print the report, save it, and remove everything.
+8. **Login by header:** ask for a few private pages without a login, with headers such as `Remote-User` and `X-Forwarded-For`.
+9. Print the report, save it, and remove everything.
 
 If the browser can't get in, say so and let the user do steps 3, 4 and 6 in their own browser. `--manual` does that from the start. Step 7 and the second account are then "not tested". In that mode they press Enter after each step and must use a private window: browsers share cookies between all ports on `127.0.0.1`, so cookies from their other apps would reach the sandbox and be recorded. Warn if the first request already has cookies. Over SSH, show the `ssh -L` command that brings the address to their own computer, instead of listening on another address (rule 5).
 
-Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result. The same goes for a run that tested nothing behind the start page, and for a run where a part of the app stopped with an error, also with a terminal.
+Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result. The same goes for an incomplete run — nothing behind the start page, a crashed part, `https://` addresses or internal container addresses (a name without a dot, or an IP) that didn't load, or a run that stopped early (time up, browser or proxy stopped, recording full, private pages packed twice) — also with a terminal.
 
 Not included: a web UI, replaying POST requests, linting compose files (other tools do that), CVE lookups.
 
@@ -82,17 +83,23 @@ src/unlatched/
   replay.py     send requests with, without and with old credentials
   classify.py   decide what a response means (pure functions)
   well_known.py the fixed list of addresses for check 6 (pure functions)
+  login_headers.py the fixed list of headers for check 7 (pure functions)
   compare.py    read an earlier report and compare with it (pure functions)
   report.py     terminal, Markdown and JSON output
+  help.py       the file to share when the automatic browser can't get in (pure functions)
 tests/
-  apps/leaky/      small app with one bug per check
-  apps/tight/      the same app done right
+  apps/leaky/      small app with bugs for checks 1 to 6
+  apps/tight/      the same app done right. In trusting.yml, it believes a login header;
+                   in https.yml (HTTPS=1), it only speaks HTTPS
+  apps/sealed/     small app that only speaks HTTPS, with a test-only self-signed certificate
   apps/awkward/    no bugs, but hard for a browser to use
   apps/setup/      no bugs, needs a setup first and then starts again. In secret.yml,
                    that setup asks for a secret from a file
   apps/lobby/      no bugs, wants a new password first and hides if you are logged in
   apps/homebound/  only works on its own address on localhost
-  apps/apart/      a page, and an API on another port
+  apps/apart/      a page, an API on another port, and two ports that the pages don't use
+  apps/homemade/   a tiny app built from a Dockerfile, with no `image:` line
+  apps/picky/      nobody can get in; repeats settings and input, for tests of help.py
   apps/tiny/       for the tests of the sandbox and the recorder
   data/            an earlier report on `leaky`, for the tests of `--compare`
 docs/plans/        ideas that were worked out first, and what became different
@@ -108,12 +115,15 @@ This network setup was tested on Docker 29.10 and works:
 
 - The app's networks are `internal: true` **and** use the driver option `com.docker.network.bridge.gateway_mode_ipv4: isolated`. `internal` alone is not enough: the app can still reach services on the host through the bridge address.
 - The proxy container joins the app's network plus a normal bridge network, and is the only one with a published port. It runs `mitmdump --mode reverse:http://<service>:<port> --set keep_host_header=true`.
-- **The proxy never trusts a name.** It is also on a normal network. If the app stops, Docker forgets its name, and a DNS server on the user's network can know their live app by that same name. So the proxy only asks our DNS server, like the app. For every request, the addon looks up the container itself, and only accepts an address inside the network of the app. It connects to exactly that address, and to nothing else. If anything is unclear, it doesn't connect. Look it up every time, because an app that starts again can get another address. `connection_strategy=lazy` keeps mitmproxy from connecting by name before that.
-- The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either. It opens the same `127.0.0.1` address as the user would and goes through the same proxy. Only an app that needs its own address on localhost gets that one instead (see below).
+- **The proxy never trusts a name.** It is also on a normal network. If the app stops, Docker forgets its name, and a DNS server on the user's network can know their live app by that same name. So the proxy only asks our DNS server, like the app. For every request, the addon looks up the container itself, and only accepts an address inside the network of the app. It connects to exactly that address, and to nothing else. If anything is unclear, it doesn't connect. Look it up every time, because an app that starts again can get another address. `connection_strategy=lazy` keeps mitmproxy from connecting by name before that, and an app with HTTPS from waiting for a silent connection. Set it only on the command line (`add_proxy`): the addon could only do that when mitmproxy already listens.
+- The automatic browser joins only the app's network, so the pages it opens can't reach the internet or the host either, and its pages can only open localhost (through our proxy), never a container directly. It asks our DNS server too (`--dns`), and `load_lookups` leaves those questions out. It opens the same `127.0.0.1` address as the user would and goes through the same proxy. Only an app that needs its own address on localhost gets that one instead (see below).
 - It may fill in and send forms, because it only ever talks to the sandbox. It never clicks on anything that looks like delete, and only logs out in step 6.
 - Our own port on `127.0.0.1` is a free one that isn't in the compose file, because the proxy sees by the port which part of the app you want.
 - Docker gives a new volume to root. If the app doesn't run as root, make its new volumes from this run writable, or it can't save anything.
-- Replays go through the same proxy with the header `X-Unlatched-Replay: 1`. The addon removes it before forwarding and doesn't record that request.
+- Replays go through the same proxy with `request_value(secret)` in `X-Unlatched-Replay`, and our answers carry the secret itself in `X-Unlatched-Answer` (never what we sent, so another program on the port can't echo it back; a missing or wrong answer stops the run). If there is no answer (including a proxy `502`), we check if our own proxy still runs (`check_proxy`). The automatic browser sends a different hash (`browser_value(secret)`) so it can't forge an answer either. The addon removes `X-Unlatched-Replay` before forwarding, strips `X-Unlatched-Answer` from the app's own responses, and doesn't record our own requests.
+- The proxy only answers requests whose `Host` header is `localhost`, `127.0.0.1` or `[::1]` (with any port, for `ssh -L`), and whose path starts with `/`.
+- Every container gets limits (`add_limits`: 3/4 of host memory, 2 GB max for the proxy, 8192 pids, 50 MB logs; 4096 pids for the automatic browser), and recordings stop at 100 MB (`MAX_RECORDING`). Starting the containers stops after 15 minutes (`START_TIMEOUT`), and testing stops after one hour (`TimeLimit`; time waiting for the user doesn't count).
+- `pull_images()` refuses to download an image whose registry is an IP address or any name in `/etc/hosts` that leads to this computer (such as `localhost:5000/app` or `ip6-localhost:5000/app`), because that can be a server on the user's network; the user has to pull it themselves first. A registry can still send Docker to another address to log in, as with every `docker pull`. Each service's image is listed in the changes before asking to continue.
 
 - A small DNS server runs in its own container, in the proxy image. It writes down every name that the app looks up, and always answers that the name doesn't exist. It is only on the app's network, never on a normal one: the proxy could do DNS too, but one mistake there would send the names to the internet.
 - Docker chooses the address of the DNS server, because a fixed one can be in use on the user's network. So start it first, and then put its address in `dns:` of all other containers. The proxy also gets the network of the app from it. Don't replace `resolv.conf` in a container: then they can't find each other anymore.
@@ -140,6 +150,7 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - Refuse keys that we can't read in the same way as Compose, such as a `!!binary` one. Otherwise it can see an `include` that we don't.
 - `--no-env-resolution` keeps service-level `env_file:` entries from being read. List them and ask for test values too.
 - Refuse a service that is named after an address, such as `172.17.0.1`, `127.1`, `2886795265` or `localhost`. Compose accepts those, but they don't lead to the container.
+- Refuse a service, `container_name` or network alias with the name of one of our own containers (`OUR_NAMES`), also with capitals. The browser finds our proxy by its name, and otherwise it could end up at the app without us recording it.
 - Refuse an `--env-file` that is the app's own `.env`, or one that is listed in `env_file`, because it holds real secrets (rule 3).
 
 **Building the sandbox version.** Copy only these service keys: `image`, `command`, `entrypoint`, `environment`, `expose`, `healthcheck`, `depends_on`, `working_dir`, `user`, `tmpfs`, `shm_size`, `ulimits`. Handle the rest like this:
@@ -150,21 +161,30 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 | `container_name` and network aliases | Dropped, but added as aliases on the sandbox network, because apps use them as hostnames (`DB_HOST=my_db`) |
 | Named or external volumes | New empty volumes |
 | Bind mount of a small regular file (up to 1 MB) inside the compose folder | Mounted from a copy, and listed before starting. Resolve symlinks first and refuse any that lead outside |
-| Bind mount of an env file (`.env`, `.env.*`, `*.env`, or anything listed in `env_file`) | Never copied, because it holds real secrets (rule 3). New empty volume, with a warning |
+| Bind mount of an env file (`.env`, `.env.*`, `.envrc`, `.env-prod`, `.env_live`, `*.env`, `env` — also with capitals — or anything listed in `env_file`) | Never copied, because it holds real secrets (rule 3). New empty volume, with a warning |
 | Any other bind mount | New empty volume, with a warning |
-| `docker.sock`, `privileged`, `cap_add`, `devices`, host network, PID or IPC | Dropped and listed in the report, because the user should know the app asks for them |
-| `build` without `image` | Stop with a clear message. We need a published image |
+| `docker.sock`, `privileged`, `cap_add`, `devices`, `device_cgroup_rules`, `use_api_socket`, `security_opt` that turns protection off (`unconfined`, `disable`), or host network, PID, IPC, UTS, `userns_mode` or `cgroup` | Dropped and listed in the report, because the user should know the app asks for them |
+| `build` without `image` | Never build (that runs app code with internet access). Look up `<project>-<service>` locally in `parse_compose()`, and pass its `sha256:...` id to Docker so it can never pull a stranger's image with that name from Docker Hub. List the name, date and `.env` warning; if missing, stop with `docker compose -f ... -p ... build`. The report shows `<project>-<service>` as the name and the id as the digest |
 | Any other key | Dropped and listed |
 
-**Addresses of the real app.** `environment` can contain the user's own address, such as `APP_URL=https://cloud.example.com`, and the app may then redirect the browser to the live app. Show these values before starting and ask for a replacement. The addon also blocks redirects to any other host and says so.
+**Addresses of the real app.** `environment` can contain the user's own address, such as `APP_URL=https://cloud.example.com`, and the app may then redirect the browser to the live app. Show these values before starting and ask for a replacement. The addon also blocks `Location` (only on redirect status codes: 301, 302, 303, 307, 308) and `Refresh` redirects to any other host and says so.
 
 **The app's own address on localhost.** Many compose files use an address such as `http://localhost:3000`. Some apps load everything from there, or refuse forms that come from another address. Then the automatic browser opens the app on that address: its container has a localhost of its own, and there the port leads to our proxy.
 
 - Never open that port on the user's machine. The live app can be on it, or a reverse proxy that would send strangers to the sandbox.
 - Look for the address on the start page first, and then in `environment`. Never follow a redirect to it from the host.
+- If the app speaks HTTPS itself, `https://` addresses on localhost (such as `https://localhost:8443`) count too. The automatic browser opens them as `http://` inside the sandbox and rewrites `<a href>` and `<form action>` links on those hosts to `http://` (`USE_HTTP` in `browser.py`). Scripts, pictures and requests loaded from a full `https://` address of the app itself can't load there, so the browser records them in `not_loaded`.
 - Replays use our `127.0.0.1` address with the `Host` header that the browser sent, and so do the `curl` commands in the report.
 - In someone's own browser this can't work. With `--manual`, suggest the address of the sandbox instead. If the app still uses its own one, warn and ask before the first step.
 - If the pages need a port that isn't in the compose file, say so in the error.
+
+**Apps that only speak HTTPS.** The proxy starts with plain HTTP. If a container answers with a `400`, a redirect to `https://`, or no answer, `addon.py` probes once whether TLS works there and switches that container to HTTPS.
+
+- Certificate verification is off (`ssl_insecure = True`), because apps make their own certificate. That is fine, because we don't need a certificate to know who answers: every connection, also the one that tries TLS, goes to an address that `find()` looked up and that is inside the network of the app. `server_connect` refuses all others.
+- The app still sees the name of its container in the handshake (SNI) and not its address, because it can choose its certificate or its page by that name.
+- Remember HTTPS by the name and port of a container. An app that starts again can get another address.
+- The browser and `curl` commands still use `http://`: the proxy rewrites `Origin` and `Referer` to `https://` going in, `Location` and `Access-Control-Allow-Origin` to `http://` coming out, strips `upgrade-insecure-requests` from `Content-Security-Policy` headers, and marks replay responses with `X-Unlatched-Https: 1`.
+- Ports `443` and `8443` (`HTTPS_PORTS`) are left out when choosing what to open only if the same service also has another web port, because they almost always serve the same pages. If another service has a web port, a person is asked which one to open; with `--yes` or without a terminal, if only one plain HTTP port is left, unlatched takes that one and says so. If the plain port redirects to HTTPS on another port, the error tells the user to choose that port with `--port`.
 
 **A code for the setup.** Some apps ask for a secret, token or code before anyone can do their setup. They save it in a file in their own container, and only their log says where. After the first look at the start page, `automatic.py` searches the logs for such a file, and gives the code to the automatic browser. With `--manual`, show the command that reads it.
 
@@ -183,7 +203,7 @@ env -i PATH="$PATH" HOME=<tmp> docker compose --env-file <file or /dev/null> \
 - A request to another part is recorded with its full address, such as `http://localhost:8000/notes`, because two parts can have the same path. The part that we open keeps the short one.
 - Don't record the question that a browser asks before some of these requests (`OPTIONS` with `Access-Control-Request-Method`). It isn't a request of the app.
 - A redirect from one part to another is only allowed for the automatic browser. In someone's own browser it stays blocked, because that port can be the live app.
-- The report lists every port that the pages didn't use as not tested.
+- For other web ports that the pages don't use, check 6 still takes a quick look at its 13 addresses (see check 6).
 
 Some apps won't start like this. Show the container logs and say which removed setting is the likely cause.
 
@@ -254,7 +274,7 @@ A page can ask for a login and still not check whose login it is. The second acc
 
 ### 6. Well-known addresses
 
-Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, but scanners ask every new server for them first. This is the only check that doesn't use recorded requests. Right after check 1, send one GET without a login to each of these. Do the same for every other part of the app that the pages use:
+Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, but scanners ask every new server for them first. This is the only check that doesn't use recorded requests. Right after check 1, send one GET without a login to each of these. Do the same for every other web port in the compose file (`other_ports()`):
 
 | Kind | Addresses | Result |
 |---|---|---|
@@ -264,24 +284,48 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 | A description of the API | `/openapi.json`, `/swagger.json`, `/api-docs` | Review |
 
 - A 200 alone is never enough. The answer must contain a text that only the real thing has, and must not be the login page or the page for an address that doesn't exist.
+- Ask each container port once, even if it is published twice or already used by the pages, with addresses such as `http://localhost:9090/metrics`. Only ports with a fixed published number count (`other_ports()`); the usual ports of databases and other ports in `NOT_A_WEBSITE`, UDP ports, and `HTTPS_PORTS` (`443`, `8443`) of a service that already publishes another web port are never asked.
+- The proxy switches to HTTPS on ports that need it, so HTTPS-only web ports are asked too. No answer, a 400 or a redirect to `https://` (for example to another port, or when the port wants a client certificate) still tells us nothing, because everything can still be open there. On a port where the pages got no other answer than that, never count it as closed, and if it is the first answer, skip the rest and list the port as not tested.
+- For ports that the pages don't use, this is only a quick look and not a test of that port. The report says which ports only got this quick look and points to `--service` and `--port`.
 - If the browser opened the address itself, leave it to check 1, so nothing is reported twice.
 - From `/.env`, report only the names of the settings, never a value.
 - The list is fixed and users can't add to it. An address gets in if it belongs to a tool or framework that many apps use, never because one app has it (rule 8).
 - Show it on its own line, and don't add it to the number of requests we tested. These are easy, and would make a run look more complete than it was.
+
+### 7. Login by header
+
+Some apps trust a reverse proxy in front of them to do the login, and believe a header such as `Remote-User` or `X-Forwarded-For`. At the very end of the run, ask up to 5 private pages from check 1 that had the canary (preferring pages where the canary isn't in the address), without a login or session headers:
+
+- First ask each page with no extra headers; skip it if the canary already comes back.
+- Send the 8 user/email headers (`Remote-User`, `X-Remote-User`, `X-Forwarded-User`, `X-Forwarded-Preferred-Username`, `X-Forwarded-Email`, `X-Auth-Request-User`, `X-Auth-Request-Email`, `X-WebAuth-User`) together for each name and email of the test account and for `admin` (no email headers for `admin`). With `--manual`, we don't know the account name, so only `admin` is tried.
+- Separately, send `X-Forwarded-For` and `X-Real-IP` set to `127.0.0.1`, because some apps refuse requests with untrusted place headers.
+- Only the canary (not just repeating the address) counts, and then it is **confirmed**. No review. If a group works on the first page, narrow it down to a single header if one is enough, and reuse that header on the rest.
+- Two separate findings and `--compare` checks: "Anyone can say that they are you" and "Anyone can pretend to be on this computer". With `--manual`, the name check says `not accepted for admin, the only name that we tried` and never marks an earlier finding "gone".
+- The list in `login_headers.py` is fixed and users can't add to it. A header gets in if it belongs to a proxy or login tool that many apps support, never because one app has it (rule 8). Pages that don't answer or return 429 don't count as tried. The account name is in the finding and its `curl` command (also from `--user`), because the command needs it.
 
 ## Report
 
 - Confirmed findings first, then review. Each has a plain title, why it matters in one or two sentences, and a `curl` command to reproduce it. One command can't fill in a form, so the findings of check 4 say what to do in a private window instead.
 - If a confirmed address has a long random code in it, say "anyone with the link" instead of "anyone". It stays confirmed.
 - If more was skipped than tested (writing requests and live connections, including Socket.IO polling), say that only a small part of the app was tested.
+- Other published ports that the pages didn't use go in `well_known_only_ports` if check 6 got an answer that it can use, and otherwise in `untested_ports` (`format` stays `2`).
+- If the app speaks HTTPS itself, say so (the sandbox handles HTTPS, so `curl` commands start with `http://`). Warn that the test is not complete if pages tried to load scripts, pictures or requests from a full `https://` address of the app or from an internal container address (a name without a dot, or an IP; list up to 3 of each; a public name with a dot that is also a compose alias only gives a warning), or for any reason in `not_complete` (time up, browser or proxy stopped, recording full, private pages packed twice). An error after the first results keeps the report, marked not complete. Warn too if every file upload failed, or if the browser had no time to open every page (`pages_left`; does not change the exit code). In JSON, these are `https`, `not_loaded`, `not_reached`, `not_complete`, `pages_left` and `uploads_failed` (`format` stays `2`).
 - Replace credentials with `<your-session-cookie>` or similar, in every output format.
 - Text from an app can have control characters that change the user's terminal. Use `printable` before showing it.
-- Save the report as `unlatched-report.md` and `unlatched-report.json` in this folder or the one from `--output`, readable only by the user. The JSON also has every tested address, the version of each image, and which check a finding comes from.
+- Save the report as `unlatched-report.md` and `unlatched-report.json` in this folder or the one from `--output`, readable only by the user. Always write a new file and put it in the place of the old one (`save_private`): an old file can be open for others, and a link can lead to any other file of the user. The JSON also has every tested address, the version of each image, and which check a finding comes from.
 - `--keep` leaves the sandbox running so the `curl` commands work. `unlatched clean` removes leftovers.
 - Show which other servers the app looked up, and which ones its pages load something from. This is information and never a finding: it doesn't change the exit code, and the text doesn't say that it is bad. Say what we can't see: servers with a fixed address, and what the app only does after a while. No lookups means "looked up no names during this test", never "contacts nobody".
 - If something is confirmed, tell the user to first look in the settings and the documentation if it is meant to be open, because confirmed doesn't mean that it is a mistake. If it isn't, they can report it privately to the project. Link to its security policy if known. Don't suggest a public issue.
-- Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed, tested nothing behind the start page, or a part of the app stopped with an error. A finding is never hidden by that: then it is `1`. With `--compare`, `1` means that something new was found.
+- Exit codes: `0` nothing found, `1` confirmed or review findings, `2` the tool failed or the test is not complete (nothing behind the start page, a part stopped with an error, `https://` or internal container addresses without a dot or with an IP didn't load, time was up, browser or proxy stopped, recording full, or private pages packed twice). A finding is never hidden by that: then it is `1` (an error after the first results keeps what we found, as not complete). If nobody reads the output anymore, it is always `2`, also with a finding. With `--compare`, `1` means that something new was found.
 - Recordings contain working sessions. Store them in a `0700` folder and delete them on cleanup.
+
+### Help file when the browser can't get in
+
+When the automatic browser can't get into an app (`CannotEnter`), save `unlatched-help.md` (`0600`) in the current folder or `--output`. It is never sent anywhere.
+
+- The file ends up in public places (GitHub issues, Discord), so `help.py` chooses what goes in, runs every text of the app through `Private`, and hides too much rather than too little.
+- Never include: passwords, logins, setup codes, compose or `--env-file` settings (also in capitals, shortened, inside longer words or in addresses), words from copied files, folder, project or container names, `x-` keys, private registry names, query values, or server and email addresses.
+- Only names of downloaded images from public registries (`PUBLIC_REGISTRIES`, such as Docker Hub and `ghcr.io`) are shown, and without values from `--env-file`. Self-built images from `build:` are written as `built with docker compose build`, and all other images (private registries, locally built images, or images whose name contains a value from `--env-file`) as `an image of your own`. Always tell the user to read the file before sharing, because we can't know about private text baked into a self-built image.
 
 ### Compare with an earlier report
 
@@ -291,16 +335,17 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - A finding is only **gone** if we asked for that address again and it was closed. Otherwise it is **not tested this time**. Never say that a problem is solved because the browser didn't come across the page.
 - A review that is confirmed now is new. The other way around is the same, because we already knew that the address is open.
 - Say which images changed since the earlier run. Compare their digest, because the name stays the same after an update.
-- If the earlier run didn't test the address of a new finding, say so: then it may not come from the update.
+- If the earlier run didn't test the address or the whole check of a new finding, say so: then it may not come from the update.
 - Raise `format` in the JSON when older reports can't be read the same way anymore. Refuse other formats with a clear message and exit code `2`, before anything starts.
 
 ## Testing
 
-- Every check needs both sides: it finds the bug in `leaky` and stays silent on `tight`. A false alarm is as serious as a missed bug.
+- Every check needs both sides: it finds the bug in `leaky` (or in `tight/trusting.yml` for check 7, because a new bug in `leaky` means the example on the website has to change too) and stays silent on `tight`. A false alarm is as serious as a missed bug.
 - `tight` includes the hard cases: 200 for unknown paths, a login page that returns 200, public pages, and responses that change on every request.
 - Sandbox tests prove that the app can't reach the internet, DNS or a service on the host, and that cleanup also works after Ctrl+C and after a crash.
-- Sandbox tests must also show where our own containers can go, not only the app. The proxy must send nothing to another app with the same name.
+- Sandbox tests must also show where our own containers can go, not only the app. The proxy must send nothing to another app with the same name, and with HTTPS not even a handshake.
 - Compose tests cover each row of the table above, including symlinks that lead outside the folder, a refused `include:` and addresses of the real app. For strange files, compare our reading with what Compose itself does.
+- `test_limits.py` covers slow patterns, container and recording limits, and the one-hour time limit.
 - If a test fails, fix the cause. Don't loosen a check or change the expected result without asking.
 
 ## Website and releases
@@ -309,6 +354,7 @@ Nobody clicks on `/metrics` or `/.git/config`, so the browser never sees them, b
 - The example on the website and the picture in the README come from one real run on `leaky`. The tests of `--compare` use a report from such a run too, `tests/data/leaky-report.json`. If that app gets a new bug, make all three again. Never type or change a report by hand.
 - Merging to `main` publishes the website at once, also for things that aren't on PyPI yet. So don't wait long with the release.
 - Change the version only in `pyproject.toml`, and then run `uv lock`. `--version` reads it from the installed package.
+- Release builds use locked build tools from the `build` group in `pyproject.toml` (`uv build --build-constraints ... --require-hashes`) in a `build` job of its own (no `uv sync` or `uv run`), while `test` runs in another job and `publish` waits for both. `release.yml` stops if the tag is not on `main`.
 - The steps for a release are in [CONTRIBUTING.md](CONTRIBUTING.md#make-a-release). Push the tag only after all checks passed on that commit on `main`, because a version on PyPI can never be replaced.
 
 ## Working style

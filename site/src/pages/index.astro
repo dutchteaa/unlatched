@@ -61,8 +61,8 @@ const steps = [
   },
   {
     name: 'Come back as a stranger',
-    text: 'It asks for every page again without the login, and tries if a second account can open your private pages.',
-    lines: /^(Asking|Trying to make|Trying to get in as)/,
+    text: 'It asks for every page again without the login, and tries if a second account or a forged header can open your private pages.',
+    lines: /^(Asking|Trying to make|Trying to get in (as|with))/,
   },
   {
     name: 'Log out, report, clean up',

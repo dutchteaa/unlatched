@@ -4,6 +4,7 @@ import contextlib
 import errno
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import platform
@@ -21,7 +22,9 @@ from pathlib import Path
 import httpx
 
 from unlatched import sandbox
+from unlatched.addon import browser_value
 from unlatched.compose import APP_NETWORK, LABEL, PROXY_PORT, PROXY_SERVICE
+from unlatched.replay import TIME_IS_UP, TimeLimit
 from unlatched.sandbox import SandboxError, run_dir
 
 SCRIPT = Path(__file__).with_name("browser.py")
@@ -61,6 +64,11 @@ COMMON_LOGINS = [
     ("admin", "password"),
     ("admin", "changeme"),
     ("admin@example.com", "changeme"),
+]
+PROXY_SETTINGS = [
+    name
+    for kind in ("HTTP", "HTTPS", "FTP", "ALL", "NO")
+    for name in (f"{kind}_PROXY", f"{kind}_PROXY".lower())
 ]
 
 
@@ -128,6 +136,7 @@ def logins_from_logs(logs: str) -> list[tuple[str, str]]:
     """Find the password that some apps make up at the first start and print in their log."""
     logins, user = [], "admin"
     for line in logs.splitlines():
+        line = line[:1000]  # the patterns below are slow with a very long line
         if named := re.search(r"\buser(?:name)?\b\W+(?:is\W+)?([\w.@-]+)", line, re.I):
             if not re.fullmatch("password|name", named[1], re.I):
                 user = named[1]
@@ -195,6 +204,19 @@ class StrangerCheck:
     no_sign_up: str = ""  # why a stranger didn't get one
 
 
+def proxy_address(run_id: str) -> str:
+    """Return the address of our proxy. Another container could have the same name."""
+    ours = ("--filter", f"label={LABEL}={run_id}")
+    service = ("--filter", f"label=com.docker.compose.service={PROXY_SERVICE}")
+    network = f'(index .NetworkSettings.Networks "unlatched-{run_id}_{APP_NETWORK}")'
+    try:
+        [container] = sandbox.docker("ps", "--quiet", *ours, *service).split()
+        address = sandbox.docker("inspect", "--format", f"{{{{{network}.IPAddress}}}}", container)
+        return str(ipaddress.IPv4Address(address))
+    except ValueError:
+        raise SandboxError("Can't find the proxy of the sandbox.") from None
+
+
 class AutomaticBrowser:
     """The browser container. Use it with `with`, and give it one command at a time."""
 
@@ -206,18 +228,25 @@ class AutomaticBrowser:
         *,
         own: str | None = None,
         places: Iterable[str] = (),
+        container_ports: dict[int, int] | None = None,
         login: tuple[str, str] | None = None,
         compose_logins: list[tuple[str, str]] | None = None,
+        limit: TimeLimit | None = None,
     ):
+        self.limit = limit or TimeLimit()
         self.name = f"unlatched-{run_id}-browser"
+        dns = sandbox.dns_address(run_id)
         self.config = {
             # This container has a localhost of its own, so there an app can have the address
             # that it needs. On this machine, the live app can be on that port.
             "address": own or f"127.0.0.1:{port}",
             "places": list(places),  # all other addresses on localhost that lead to the app
-            "proxy": PROXY_SERVICE,
+            "container_ports": container_ports or {},  # to name the right one if it can't get in
+            "proxy": proxy_address(run_id),
             "proxy_port": PROXY_PORT,
+            "network": str(dns.network),
             "canary": canary,
+            "not_recorded": browser_value(sandbox.secret(run_id)),
             "password": f"Unlatched-{secrets.token_hex(6)}-7",
             "given_logins": [login] if login else compose_logins or [],
             "only_given": login is not None,
@@ -229,10 +258,15 @@ class AutomaticBrowser:
             *("--label", f"{LABEL}={run_id}"),
             # Only the app's network: pages in this browser can't reach the internet or the host.
             *("--network", f"unlatched-{run_id}_{APP_NETWORK}"),
+            # Docker doesn't pass on questions from that network, but don't depend on that alone.
+            *("--dns", str(dns.ip), "--dns-search", "."),
             *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
             *("--memory", "2g", "--shm-size", "512m", "--pull", "never"),
+            *("--pids-limit", "4096"),  # programs and threads together
             *("--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp"),
             *("--env", "PYTHONPATH=/unlatched/packages"),
+            # Docker gives the proxy from the user's settings to every container that it starts.
+            *(part for name in PROXY_SETTINGS for part in ("--env", f"{name}=")),
             *("--volume", f"{SCRIPT}:/unlatched/browser.py:ro"),
             *("--volume", f"{packages}:/unlatched/packages:ro"),
             *(IMAGE, "python3", "/unlatched/browser.py"),
@@ -240,10 +274,15 @@ class AutomaticBrowser:
         # The user may need these, when they have to go on by hand.
         self.user = "unlatched or unlatched@example.com"
         self.password = self.config["password"]
+        self.names: list[str] = []  # what our account is called in the app
         self.log = run_dir(run_id) / "browser.log"
         self.answers: queue.Queue = queue.Queue()
+        self.steps: list[dict] = []  # what the browser did to get in, for the help file
         self.contacted: set[str] = set()  # other servers that the pages load something from
         self.asked: set[str] = set()  # the ones in `places` that the pages asked for
+        self.not_loaded: set[str] = set()  # what the pages asked for with https:// on our address
+        self.not_reached: set[str] = set()  # what they asked straight from a container
+        self.broken = ""  # why this browser is gone
 
     def __enter__(self):
         with self.log.open("w") as log:
@@ -273,28 +312,58 @@ class AutomaticBrowser:
         except subprocess.TimeoutExpired:
             self.process.kill()  # cleanup removes the container
 
+    def remove(self) -> None:
+        """Stop the browser right now, also in the middle of a command."""
+        with contextlib.suppress(SandboxError):
+            sandbox.docker("rm", "--force", "--volumes", self.name)
+        self.close()
+
     def do(self, command: str, timeout: float = 300, **values) -> dict:
-        """Run one command. The answer always has `ok`, and `why` if it did not work."""
+        """Run one command. The answer always has `ok`, and `why` if it did not work.
+
+        It has `broken` if that is our own problem, and not something that the app doesn't have.
+        """
+        if command == "start over":
+            self.steps.clear()
         answer = self._send({"do": command, **values}, timeout)
         self.contacted.update(answer.pop("contacted", []))
         self.asked.update(answer.pop("asked", []))
+        self.not_loaded.update(answer.pop("not_loaded", []))
+        self.not_reached.update(answer.pop("not_reached", []))
         # The app wanted a new password for this account, so it now has ours.
         self.user = answer.pop("changed", self.user)
+        self.names = answer.pop("names", self.names)
         return answer
 
     def _send(self, message: dict, timeout: float) -> dict:
+        if self.broken:
+            return {"ok": False, "why": self.broken, "broken": True}
         try:
             self.process.stdin.write(json.dumps(message) + "\n")
             self.process.stdin.flush()
-            line = self.answers.get(timeout=timeout)
-        except (OSError, queue.Empty):
+            line = self.answers.get(timeout=min(timeout, self.limit.left))
+        except queue.Empty:
+            # A late answer would look like the one to the next command. And this browser would
+            # still use the app, while we think that it is someone else.
+            if not self.limit.left:
+                self.limit.stop(TIME_IS_UP)
+            self.remove()
+            return self._gone("the automatic browser stopped, because it took too long")
+        except (OSError, ValueError):  # it is gone, or we stopped it ourselves
             line = ""
         if not line:
             details = self.log.read_text()[-500:].strip()
-            return {"ok": False, "why": f"the automatic browser stopped. {details}".strip()}
+            return self._gone(f"the automatic browser stopped. {details}".strip())
         return json.loads(line)
+
+    def _gone(self, why: str) -> dict:
+        self.broken = self.limit.why(why)
+        return {"ok": False, "why": self.broken, "broken": True}
 
     def _read(self) -> None:
         for line in self.process.stdout:
-            self.answers.put(line)
+            if line.startswith('{"step":'):
+                self.steps.append(json.loads(line)["step"])
+            else:
+                self.answers.put(line)
         self.answers.put("")

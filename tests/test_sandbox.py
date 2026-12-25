@@ -1,17 +1,25 @@
 """The isolation check and cleanup."""
 
 import contextlib
+import json
+import os
+import re
+import secrets
+import signal
 import socket
+import subprocess
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from ipaddress import IPv4Interface
+from threading import Thread, Timer
 from types import SimpleNamespace
 
 import pytest
 from conftest import docker, docker_objects
 
 from unlatched import sandbox
-from unlatched.compose import LABEL
+from unlatched.addon import request_value
+from unlatched.compose import LABEL, build_sandbox
 from unlatched.sandbox import SandboxError
 
 IPV4 = {"family": "inet", "local": "172.18.0.1"}
@@ -30,20 +38,219 @@ def test_any_other_address_on_the_bridge_is_a_problem(address):
     assert sandbox.reachable_addresses([LINK_LOCAL, address]) == [address["local"]]
 
 
+@pytest.fixture
+def hosts(monkeypatch, tmp_path):
+    file = tmp_path / "hosts"
+    file.write_text(
+        "127.0.0.1 localhost\n127.0.1.1\tmy-pc.lan my-pc # comment\n\nodd line\n"
+        "::1 localhost ip6-localhost\n0.0.0.0 Blocked.example.com\n192.168.1.5 nas\n"
+    )
+    monkeypatch.setattr(sandbox, "HOSTS", file)
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        *("127.0.0.1:5000/a:1", "localhost/a", "localhost:5000/a", "192.168.1.1/admin/restart"),
+        *("127.1:80/a", "0x7f.1/a", "[::1]:5000/a", "LOCALHOST:1/a", "LOCALHOST/a"),
+        *("localhost.localdomain/a", "a.localhost.localdomain:5000/a"),
+        # Names from the file with names of this computer. Docker takes one with capitals for a
+        # server, also without a port.
+        *("ip6-localhost:5000/a", "IP6-LOCALHOST/a", "my-pc:5000/a", "blocked.example.com/a"),
+    ],
+)
+def test_an_image_is_never_downloaded_from_an_address(monkeypatch, hosts, image):
+    # Docker would send requests there, and it can be a router or an app at home.
+    commands = []
+
+    def run(args, **options):
+        commands.append(args[1])
+        return SimpleNamespace(returncode=1 if args[1] == "image" else 0)
+
+    monkeypatch.setattr(sandbox, "_run", run)
+    with pytest.raises(SandboxError, match="docker pull"):
+        sandbox.pull_images([image])
+    assert "pull" not in commands
+    # If the user has it already, nobody has to be asked.
+    monkeypatch.setattr(sandbox, "has_image", lambda image: True)
+    sandbox.pull_images([image])
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        *("nginx", "nginx:1", "me/app:1", "ghcr.io/me/app", "nas.example.com:5000/app", "1/a"),
+        *("nas:5000/app", "comment:5000/app"),
+        "ip6-localhost/app",  # without a port, this is a name on Docker Hub
+    ],
+)
+def test_an_image_from_a_registry_with_a_name_is_downloaded(monkeypatch, hosts, image):
+    commands = []
+
+    def run(args, **options):
+        commands.append(args)
+        return SimpleNamespace(returncode=1 if args[1] == "image" else 0)
+
+    monkeypatch.setattr(sandbox, "_run", run)
+    sandbox.pull_images([image])
+    assert commands[-1] == ["docker", "pull", image]
+
+
+# --- Copies of the user's files ---------------------------------------------
+
+
+@pytest.fixture
+def checked(tmp_path):
+    """A small file of the user that was checked, and where its copy goes."""
+    folder = tmp_path / "app"
+    folder.mkdir()
+    (folder / "app.conf").write_text("fine")
+    project = {"services": {"web": {"image": "x", "volumes": [{"type": "bind"}]}}}
+    project["services"]["web"]["volumes"][0] |= {
+        "source": str(folder / "app.conf"),
+        "target": "/c",
+    }
+    run = {"run_id": "0123456789ab", "run_dir": tmp_path / "run"}
+    (tmp_path / "run").mkdir()
+    [copy] = build_sandbox(project, compose_dir=folder, **run).copies
+    return copy
+
+
+def test_the_file_that_was_checked_is_copied(checked):
+    # Only its text changed. That happens if a live app uses it too.
+    checked.source.write_text("still fine")
+    sandbox.copy_file(checked)
+    assert checked.target.read_text() == "still fine"
+
+
+@pytest.mark.parametrize("swap", ["link", "another file", "folder link", "too large", "gone"])
+def test_a_file_that_was_swapped_after_the_check_is_not_copied(checked, tmp_path, swap):
+    # The user answers a question in between, and images are downloaded.
+    secret = tmp_path / "secret"
+    secret.write_text("secret")
+    if swap == "too large":
+        checked.source.write_bytes(b"x" * (1024 * 1024 + 1))
+    elif swap == "folder link":
+        folder = checked.source.parent
+        folder.rename(tmp_path / "old")
+        (tmp_path / "other").mkdir()
+        (tmp_path / "other" / checked.source.name).write_text("secret")
+        folder.symlink_to(tmp_path / "other")
+    else:
+        checked.source.rename(tmp_path / "old")
+        if swap == "link":
+            checked.source.symlink_to(secret)
+        elif swap == "another file":
+            checked.source.write_text("secret")
+    with pytest.raises(SandboxError, match="app.conf.*start again"):
+        sandbox.copy_file(checked)
+    assert not checked.target.exists()
+
+
+# --- Commands ---------------------------------------------------------------
+
+
+def running(marker):
+    """Tell which programs have this text in their command."""
+    found = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True)
+    return found.stdout.split()
+
+
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="needs Linux, and stops pytest elsewhere")
+@pytest.mark.parametrize("how", ["timeout", "Ctrl+C"])
+def test_a_command_is_stopped_with_everything_that_it_started(how, monkeypatch):
+    # `docker compose` starts another program, and that one went on when we stopped the first.
+    seconds = f"60.{secrets.randbelow(10**9):09}"
+    command = ["sh", "-c", f"sleep {seconds} & sleep {seconds}"]
+    if how == "timeout":
+        with pytest.raises(SandboxError, match="too long"):
+            sandbox._run(command, timeout=1)
+    else:
+        Timer(1, os.kill, (os.getpid(), signal.SIGINT)).start()
+        with pytest.raises(KeyboardInterrupt):
+            sandbox._run(command)
+    time.sleep(0.2)
+    assert running(seconds) == []
+
+
+def test_a_command_can_answer_with_anything():
+    result = sandbox._run(["sh", "-c", r"printf 'a\377b'; echo no >&2; exit 3"])
+    assert (result.returncode, result.stdout, result.stderr) == (3, "a\ufffdb", "no\n")
+
+
+def test_starting_the_app_has_a_time_limit(monkeypatch, state_dir):
+    # A part of the app can wait for another one that never gets ready.
+    limits = {}
+
+    def run(args, *, timeout=None, **options):
+        limits[args[1], args[-1]] = timeout
+        return SimpleNamespace(returncode=0, stdout="x", stderr="")
+
+    monkeypatch.setattr(sandbox, "_run", run)
+    monkeypatch.setattr(sandbox, "dns_address", lambda run_id: IPv4Interface("172.18.0.2/16"))
+    monkeypatch.setattr(sandbox, "_make_volumes_writable", lambda run_id: None)
+    run_id = sandbox.new_run_id()
+    sandbox.create_run_dir(run_id)
+    names = (sandbox.PROXY_SERVICE, sandbox.DNS_SERVICE, "web")
+    services = {name: {"image": "x", "environment": {}} for name in names}
+    sandbox.start(run_id, {"services": services}, [])
+    # The proxy has the secret of this run, and all of them have limits.
+    written = json.loads((state_dir / run_id / "compose.json").read_text())["services"]
+    environment = written[sandbox.PROXY_SERVICE]["environment"]
+    assert environment["UNLATCHED_SECRET"] == sandbox.secret(run_id)
+    assert all(service["mem_limit"] for service in written.values())
+    ups = [limit for (command, _), limit in limits.items() if command == "compose"]
+    assert ups
+    assert all(limit and limit >= 600 for limit in ups)  # large apps can really need minutes
+
+
+def test_a_long_line_in_a_log_is_cut_off(monkeypatch):
+    # Everything that searches in a log gets slow with those.
+    log = SimpleNamespace(stdout="a" * 10**6 + "\nshort\n", stderr="b" * 10**6)
+    monkeypatch.setattr(sandbox, "_run", lambda args, **options: log)
+    lines = sandbox.container_log("x", 10).splitlines()
+    assert "short" in lines
+    assert max(map(len, lines)) <= 2000
+
+
+# --- Cleaning up ------------------------------------------------------------
+
+
+def test_the_recordings_go_also_if_docker_can_not_remove_everything(monkeypatch, state_dir):
+    # They have sessions in them, and maybe a password.
+    run_id = sandbox.new_run_id()
+    folder = sandbox.create_run_dir(run_id)
+    sandbox.recording_file(run_id).write_text("session=1")
+
+    def fails(run_id):
+        raise SandboxError("this container is stuck")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sandbox, "_remove_docker_objects", fails)
+        with pytest.raises(SandboxError, match="stuck"):
+            sandbox.cleanup(run_id)
+    assert not any(path.is_file() for path in folder.rglob("*"))
+    # We still have to know that this run is ours, to try again.
+    assert sandbox.leftover_runs() == [run_id]
+    monkeypatch.setattr(sandbox, "_remove_docker_objects", lambda run_id: None)
+    sandbox.cleanup(run_id)
+    assert sandbox.leftover_runs() == []
+
+
 @pytest.mark.parametrize("answer", ["/0", "172.18.0.2/0", "", "172.18.0.2/16172.19.0.2/16"])
 def test_nothing_starts_if_the_network_of_the_app_is_not_clear(monkeypatch, tmp_path, answer):
     # The proxy may connect to everything in that network, so it must never be too large.
     monkeypatch.setattr(sandbox, "lookups_file", lambda run_id: tmp_path)
     monkeypatch.setattr(sandbox, "docker", lambda *args: "abc" if args[0] == "ps" else answer)
     with pytest.raises(SandboxError, match="network"):
-        sandbox._dns_address("0123456789ab")
+        sandbox.dns_address("0123456789ab")
 
 
 def test_the_dns_server_tells_which_network_the_app_has(monkeypatch, tmp_path):
     monkeypatch.setattr(sandbox, "lookups_file", lambda run_id: tmp_path)
     answer = "172.18.0.2/16"
     monkeypatch.setattr(sandbox, "docker", lambda *args: "abc" if args[0] == "ps" else answer)
-    found = sandbox._dns_address("0123456789ab")
+    found = sandbox.dns_address("0123456789ab")
     assert (str(found.ip), str(found.network)) == ("172.18.0.2", "172.18.0.0/16")
 
 
@@ -230,6 +437,7 @@ def endless():
         def do_GET(self):
             self.send_response(200)
             self.send_header("Content-Encoding", self.server.encoding)
+            self.send_header("X-Unlatched-Answer", "s3cret")
             self.end_headers()
             end = time.monotonic() + 8
             with contextlib.suppress(OSError):
@@ -250,9 +458,97 @@ def endless():
     server.server_close()
 
 
+def test_every_run_has_a_secret_that_only_the_user_can_read(state_dir):
+    runs = [sandbox.new_run_id() for _ in range(2)]
+    for run in runs:
+        sandbox.create_run_dir(run)
+    first, second = map(sandbox.secret, runs)
+    assert first != second
+    assert re.fullmatch(r"[0-9a-f]{64}", first)
+    assert sandbox.secret(runs[0]) == first
+    [file] = [p for p in (state_dir / runs[0]).iterdir() if p.is_file()]
+    assert file.stat().st_mode & 0o777 == 0o600
+
+
+class Listener:
+    """Whatever has our port. It gives these answers, and the last one again and again."""
+
+    def __init__(self, *answers):
+        self.answers, self.seen = list(answers), []
+        listener = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                sent = self.headers.get("X-Unlatched-Replay")
+                listener.seen.append(sent)
+                more = len(listener.answers) > 1
+                status, headers = listener.answers.pop(0) if more else listener.answers[0]
+                self.send_response_only(status)
+                if headers == "everything back":
+                    headers = {**self.headers, "X-Unlatched-Answer": sent}
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+OURS = {"X-Unlatched-Answer": "s3cret"}
+NOT_YET = 502, {"Server": "mitmproxy 12.3.2"}
+
+
+@pytest.fixture
+def wait(monkeypatch):
+    monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
+    monkeypatch.setattr(sandbox, "_states", lambda run_id, name: ["running"])
+    servers = []
+
+    def _wait(*answers, timeout=10):
+        servers.append(Listener(*answers))
+        sandbox.wait_until_ready("0123456789ab", servers[-1].url, "web", timeout=timeout)
+        return servers[-1].seen
+
+    yield _wait
+    for each in servers:
+        each.server.shutdown()
+        each.server.server_close()
+
+
+@pytest.mark.parametrize("status", [200, 302, 401, 404, 500])
+def test_the_app_is_ready_with_the_first_answer_through_our_proxy(wait, status):
+    assert wait(NOT_YET, (503, OURS), (status, OURS)) == [request_value("s3cret")] * 3
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"X-Unlatched-Answer": "wrong"}, {"Server": "mitmproxy 12.3.2"}, "everything back"],
+)
+def test_another_program_on_our_port_is_never_the_app(wait, headers):
+    # If our proxy stops, its port is free for everyone.
+    with pytest.raises(SandboxError, match="another program"):
+        wait(NOT_YET, (200, headers))
+
+
+def test_we_can_see_if_our_own_proxy_still_runs(monkeypatch):
+    for states, runs in (["running"], True), (["exited"], False), (["dead"], False), ([], False):
+        monkeypatch.setattr(sandbox, "_states", lambda run_id, name, now=states: now)
+        assert sandbox.proxy_runs("0123456789ab") == runs
+
+
+def test_a_proxy_that_never_gets_an_answer_is_not_ready(wait):
+    with pytest.raises(SandboxError, match="did not answer"):
+        wait(NOT_YET, timeout=1)
+
+
 @pytest.mark.parametrize("encoding", ["identity", "gzip"])  # we don't unpack it either
 def test_a_start_page_that_never_ends_is_ready_at_once(endless, monkeypatch, encoding):
     endless.encoding = encoding
+    monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
     monkeypatch.setattr(sandbox, "_states", lambda run_id, name: ["running"])
     started = time.monotonic()
     sandbox.wait_until_ready("0123456789ab", f"http://127.0.0.1:{endless.server_port}", "web")

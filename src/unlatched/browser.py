@@ -5,6 +5,7 @@ JSON. It has never seen the app before, so everything here is a guess based on w
 most apps share. It only ever talks to the sandbox.
 """
 
+import ipaddress
 import json
 import re
 import secrets
@@ -14,7 +15,7 @@ import threading
 import time
 from contextlib import suppress
 from urllib.parse import unquote, urljoin, urlsplit
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener
 
 LOG_IN = re.compile(r"\b(log|sign)[ -]?(in|on)\b", re.I)
 SIGN_UP = re.compile(
@@ -70,8 +71,20 @@ const visible = e => {
   return box.width > 0 && box.height > 0 && e.checkVisibility({visibilityProperty: true});
 };
 """
+# Links with the full address of an app that speaks HTTPS. Our proxy does that, and we use http.
+USE_HTTP = """
+for (const [name, elements] of [["href", "a[href]"], ["action", "form[action]:not([action=''])"]]) {
+  for (const e of document.querySelectorAll(elements)) {
+    const address = URL.parse(e.getAttribute(name), document.baseURI);
+    if (address && address.protocol === "https:" && hosts.includes(address.host)) {
+      e.setAttribute(name, address.href.replace("https:", "http:"));
+    }
+  }
+}
+"""
 READ_CONTROLS = (
-    "els => {"
+    "(els, hosts) => {"
+    + USE_HTTP
     + VISIBLE
     + """
   return els.map((e, index) => ({
@@ -86,7 +99,8 @@ READ_CONTROLS = (
 }"""
 )
 READ_FIELDS = (
-    "els => {"
+    "(els, hosts) => {"
+    + USE_HTTP
     + VISIBLE
     + """
   return els.map((e, index) => ({
@@ -99,10 +113,40 @@ READ_FIELDS = (
       || /^(search|filter)/i.test(e.placeholder || ''),
     name: [e.name, e.id, e.placeholder, e.autocomplete, e.getAttribute('aria-label'),
       e.labels && e.labels[0] && e.labels[0].innerText].filter(Boolean).join(' '),
+    label: ((e.labels && e.labels[0] && e.labels[0].innerText) || e.getAttribute('aria-label')
+      || e.placeholder || e.name || '').trim(),
     options: e.tagName === 'SELECT' ? [...e.options].map(o => o.value) : [],
   }));
 }"""
 )
+
+# What a page says about the form that we just sent. The browser itself also has messages, such as
+# "Please fill out this field".
+READ_ERRORS = (
+    "() => {"
+    + VISIBLE
+    + """
+  const named = [...document.querySelectorAll(
+    "[role=alert], [aria-live=assertive], [class*=error i], [class*=invalid i], [class*=alert i]")];
+  // Only the innermost ones, because a whole page can have such a name too.
+  const texts = named.filter(e => visible(e) && !named.some(o => e !== o && e.contains(o)))
+    .map(e => e.innerText);
+  const wrong = [...document.querySelectorAll("input, textarea, select")]
+    .filter(e => visible(e) && !e.checkValidity()).map(e => e.validationMessage);
+  return [...new Set([...texts, ...wrong].map(text => (text || '').trim()).filter(Boolean))];
+}"""
+)
+
+
+# This container is on the network of the app, but a page may not use that. The browser of the user
+# can't do that either, and what goes around our proxy is not in the recording.
+ONLY_LOCALHOST = "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
+ARGUMENTS = ["--disable-dev-shm-usage", f"--host-resolver-rules={ONLY_LOCALHOST}"]
+
+
+def on_http(address: str) -> str:
+    """Return the same address without HTTPS."""
+    return re.sub(r"^(http|ws)s:", r"\1:", address, flags=re.I)
 
 
 def shape(address: str) -> str:
@@ -159,6 +203,7 @@ class Visitor:
         self.config = config
         self.base = f"http://{config['address']}"
         self.places = {self.base, *(f"http://{host}" for host in config["places"])}
+        self.container_ports = config["container_ports"]
         self.canary = config["canary"]
         self.password = config["password"]
         self.user = "unlatched"
@@ -176,15 +221,26 @@ class Visitor:
         self.contacted = set()  # other servers that the pages load something from
         self.asked = set()  # other addresses of the app that the pages ask for
         self.missing = set()  # the same, but these are not in the compose file
+        self.not_loaded = set()  # the same, but with https://, which doesn't work in the sandbox
+        self.not_reached = set()  # addresses of containers that the pages load something from
+        self.network = ipaddress.ip_network(config["network"])  # of all containers of the app
         self.last_change = 0.0
         self.context = self.new_context()
         self.page = self.context.new_page()
         self.old_labels = set()  # buttons that were there before we opened a dialog
         self.names = []  # account names that we may have signed up with
-        self.uploads = 0
+        self.uploads = self.failed_uploads = 0
         self.made = 0
         self.tried = set()
         self.deadline = 0.0
+
+    # The port inside the container for each published port, but not for the one that we open.
+    container_ports: dict[str, int] = {}
+    sent = ()  # the addresses that got the last form, and their status
+    pages_left = False  # True: there was no time to open every page
+    noting = False  # tell each step, for the file that people can share when we can't get in
+    https_port = None  # the one of those where the pages send us with https://
+    https = ()  # the addresses of the app, such as `localhost:8443`, where it speaks HTTPS itself
 
     def new_context(self, **options):
         context = self.browser.new_context(
@@ -197,13 +253,14 @@ class Visitor:
         context.set_default_timeout(4000)
         context.set_default_navigation_timeout(15000)
         context.on("page", self.on_page)
+        # Not for each page, because a new window can fail before we know that it is there.
+        context.on("requestfailed", self.on_failure)
         return context
 
     def on_page(self, page):
         page.on("request", self.on_request)
         page.on("response", self.on_response)
         page.on("requestfinished", self.on_answer)
-        page.on("requestfailed", self.on_failure)
         page.on("websocket", lambda socket: self.remember_server(socket.url))
         page.on("dialog", self.on_dialog)
         page.on("filechooser", lambda chooser: self.choose_files(chooser))
@@ -224,6 +281,12 @@ class Visitor:
     def on_response(self, response):
         if blocked := response.headers.get("x-unlatched-blocked"):
             self.remember_part(blocked)
+            self.remember_https_port(blocked)
+            with suppress(ValueError):  # an app can have broken links
+                if self.is_container(urlsplit(blocked).hostname):
+                    self.remember_server(blocked)
+        if self.noting and response.request.method not in ("GET", "HEAD", "OPTIONS"):
+            self.sent.append((response.url, response.status))
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
             self.on_answer(response.request)
@@ -233,17 +296,44 @@ class Visitor:
         # "csp" means that the app itself doesn't allow this, so no browser would send it.
         if "csp" not in (request.failure or "").lower():
             self.remember_server(request.url)
+            if request.url.startswith("https:") and request.is_navigation_request():
+                self.remember_https_port(request.url)
+
+    def remember_https_port(self, address: str):
+        """Many apps have a port that only sends everyone to another one, which speaks HTTPS."""
+        with suppress(ValueError):  # an app can have broken links
+            url = urlsplit(address)
+            if url.scheme == "https" and url.hostname in ("127.0.0.1", "localhost"):
+                port = self.container_ports.get(str(url.port or 443))
+                self.https_port = port or self.https_port
 
     def remember_server(self, address: str):
         url = urlsplit(address)
         if url.scheme in ("http", "https", "ws", "wss"):
+            # Without a name and password.
+            place = f"{url.scheme}://{url.netloc.rpartition('@')[2]}"
             if url.hostname not in (None, "127.0.0.1", "localhost"):
-                self.contacted.add(url.hostname)
+                if self.is_container(url.hostname):
+                    self.not_reached.add(place + url.path)
+                else:
+                    self.contacted.add(url.hostname)
             elif url.hostname and not self.is_ours(address):
-                # Without a name and password.
-                self.missing.add(f"{url.scheme}://{url.netloc.rpartition('@')[2]}")
+                if self.is_ours(on_http(address)):
+                    self.not_loaded.add(place + url.path)
+                else:
+                    self.missing.add(place)
+
+    def is_container(self, name: str) -> bool:
+        """Tell if this name or address leads to a container of the app.
+
+        Docker gives each one a few names, so ask it. Other names only go to our own DNS server.
+        """
+        with suppress(OSError, ValueError):
+            return ipaddress.ip_address(socket.gethostbyname(name)) in self.network
+        return False
 
     def remember_part(self, address: str):
+        address = on_http(address)
         if self.is_ours(address) and not (address + "/").startswith(self.base + "/"):
             self.asked.add(urlsplit(address).netloc.rpartition("@")[2].lower())
 
@@ -289,16 +379,55 @@ class Visitor:
 
     def open(self, address: str, page=None) -> bool:
         page = page or self.page
-        with suppress(Exception):
-            answer = page.goto(urljoin(self.base, address), wait_until="domcontentloaded")
+        answer, error = None, ""
+        try:
+            address = urljoin(self.base, address)
+            answer = page.goto(address, wait_until="domcontentloaded")
             # Some apps restart after their setup. The proxy answers 502 until they are back.
             while answer and answer.status in (502, 503) and self.patience > 0:
                 self.patience -= 1
                 page.wait_for_timeout(1000)
-                answer = page.goto(urljoin(self.base, address), wait_until="domcontentloaded")
+                answer = page.goto(address, wait_until="domcontentloaded")
             self.settle(page)
-            return True
-        return False
+        except Exception as problem:
+            error = re.search(r"net::\w+|$", str(problem))[0] or "it did not load"
+        if page == self.page:
+            status = answer and answer.status
+            blocked = answer and answer.headers.get("x-unlatched-blocked")
+            self.note(opened=address, status=status, blocked=blocked, error=error)
+        return not error
+
+    def note(self, **step):
+        """Tell what we just did. Not at the end, because then it is lost if this browser stops.
+
+        This has text of the app in it. help.py decides what a person may share.
+        """
+        if self.noting:
+            with suppress(Exception):
+                step = {key: value for key, value in step.items() if value is not None}
+                print(json.dumps({"step": {**step, "at": self.page.url}}), flush=True)
+
+    def lines(self) -> list[str]:
+        with suppress(Exception):
+            return self.page.locator("body").inner_text(timeout=1000).splitlines()
+        return []
+
+    def note_answer(self, pressed: str, before: list[str], **step):
+        """Tell what the app said about the form that we just sent."""
+        texts = []
+        with suppress(Exception):
+            texts = self.page.evaluate(READ_ERRORS)
+        # Without anything that looks like an error, it can be in whatever is new on the page.
+        texts = texts or [line for line in self.lines() if line.strip() and line not in before]
+        self.note(pressed=pressed, sent=self.sent, says=[t[:200] for t in texts[:3]], **step)
+
+    def label(self, control) -> str:
+        with suppress(Exception):
+            script = (
+                "e => (e.getAttribute('aria-label') || e.innerText || e.value || e.title).trim()"
+            )
+            return control.evaluate(script, timeout=1000)[:200]
+        return ""
 
     def controls(self, root=None):
         return self.read(CONTROLS, READ_CONTROLS, root)
@@ -310,7 +439,8 @@ class Visitor:
         """Read all matching elements at once, because asking them one by one is slow."""
         locator = (root or self.page).locator(selector)
         with suppress(Exception):
-            return [(info, locator.nth(info["index"])) for info in locator.evaluate_all(script)]
+            found = locator.evaluate_all(script, list(self.https))
+            return [(info, locator.nth(info["index"])) for info in found]
         return []
 
     def find(self, pattern, root=None, visible=True, avoid=None):
@@ -324,12 +454,21 @@ class Visitor:
                     return info, control
         return None
 
-    def click(self, control) -> bool:
+    def click(self, control, sends: bool = False) -> bool:
+        # After the click it can be gone.
+        label = self.label(control) if self.noting else ""
+        before, self.sent = self.lines() if self.noting else [], []
+        clicked = False
         with suppress(Exception):
             control.click()
             self.settle()
-            return True
-        return False
+            clicked = True
+        failed = None if clicked else True
+        if self.noting and sends:
+            self.note_answer(label, before, failed=failed)
+        else:
+            self.note(pressed=label, failed=failed)
+        return clicked
 
     def passwords(self, page=None) -> int:
         return len(self.password_fields(page))
@@ -362,7 +501,7 @@ class Visitor:
 
         With a user, this is a login page: also replace what is already in the fields.
         """
-        filled = 0
+        filled, done = 0, {}
         fields = self.fields(root)
         choices = [info for info, _ in fields if info["kind"] == "radio" and info["visible"]]
         # A setup can ask to choose something, such as a database, before you can go on.
@@ -377,18 +516,22 @@ class Visitor:
                 if info is first:
                     # Often the label is made to look like a button, on top of the real field.
                     field.evaluate("e => e.click()")
+                    done[info["index"]] = "chosen"
                 elif kind in ("checkbox", "radio"):
                     terms = re.search(r"agree|terms|accept|privacy|consent", name)
                     if not info["checked"] and (info["required"] or terms):
                         field.check(force=True)
+                        done[info["index"]] = "chosen"
                 elif kind == "select":
                     choices = [value for value in info["options"] if value]
                     if info["empty"] and choices:
                         field.select_option(choices[0])
+                        done[info["index"]] = "chosen"
                 elif kind == "editor":
                     if info["empty"]:
                         field.click()
                         self.page.keyboard.type(text)
+                        done[info["index"]] = "a text"
                         filled += 1
                 elif (
                     info["empty"]
@@ -400,12 +543,29 @@ class Visitor:
                         value = self.setup_code
                     if value is not None:
                         field.fill(value, timeout=1000)
+                        done[info["index"]] = self.kind_of_value(value, kind, user)
                         filled += 1
         # Some apps only check a field, or enable their button, after you leave it.
         with suppress(Exception):
             self.page.evaluate("document.activeElement && document.activeElement.blur()")
             self.page.wait_for_timeout(100)
+        self.note_fields([info for info, _ in fields], done)
         return filled
+
+    def note_fields(self, fields: list[dict], done: dict[int, str]):
+        """Tell what we did with each field. Never what we filled in."""
+        if self.noting:
+            seen = [info for info in fields if info["visible"]]
+            told = [(i["kind"], i["label"][:200], done.get(i["index"], "")) for i in seen]
+            self.note(filled=told)
+
+    def kind_of_value(self, value: str, kind: str, user: str | None) -> str:
+        if value == self.setup_code:
+            return "the setup code"
+        if kind == "password":
+            return "our password" if value == self.password else "the password of the account"
+        names = {user: "the name of the account", self.email: "our email", self.user: "our name"}
+        return names.get(value, "a text")
 
     def value_for(self, kind, name, text, user, password) -> str | None:
         if kind == "password":
@@ -431,10 +591,13 @@ class Visitor:
         button = self.send_button(root, sign_up=sign_up)
         button = button or self.send_button(self.page.locator("body"), outside=True)
         if button:
-            return self.click(button)
+            return self.click(button, sends=True)
+        before, self.sent = self.lines() if self.noting else [], []
         with suppress(Exception):
             self.page.keyboard.press("Enter")
             self.settle()
+            if self.noting:
+                self.note_answer("Enter", before)
             return True
         return False
 
@@ -477,10 +640,11 @@ class Visitor:
         self.open("/")
         return {"ok": True}
 
-    def start_over(self, address: str | None, setup_code: str) -> dict:
+    def start_over(self, address: str | None, setup_code: str, https: list[str]) -> dict:
         """Become a new visitor, and open the app on this address from now on, if there is one.
 
-        With a setup code, this is the visitor who may do the setup.
+        With a setup code, this is the visitor who may do the setup. `https` lists the addresses
+        where the app speaks HTTPS itself.
 
         A browser keeps files, and then only asks if they are still the same. After the first look
         it would not really load them anymore, and then they don't count as public.
@@ -490,6 +654,7 @@ class Visitor:
             self.config["address"] = address
             self.base = f"http://{address}"
         self.setup_code = setup_code
+        self.https = https
         self.context = self.new_context()
         self.page = self.context.new_page()
         self.waiting.clear()
@@ -499,7 +664,7 @@ class Visitor:
         """Open everything that is meant for people without an account."""
         self.deadline = time.monotonic() + 60
         if not self.open("/"):
-            return {"ok": False, "why": "the start page did not open"}
+            return self.explain("the start page did not open")
         title, start, public = self.page.title(), self.page.url, []
         setup = self.in_setup()
         for pattern in (LOG_IN, SIGN_UP):
@@ -548,8 +713,8 @@ class Visitor:
         if not self.open(landed or self.home) or self.wants_password():
             return False
         mine = self.look(self.page)
-        # The header keeps this visit out of the recording, because it is not ours.
-        stranger = self.new_context(extra_http_headers={"X-Unlatched-Replay": "1"})
+        stranger = self.new_context()
+        stranger.route("**/*", self.keep_out)
         try:
             page = stranger.new_page()
             self.open(landed or self.home, page)
@@ -567,6 +732,19 @@ class Visitor:
         finally:
             stranger.close()
 
+    def keep_out(self, route):
+        """Keep a request out of the recording, because this visit is not ours.
+
+        Only our proxy may see the header, or the app could hide its own requests with it. A
+        redirect takes it along, but the proxy blocks each one that leads somewhere else.
+        """
+        ours = {"X-Unlatched-Replay": self.config["not_recorded"]}
+        changes = {}
+        if self.is_ours(route.request.url):
+            changes["headers"] = {**route.request.headers, **ours}
+        with suppress(Exception):  # the page can be closed by now
+            route.continue_(**changes)
+
     def look(self, page) -> tuple[str, str]:
         with suppress(Exception):
             text = re.sub(r"[\d\s]+", " ", page.locator("body").inner_text())
@@ -575,9 +753,11 @@ class Visitor:
 
     def enter(self) -> dict:
         answer = self.find_a_way_in()
-        if not answer["ok"] and self.missing:
-            needs = ", ".join(sorted(self.missing))
-            answer["why"] += f". Its pages also need {needs}, which is not in the compose file"
+        if not answer["ok"]:
+            fields = self.fields() if self.noting else []
+            self.note(fields=[(i["kind"], i["label"][:200]) for i, _ in fields if i["visible"]])
+            answer = self.explain(answer["why"])
+        self.noting = not answer["ok"] and self.noting
         # The app itself can also have forms that ask for a code, and those would save this one.
         self.setup_code = ""
         if self.changed:
@@ -586,18 +766,43 @@ class Visitor:
                 answer["how"] += ", and chose a new password"
         return answer
 
+    def explain(self, why: str) -> dict:
+        """Add the addresses that didn't work, because one of those can be the reason."""
+        if port := self.https_port:
+            why += f". This port sends visitors to HTTPS on port {port}. "
+            return {
+                "ok": False,
+                "why": f"{why}Choose that one with --port {port}",
+                "other_port": True,
+            }
+        if self.missing:
+            needs = ", ".join(sorted(self.missing))
+            why += f". Its pages also need {needs}, which is not in the compose file"
+        if self.not_loaded:
+            why += f". It needs {min(self.not_loaded)}, and https:// doesn't work in the sandbox"
+            if not self.https:
+                why += ". If the app has another port for HTTPS, choose that one with --port"
+        if self.not_reached:
+            place = min(self.not_reached)
+            why += f". It needs {place}, and a browser normally can't reach a container"
+        return {"ok": False, "why": why}
+
     def find_a_way_in(self) -> dict:
         self.deadline = time.monotonic() + 180
         for user, password in self.given_logins:
+            self.note(tries="a login that we got, or that we found in the settings or the log")
             if self.log_in(user, password):
                 return {"ok": True, "how": f"logged in as {user}"}
         if self.only_given:
             return {"ok": False, "why": "the app did not accept this --user and --password"}
+        self.note(tries="a login that is already filled in")
         if self.use_filled_in_login():
             return {"ok": True, "how": "used the login that the app had already filled in"}
+        self.note(tries="signing up")
         if how := self.create_account():
             return {"ok": True, "how": how}
         for user, password in self.common_logins:
+            self.note(tries="a well-known login")
             if self.time_left() and self.log_in(user, password):
                 return {"ok": True, "how": f"logged in with the well-known login {user}/{password}"}
         if self.logged_in():
@@ -637,11 +842,22 @@ class Visitor:
         if not self.go_to_login():
             return False
         root = self.form_with_password()
-        secrets = [info for info, _ in self.fields(root) if info["kind"] == "password"]
+        fields = [info for info, _ in self.fields(root)]
+        secrets = [info for info in fields if info["kind"] == "password"]
         if not secrets or any(info["empty"] for info in secrets):
             return False
+        names = [info["value"] for info in fields if info["kind"] in ("text", "email")]
         self.send(root)
-        return self.got_in()
+        if not self.got_in():
+            return False
+        self.account = next(iter(names), None)
+        return True
+
+    account = None  # the name that we logged in with
+
+    def known_as(self) -> list[str]:
+        """Return the names that our account can have in the app, the most likely one first."""
+        return [name for name in dict.fromkeys([self.account, *self.names]) if name]
 
     def log_in(self, user: str, password: str) -> bool:
         if not self.go_to_login():
@@ -659,7 +875,10 @@ class Visitor:
         # With our own password, this account doesn't need a new one.
         if self.asks_new_password() and not asked and password != self.password:
             return self.change_password(user, password)
-        return self.got_in()
+        if not self.got_in():
+            return False
+        self.account = user
+        return True
 
     def password_fields(self, root=None) -> list:
         return [(i, f) for i, f in self.fields(root) if i["kind"] == "password" and i["visible"]]
@@ -684,6 +903,7 @@ class Visitor:
         for _, field in for_old[:1]:
             with suppress(Exception):
                 field.fill(old)
+                self.note(filled=[("password", "for the old password", "the old password")])
         known = len(self.names)
         self.fill_and_send(root)  # this fills in our own password in the fields that are left
         # Some apps want a new name too, and that one comes first here.
@@ -693,6 +913,7 @@ class Visitor:
             # The old one doesn't work anymore, and we need this one if we have to start over.
             self.changed = " or ".join(users)
             self.given_logins = [*logins, *self.given_logins]
+        self.account = users[0]
         # Some apps want you to log in again after this.
         return self.got_in() or any(self.log_in(*login) for login in logins)
 
@@ -733,7 +954,9 @@ class Visitor:
         self.fill(root, self.full_name)
         # Some apps choose the account name themselves. We need it to log in later.
         for info, _ in self.fields(root):
-            if info["value"] and re.search(r"user|login|nick|name|mail", info["name"], re.I):
+            if not info["value"] or info["kind"] == "password":
+                continue
+            if re.search(r"user|login|nick|name|mail", info["name"], re.I):
                 self.names.append(info["value"])
         if not self.send(root, sign_up=True):
             self.clear_the_way()  # a message can cover the button
@@ -796,7 +1019,9 @@ class Visitor:
         seen = self.visit_pages([self.start], create=True, limit=25)
         # Once more, because the lists now show what we made.
         self.visit_pages([self.start, *seen], create=False, limit=60)
-        return {"ok": True, "pages": len(seen), "made": self.made, "uploads": self.uploads}
+        counts = {"uploads": self.uploads, "failed_uploads": self.failed_uploads}
+        counts["pages_left"] = self.pages_left
+        return {"ok": True, "pages": len(seen), "made": self.made, **counts}
 
     def clear_the_way(self):
         """Close welcome messages and finish or skip an introduction."""
@@ -825,6 +1050,8 @@ class Visitor:
             if create:
                 self.create_things(address)
             queue += [link for link in self.links() if link not in seen]
+        if not self.time_left() and any(link not in seen for link in queue):
+            self.pages_left = True
         return seen
 
     def links(self) -> list[str]:
@@ -924,7 +1151,9 @@ class Visitor:
 
     def canary_file(self, picture: bool) -> dict:
         kind = "png" if picture else "txt"
-        with urlopen(f"{self.base}/__unlatched__/canary.{kind}", timeout=10) as response:
+        # Not through a proxy, because Docker can put one in here from the settings of the user.
+        address = f"{self.base}/__unlatched__/canary.{kind}"
+        with build_opener(ProxyHandler({})).open(address, timeout=10) as response:
             content = response.read()
         mime = "image/png" if picture else "text/plain"
         return {"name": f"{self.canary}.{kind}", "mimeType": mime, "buffer": content}
@@ -933,17 +1162,25 @@ class Visitor:
         for info, field in self.fields(root):
             if info["kind"] == "file":
                 only_pictures = "image" in info["accept"] or "png" in info["accept"]
-                with suppress(Exception):
-                    field.set_input_files(self.canary_file(picture or only_pictures))
-                    self.uploads += 1
+                if self.upload(field.set_input_files, picture or only_pictures):
                     self.settle()
 
     def choose_files(self, chooser):
         """Answer the window that a button such as "Upload" opens."""
+        accept = ""
         with suppress(Exception):
             accept = chooser.element.get_attribute("accept") or ""
-            chooser.set_files(self.canary_file("image" in accept or "png" in accept))
-            self.uploads += 1
+        self.upload(chooser.set_files, "image" in accept or "png" in accept)
+
+    def upload(self, choose, picture: bool) -> bool:
+        """Choose our file. Count what fails, because without any upload a leak can stay hidden."""
+        try:
+            choose(self.canary_file(picture))
+        except Exception:
+            self.failed_uploads += 1
+            return False
+        self.uploads += 1
+        return True
 
     # --- Getting out --------------------------------------------------------
 
@@ -995,6 +1232,8 @@ class Visitor:
         other.password = f"Unlatched-{secrets.token_hex(6)}-8"
         other.taken = {self.user, self.email, self.full_name, *self.names}
         other.endless, other.contacted = self.endless, self.contacted
+        other.https, other.not_loaded = self.https, self.not_loaded
+        other.not_reached = self.not_reached
         other.deadline = time.monotonic() + 90
         return other
 
@@ -1074,8 +1313,9 @@ def main():
     config = json.loads(sys.stdin.readline())
     forward_all(config["address"], config["places"], (config["proxy"], config["proxy_port"]))
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(args=["--disable-dev-shm-usage"])
+        browser = playwright.chromium.launch(args=ARGUMENTS)
         visitor = Visitor(browser, config)
+        visitor.noting = True
         commands = {
             "first look": visitor.first_look,
             "start over": visitor.start_over,
@@ -1094,9 +1334,13 @@ def main():
             try:
                 answer = commands[values.pop("do")](**values)
             except Exception as error:
-                answer = {"ok": False, "why": f"the automatic browser failed: {error}"}
+                why = f"the automatic browser failed: {error}"
+                answer = {"ok": False, "why": why, "broken": True}
             answer["contacted"] = sorted(visitor.contacted)
             answer["asked"] = sorted(visitor.asked)
+            answer["not_loaded"] = sorted(visitor.not_loaded)
+            answer["not_reached"] = sorted(visitor.not_reached)
+            answer["names"] = visitor.known_as()
             print(json.dumps(answer), flush=True)
 
 

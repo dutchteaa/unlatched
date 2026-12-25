@@ -1,0 +1,14 @@
+# The same app, but it only speaks HTTPS, with a certificate that nobody knows.
+services:
+  notes:
+    image: python:3-alpine
+    command: ["python3", "/srv/server.py"]
+    environment:
+      LEAKY: "0"
+      HTTPS: "1"
+      APP_URL: https://localhost:8443
+    ports: ["8443:8443"]
+    volumes:
+      - ./server.py:/srv/server.py:ro
+      - ./test-only-cert.pem:/srv/test-only-cert.pem:ro
+      - ./test-only-key.pem:/srv/test-only-key.pem:ro

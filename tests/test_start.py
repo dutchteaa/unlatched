@@ -1,15 +1,19 @@
 """Start a real app and try to get out of the sandbox."""
 
 import json
+import re
 import socket
 import subprocess
 from contextlib import contextmanager
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 
 import httpx
 import pytest
 from conftest import TINY, container, docker, eventually, start
 
 from unlatched import sandbox
+from unlatched.addon import request_value
 from unlatched.compose import LABEL, Change
 from unlatched.record import load_lookups
 from unlatched.sandbox import SandboxError
@@ -59,8 +63,9 @@ def test_containers_find_each_other_by_their_old_names(tiny):
 
 
 def test_the_app_sees_the_address_the_browser_uses(tiny):
-    _, url = tiny
-    headers = httpx.get(f"{url}/headers", headers={"X-Unlatched-Replay": "1"}).json()
+    run_id, url = tiny
+    ours = {"X-Unlatched-Replay": request_value(sandbox.secret(run_id))}
+    headers = httpx.get(f"{url}/headers", headers=ours).json()
     assert headers["Host"] == url.removeprefix("http://")
     assert "x-unlatched-replay" not in {name.lower() for name in headers}
 
@@ -96,9 +101,11 @@ def test_a_redirect_inside_the_app_works(tiny):
 
 def test_a_replay_sees_the_original_redirect(tiny):
     # Replays don't follow redirects, and the checks need to know that the app sent one.
-    _, url = tiny
-    response = httpx.get(f"{url}/elsewhere", headers={"X-Unlatched-Replay": "1"})
+    run_id, url = tiny
+    ours = {"X-Unlatched-Replay": request_value(sandbox.secret(run_id))}
+    response = httpx.get(f"{url}/elsewhere", headers=ours)
     assert response.status_code == 302
+    assert response.headers["X-Unlatched-Answer"] == sandbox.secret(run_id)
 
 
 # --- The app can't get out --------------------------------------------------
@@ -228,6 +235,48 @@ def test_the_app_can_not_use_our_proxy_as_a_way_out(tiny, request_text):
         with pytest.raises(TimeoutError):
             server.accept()
     assert answer.startswith("b'"), answer
+
+
+def test_a_website_can_not_use_the_app_through_its_own_name(tiny):
+    _, url = tiny
+    for host in ("evil.example", "evil.example:80", "unlatched-proxy:8080"):
+        answer = httpx.get(url, headers={"Host": host})
+        assert answer.status_code == 403
+        assert "hello from tiny" not in answer.text
+    # Through `ssh -L`, the port can be another one.
+    assert httpx.get(url, headers={"Host": "localhost:1"}).status_code == 200
+
+
+def test_our_own_containers_have_no_power(tiny):
+    status = "print(open('/proc/1/status').read().replace(chr(10), '|'))"
+    for service in ("unlatched-proxy", "unlatched-dns"):
+        found = python_in(container(tiny[0], service), status)
+        assert re.search(r"\|CapEff:\s0+\|", found)
+        assert re.search(r"\|NoNewPrivs:\s1\|", found)
+
+
+def test_every_container_has_limits(tiny):
+    form = "{{.HostConfig.Memory}} {{.HostConfig.PidsLimit}} {{json .HostConfig.LogConfig}}"
+    for service in ("web", "cache", "unlatched-proxy", "unlatched-dns"):
+        memory, programs, log = docker("inspect", "-f", form, container(tiny[0], service)).split()
+        assert int(memory) > 0
+        assert int(programs) > 0
+        assert json.loads(log)["Config"]["max-size"]
+
+
+def test_we_notice_that_our_proxy_stopped(run_id, tmp_path):
+    url = start(run_id, web_server(tmp_path, "exec python3 -m http.server 8000"))
+    docker("kill", container(run_id, "unlatched-proxy"))
+    port = int(url.rpartition(":")[2])
+    # Its port is free now, and this could be any program of the user.
+    other = ThreadingHTTPServer(("127.0.0.1", port), SimpleHTTPRequestHandler)
+    Thread(target=other.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(SandboxError, match="another program"):
+            sandbox.wait_until_ready(run_id, url, "web", timeout=20)
+    finally:
+        other.shutdown()
+        other.server_close()
 
 
 def web_server(tmp_path, command):

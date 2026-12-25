@@ -25,13 +25,25 @@ It can only recognise pages with the test text in them. It also doesn't test if 
 
 The browser clicks around, but it can miss a page. It also never clicks on anything that looks like delete. If an important part of the app is missing, use the app yourself with [`--manual`](../options/#--manual).
 
-There is one exception. unlatched also asks for 13 addresses that scanners try on every new server, because no page links to them: `/.git/config`, `/.git/HEAD`, `/.env`, `/metrics`, `/debug/vars`, `/server-status`, `/actuator`, `/actuator/env`, `/debug/pprof/`, `/phpinfo.php`, `/openapi.json`, `/swagger.json` and `/api-docs`. You can't add your own. Many apps have numbers for monitoring on another port, and unlatched only asks the ports that the pages use.
+There is one exception. unlatched also asks for 13 addresses that scanners try on every new server, because no page links to them: `/.git/config`, `/.git/HEAD`, `/.env`, `/metrics`, `/debug/vars`, `/server-status`, `/actuator`, `/actuator/env`, `/debug/pprof/`, `/phpinfo.php`, `/openapi.json`, `/swagger.json` and `/api-docs`. You can't add your own. It asks for them on the other web ports in the compose file too.
 
 ## Other ports
 
-Some compose files open more than one port, such as a page to manage the database. unlatched opens one of them per run. If its pages use another port, such as an API, that part is tested too. The report names the ports that were not tested. Test another web page with [`--service` and `--port`](../options/#--service-and---port).
+Some compose files open more than one port, such as a page to manage the database or numbers for monitoring. unlatched opens one of them per run, and prefers a plain HTTP port over `443` or `8443` when the same service has both. If its pages use another port, such as an API, that part is tested too.
+
+On the other web ports, unlatched only takes a quick look at the 13 fixed addresses above, which is not a test of that port. That includes ports that only speak HTTPS. The usual ports of databases and other ports that are not a website are not asked, and ports `443` and `8443` are skipped if the same service also publishes another web port. A port without a fixed number in the compose file, such as `ports: ["9090"]`, is not asked either.
+
+The report says which ports only got this quick look and which were not tested. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port).
 
 Pages can only use another port if they ask for it on `localhost` or `127.0.0.1`, and if the port is in the compose file. An app in two parts that each have their own real address, such as `app.example.com` and `api.example.com`, can't be tested yet. With [`--manual`](../options/#--manual), the pages can't use another port at all.
+
+## Apps that speak HTTPS
+
+unlatched can test apps that only speak HTTPS, even with a self-signed certificate. A few things still don't work:
+
+- Scripts, pictures or requests that a page loads from a full `https://` address of the app itself. The report lists them and warns that the test is not complete.
+- Apps that only speak HTTP/2, or that ask visitors for a client certificate of their own.
+- An app that starts in plain HTTP and only switches to HTTPS after its setup.
 
 ## Everything the app contacts
 
@@ -40,6 +52,10 @@ The report shows which names the app looked up during the test. It misses server
 ## Weak passwords
 
 unlatched only tries a few logins that many apps start with, such as `admin / admin`. It doesn't guess passwords.
+
+## Login by header
+
+unlatched tries 10 fixed headers, such as `Remote-User` and `X-Forwarded-For`, on up to 5 private pages that have our test text on them. You can't add your own, so an app that only listens to another header name won't show up. With [`--manual`](../options/#--manual), unlatched doesn't know the name of your account and only tries `admin`. If an app blocks our address after the wrong logins earlier in the run, this check can look like "not accepted" even when a header would work.
 
 ## Known vulnerabilities
 

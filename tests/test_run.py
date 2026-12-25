@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import signal
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -10,6 +11,8 @@ import pytest
 from conftest import TINY, FakePerson, docker_objects, eventually
 
 from unlatched import run, sandbox
+from unlatched.cli import _stoppable
+from unlatched.compose import ComposeError, RealAddress, one_line
 from unlatched.run import Options, run_app
 from unlatched.sandbox import Parsed, SandboxError
 
@@ -30,6 +33,10 @@ class Fails(FakePerson):
         super().show(text)
 
 
+def parts(own):
+    return SimpleNamespace(own=own, link=lambda host: f"http://{host}")
+
+
 @pytest.fixture
 def docker_calls(monkeypatch, tmp_path):
     """A run without Docker. Remembers when it makes and removes something."""
@@ -48,10 +55,9 @@ def docker_calls(monkeypatch, tmp_path):
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "a log")
     monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
     monkeypatch.setattr(run, "ignore_signals", lambda: None)
-    parts = SimpleNamespace(own="localhost:3000")
-    monkeypatch.setattr(run, "Parts", lambda *args: parts)
+    monkeypatch.setattr(run, "Parts", lambda *args: parts("localhost:3000"))
 
-    def test(person, *_):
+    def test(person, *_, **__):
         def use_it(*_):
             person.show("the report")
             return "report"
@@ -73,7 +79,7 @@ def fails(*args):
 def test_no_message_that_fails_can_stop_the_cleanup(
     docker_calls, monkeypatch, keep, starts, own, error, forever
 ):
-    monkeypatch.setattr(run, "Parts", lambda *args: SimpleNamespace(own=own))
+    monkeypatch.setattr(run, "Parts", lambda *args: parts(own))
     if not starts:
         monkeypatch.setattr(sandbox, "start", fails)
     moment, failed_after_start = 0, 0
@@ -150,3 +156,83 @@ def test_a_terminal_that_closes_leaves_nothing_behind(state_dir, kind, moment):
             os.close(ours)
         if run_id:
             sandbox.cleanup(run_id)
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_a_cleanup_that_fails_does_not_hide_a_finished_report(docker_calls, monkeypatch, starts):
+    def cleanup(run_id):
+        raise SandboxError("Docker is busy")
+
+    monkeypatch.setattr(sandbox, "cleanup", cleanup)
+    person = FakePerson(interactive=False)
+    if starts:
+        assert run_app(TINY, person) == "report"
+        assert "Could not remove everything: Docker is busy" in person.screen
+        assert "unlatched clean " in person.screen
+    else:
+        monkeypatch.setattr(sandbox, "start", fails)
+        with pytest.raises(SandboxError):
+            run_app(TINY, person)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not have these signals")
+@pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"])
+def test_every_way_to_stop_from_the_keyboard_cleans_up_first(name):
+    with pytest.raises(KeyboardInterrupt), _stoppable():
+        os.kill(os.getpid(), getattr(signal, name))
+
+
+def test_a_setting_is_shown_on_one_line_but_keeps_its_real_name():
+    name = "APP_URL\n  web  OTHER"
+    addresses = [RealAddress("web", name, "https://cloud.example.com", "http://127.0.0.1:4000")]
+    person = FakePerson()
+    run._show_replacements(person, addresses)
+    assert run._ask_replacements(person, addresses) == {("web", name): "http://127.0.0.1:4000"}
+    assert person.screen.count("  web  APP_URL web OTHER") == 2
+    assert name not in person.screen
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [("a\n  b\tc", "a b c"), ("a\x1b[31mb\x07", "a[31mb"), ("pay\u200bpal\u202e", "paypal")],
+)
+def test_text_is_on_one_line_everywhere(text, shown):
+    from unlatched import compose, help, report
+
+    assert one_line(text) == shown
+    assert help.one_line is report.one_line is compose.one_line
+
+
+PORTS = {
+    "app": {"ports": [{"published": "3000", "target": 3000}]},
+    "front": {"ports": [{"published": "443", "target": 443}]},
+}
+
+
+def test_a_script_gets_the_only_port_with_plain_http():
+    person = FakePerson(interactive=False)
+    assert run._choose_entry(person, {"services": PORTS}, Options()) == ("app", 3000)
+    # It can be the wrong one, so say what the others are.
+    assert "front on port 443" in person.screen and "--service" in person.screen
+    two = {**PORTS, "admin": {"ports": [{"published": "8080", "target": 8080}]}}
+    with pytest.raises(ComposeError, match="Can't tell which part"):
+        run._choose_entry(person, {"services": two}, Options())
+
+
+def test_a_person_still_chooses_if_the_app_can_be_the_one_with_https():
+    person = FakePerson(answers=["2"])
+    assert run._choose_entry(person, {"services": PORTS}, Options()) == ("front", 443)
+
+
+def test_the_last_messages_need_no_answer_from_the_app(monkeypatch):
+    # With --keep, they come after the report. An error there would lose it.
+    monkeypatch.setattr(sandbox, "secret", lambda run_id: "s3cret")
+    monkeypatch.setattr(run, "find_own_address", lambda *args: "localhost:3000")
+    parts = run.Parts("0123456789ab", 4000, {"services": PORTS}, ("app", 3000), "")
+    answer = SimpleNamespace(header=lambda name: "1")
+    monkeypatch.setattr(parts.replayer, "get", lambda *args: answer)
+    assert "localhost:3000" in parts.https()
+    parts.replayer.limit.stop("the proxy stopped")
+    parts.replayer.limit.error = SandboxError("gone")
+    monkeypatch.undo()
+    assert parts.link("localhost:3000") == "https://localhost:3000"

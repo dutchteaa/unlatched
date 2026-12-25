@@ -115,6 +115,15 @@ def test_the_questions_of_our_own_containers_are_left_out(tmp_path):
     assert load(tmp_path, *ours, entry("a.example.org")) == {"web": ["a.example.org"]}
 
 
+def test_the_questions_of_the_automatic_browser_are_left_out(tmp_path):
+    # The report has another line for what the pages load.
+    browser = {"name": "cdn.example.org", "who": f"unlatched-{RUN}-browser.unlatched-{RUN}_app"}
+    # A service of the app can have the same name.
+    assert load(tmp_path, browser, entry("a.example.org", "browser")) == {
+        "browser": ["a.example.org"]
+    }
+
+
 def test_an_unknown_container_is_not_hidden(tmp_path):
     found = load(tmp_path, {"name": "a.example.org", "who": "172.18.0.9"})
     assert found == {"another container": ["a.example.org"]}

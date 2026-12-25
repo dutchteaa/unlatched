@@ -10,9 +10,10 @@ import os
 import re
 import socket
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from ipaddress import IPv4Interface
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -22,6 +23,9 @@ OUTSIDE_NETWORK = "outside"
 PROXY_SERVICE = "unlatched-proxy"
 PROXY_PORT = 8080
 DNS_SERVICE = "unlatched-dns"
+# If the app answers to one of these, our own containers can end up there by mistake. DNS doesn't
+# see capitals. The long ones are what Docker calls the containers of a run, such as the browser.
+OUR_NAMES = re.compile(rf"({PROXY_SERVICE}|{DNS_SERVICE}|unlatched-[0-9a-f]{{12}}-.*)", re.I)
 RECORDING_NAME = "requests.jsonl"
 LOOKUPS_NAME = "lookups.jsonl"
 COPIES_NAME = "files"
@@ -30,9 +34,12 @@ PROXY_IMAGE = (
     "mitmproxy/mitmproxy@sha256:1287b9c8624fb66542863408db36775f990404ad3963df85557ad430057e7687"
 )
 MAX_FILE_SIZE = 1024 * 1024
-# Mail, SSH, DNS, HTTPS (we talk plain HTTP to the app), message queues and databases.
-NOT_A_WEBSITE = {21, 22, 25, 53, 143, 443, 465, 587, 993, 1433, 1883, 2222, 3306, 5432, 5672}
-NOT_A_WEBSITE |= {6379, 8443, 8883, 9092, 11211, 27017}
+PROXY_MEMORY = 2 * 1024**3
+# Mail, SSH, DNS, message queues and databases.
+NOT_A_WEBSITE = {21, 22, 25, 53, 143, 465, 587, 993, 1433, 1883, 2222, 3306, 5432, 5672, 6379}
+NOT_A_WEBSITE |= {8883, 9092, 11211, 27017}
+# Next to another web port of the same service, these almost always have the same pages.
+HTTPS_PORTS = {443, 8443}
 
 # `internal` alone still lets the app reach services on the host through the bridge address.
 ISOLATED_NETWORK = {
@@ -59,8 +66,8 @@ COPIED_KEYS = (
 )
 # These get their own handling below, so they are not reported as "any other key".
 HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file")
-HOST_POWER_KEYS = ("privileged", "cap_add", "devices")
-HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc")
+HOST_POWER_KEYS = ("privileged", "cap_add", "devices", "device_cgroup_rules", "use_api_socket")
+HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
 
 
 class ComposeError(Exception):
@@ -82,14 +89,23 @@ class Change:
 class FileCopy:
     source: Path
     target: Path
+    identity: tuple[int, int]  # of the file that we checked, because the name can get another one
 
 
 @dataclass(frozen=True)
 class RealAddress:
     service: str
     key: str
-    value: str
+    value: str  # only to show it
     suggestion: str
+
+
+@dataclass(frozen=True)
+class BuiltImage:
+    """A local image that the user built for a service without an `image:` line."""
+
+    name: str  # `<project>-<service>`, for the report
+    date: str  # YYYY-MM-DD, when it was built
 
 
 @dataclass
@@ -129,7 +145,8 @@ def _extended_file(name: str, extended_by: Path, folder: Path) -> Path:
     if not PLAIN_FILE.fullmatch(name):
         raise ComposeError(
             f"This file uses `extends` with {name!r}. That is not the plain name of a file in the "
-            f"folder of the compose file, such as `./base.yml` or `./web/base.yml`. {advice}"
+            "folder of the compose file, such as `./base.yml` or `./web/base.yml`. If a folder has "
+            f"a dot in its name, put `./` in front. {advice}"
         )
     # With a link in the path, `..` can lead to two places. Then we can't tell which one it is.
     file = Path(os.path.normpath(extended_by.parent / name))
@@ -140,6 +157,12 @@ def _extended_file(name: str, extended_by: Path, folder: Path) -> Path:
         raise ComposeError(
             f"This file uses `extends` with `{name}`, which is outside the folder of the compose "
             f"file and can have the settings of a real app. {advice}"
+        )
+    # Compose makes the name shorter first, and what is left can be an address again.
+    if os.path.relpath(file, folder).lower().startswith("github.com" + os.sep):
+        raise ComposeError(
+            f"This file uses `extends` with `{name}`, and Compose takes `github.com` for a "
+            f"website. {advice}"
         )
     if _is_env_file(file.name) or _is_env_file(real.name):
         raise ComposeError(f"`extends` can't use `{name}`, because it can hold real secrets.")
@@ -250,11 +273,13 @@ def build_sandbox(
     run_dir: Path,
     test_env: dict[str, str] | None = None,
     replacements: dict[tuple[str, str], str] | None = None,
+    built: dict[str, BuiltImage] | None = None,
 ) -> Sandbox:
     """Build a new compose file from the keys we allow, and list everything that changed.
 
     `test_env` holds the values from the user's `--env-file`, as Compose wrote them.
     `replacements` maps (service, variable) to what the user typed.
+    `built` maps services without an `image:` line to the local image the user built.
     """
     labels = {LABEL: run_id}
     sandbox = Sandbox(
@@ -267,15 +292,23 @@ def build_sandbox(
     env_files = {Path(p).resolve() for paths in env_file_paths(project).values() for p in paths}
     mounts = _Mounts(sandbox, compose_dir.resolve(), run_dir, env_files, labels)
 
+    built_images = built or {}
     for name, original in project["services"].items():
-        if _is_an_address(name):
+        if is_an_address(name):
             raise ComposeError(
                 f"The service name `{name}` is also an address, and that can lead to your real app "
                 "or another server. Rename it first."
             )
+        for other in (name, *_aliases(original)):
+            if OUR_NAMES.fullmatch(other):
+                raise ComposeError(
+                    f"The name `{other}` of service `{name}` is one of unlatched itself. Rename it "
+                    "first."
+                )
         if not original.get("image"):
             raise ComposeError(
-                f"Service `{name}` is built from source. unlatched needs a published image."
+                f"Service `{name}` is built from source. Build it first with "
+                "`docker compose build`."
             )
         service = {key: original[key] for key in COPIED_KEYS if original.get(key) is not None}
         environment = _environment(name, original, test_env or {}, replacements or {})
@@ -290,19 +323,47 @@ def build_sandbox(
         service["dns_search"] = ["."]
         service["labels"] = labels
         sandbox.compose["services"][name] = service
-        sandbox.changes += _dropped_keys(name, original)
+        sandbox.changes += _dropped_keys(name, original, built_images.get(name))
+    # These texts come from the file, so they can hold anything. Each one stays on its own line.
+    sandbox.changes = [
+        replace(c, service=one_line(c.service), key=one_line(c.key), what=one_line(c.what))
+        for c in sandbox.changes
+    ]
     return sandbox
 
 
-def _is_an_address(name: str) -> bool:
+def one_line(text: str) -> str:
+    """Return this text without new lines, control characters or anything that nobody can see."""
+    return "".join(c for c in " ".join(text.split()) if c.isprintable())
+
+
+def _gives_power(key: str, value) -> bool:
+    """Tell if this setting would let the app do something to this machine."""
+    if key == "security_opt":
+        # This key can also take power away, such as with `no-new-privileges`.
+        return any("unconfined" in option or "disable" in option for option in value)
+    return key in HOST_POWER_KEYS or (key in HOST_NAMESPACE_KEYS and value == "host")
+
+
+def is_an_address(name: str) -> bool:
     """Tell if Linux reads this name as an address, such as `127.1` or `2886795265`."""
-    if name.lower() == "localhost" or name.lower().endswith(".localhost"):
+    if "localhost" in name.lower().split("."):  # also `localhost.localdomain`
         return True
     try:
         socket.inet_aton(name)
     except OSError:
         return False
     return True
+
+
+def only_docker_knows(address: str) -> bool:
+    """Tell if this address only means something between containers, such as `http://notes:8000`.
+
+    A name with a dot can also be a public one that is in the compose file as an alias. At home,
+    the browser then goes to that place, as with every other server on the internet.
+    """
+    name = urlsplit(address).hostname or ""
+    return "." not in name or is_an_address(name)
 
 
 def _environment(name: str, original: dict, test_env: dict, replacements: dict) -> dict:
@@ -324,8 +385,11 @@ def _aliases(service: dict) -> list[str]:
     return list(dict.fromkeys(names))
 
 
-def _dropped_keys(name: str, service: dict) -> list[Change]:
+def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> list[Change]:
     changes = []
+    if built is None:
+        what = f"{service['image']}, downloaded if it is not on this computer yet"
+        changes.append(Change(name, "image", what))
     if service.get("ports"):
         changes.append(Change(name, "ports", "not published, you open the sandbox address instead"))
     if service.get("env_file"):
@@ -335,11 +399,23 @@ def _dropped_keys(name: str, service: dict) -> list[Change]:
         changes.append(Change(name, "container_name", "kept as a hostname only"))
     if set(service.get("networks") or {}) - {"default"}:
         changes.append(Change(name, "networks", "replaced by one isolated network"))
+    if built is not None and service.get("build"):
+        when = f" on {built.date}" if built.date else ""
+        changes.append(
+            Change(
+                name,
+                "build",
+                f"uses the image `{built.name}` that you built{when}. Everything that your "
+                "Dockerfile copied or set is in it, so maybe also your .env. Build it again if "
+                "you changed something",
+            )
+        )
     for key, value in service.items():
         if key in COPIED_KEYS or key in HANDLED_KEYS or not value:
             continue
-        host_power = key in HOST_POWER_KEYS or (key in HOST_NAMESPACE_KEYS and value == "host")
-        changes.append(Change(name, key, "removed", host_power=host_power))
+        if key == "build" and built is not None:
+            continue
+        changes.append(Change(name, key, "removed", host_power=_gives_power(key, value)))
     return changes
 
 
@@ -398,7 +474,9 @@ class _Mounts:
         copy = next((c for c in self.sandbox.copies if c.source == source), None)
         if copy is None:
             number = len(self.sandbox.copies) + 1
-            copy = FileCopy(source, self.run_dir / COPIES_NAME / f"{number}-{source.name}")
+            found = source.lstat()
+            target = self.run_dir / COPIES_NAME / f"{number}-{source.name}"
+            copy = FileCopy(source, target, (found.st_dev, found.st_ino))
             self.sandbox.copies.append(copy)
         self._note(service, "volumes", f"{source} is mounted from a copy")
         return {
@@ -428,7 +506,8 @@ def _is_docker_socket(source: str, target: str) -> bool:
 
 
 def _is_env_file(name: str) -> bool:
-    return name == ".env" or name.startswith(".env.") or name.endswith(".env")
+    name = name.lower()
+    return name == "env" or name.startswith(".env") or name.endswith(".env")
 
 
 def _escape(text: str) -> str:
@@ -473,7 +552,7 @@ def find_real_addresses(
             value = _unescape(str(value))
             suggestion = _suggest(key, value, own_names, public, own_ports or [])
             if suggestion != value:
-                found.append(RealAddress(name, key, value, suggestion))
+                found.append(RealAddress(name, key, one_line(value), suggestion))
     return found
 
 
@@ -485,7 +564,7 @@ def _suggest(key: str, value: str, own_names: set[str], public: str, own_ports: 
     def replace_url(match: re.Match) -> str:
         scheme, netloc = match["scheme"], match["netloc"]
         host = netloc.rpartition("@")[2].partition(":")[0]
-        if is_local(host) and not local_address(f"{scheme}://{netloc}", own_ports):
+        if is_local(host) and not local_address(f"{scheme}://{netloc}", own_ports, https=True):
             return match[0]
         if scheme.lower() in ("http", "https"):
             return f"http://{public}"
@@ -505,8 +584,8 @@ def _suggest(key: str, value: str, own_names: set[str], public: str, own_ports: 
 # --- The app's own address on localhost --------------------------------------
 
 _LOCAL = re.compile(
-    # With http, or with only `//`. Not https, because we talk plain HTTP to the app.
-    r"(?:\b(?:http|ws):|(?<![\w:\\]))"
+    # With a scheme, or with only `//`.
+    r"(?:\b(?:http|ws)(?P<secure>s)?:|(?<![\w:\\]))"
     # In JSON, a slash can have a backslash in front of it.
     r"(?:\\?/){2}(?P<host>localhost|127\.0\.0\.1)(?::(?P<port>\d+))?(?![\w:-]|\.\w)",
     re.IGNORECASE,
@@ -527,10 +606,27 @@ def other_ports(project: dict, entry: tuple[str, int]) -> dict[int, tuple[str, i
     Some apps have their pages on one port, and an API that those pages use on another one.
     """
     mine = {port for port, container in _published(project) if container == entry}
+    websites = _websites([container for _, container in _published(project)])
     return {
         port: container
         for port, container in reversed(_published(project))  # the first one wins
-        if port not in mine and container != entry and container[1] not in NOT_A_WEBSITE
+        if port not in mine and container != entry and container in websites
+    }
+
+
+def _websites(containers: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """Leave out what a browser can't open, and HTTPS next to another web port of one service."""
+    pages = [c for c in containers if c[1] not in NOT_A_WEBSITE]
+    has_http = {name for name, port in pages if port not in HTTPS_PORTS}
+    return [c for c in pages if not (c[1] in HTTPS_PORTS and c[0] in has_http)]
+
+
+def container_ports(project: dict, entry: tuple[str, int]) -> dict[int, int]:
+    """Return the port inside the container for each published port, except the one that we open."""
+    return {
+        port: container[1]
+        for port, container in reversed(_published(project))  # the first one wins
+        if container != entry and container[1] not in NOT_A_WEBSITE
     }
 
 
@@ -551,29 +647,35 @@ def _published(project: dict) -> list[tuple[int, tuple[str, int]]]:
 def local_places(project: dict, entry: tuple[str, int]) -> dict[str, tuple[str, int]]:
     """Map each address on localhost, such as `localhost:3000`, to the container behind it."""
     ports = {**dict.fromkeys(own_ports(project, entry), entry), **other_ports(project, entry)}
-    return {
-        local_host(name, port): container
-        for port, container in ports.items()
-        for name in ("localhost", "127.0.0.1")
-    }
+    names = ("localhost", "127.0.0.1")
+    places = {local_host(name, port): c for port, c in ports.items() for name in names}
+    # Port 80 and an https address on port 443 look the same: `localhost`. Port 80 goes first,
+    # unless we open the HTTPS one. Then port 80 is often only there to send people to it.
+    if 443 in ports:
+        for name in names:
+            if name not in places or (ports[443] == entry and entry[1] in HTTPS_PORTS):
+                places[name] = ports[443]
+    return places
 
 
-def local_host(name: str, port: int) -> str:
-    """Write an address the way browsers do, which leave out port 80."""
-    return name if port == 80 else f"{name}:{port}"
+def local_host(name: str, port: int, https: bool = False) -> str:
+    """Write an address the way browsers do, which leave out port 80, or 443 with https."""
+    return name if port == (443 if https else 80) else f"{name}:{port}"
 
 
-def local_address(text: str, ports: list[int]) -> str | None:
+def local_address(text: str, ports: list[int], https: bool = False) -> str | None:
     """Find the address that the app uses for itself, such as `localhost:3000`.
 
     `ports` lists the ports that lead to the app, the best one first. Other ports don't count,
-    because those lead to another part of the app.
+    because those lead to another part of the app. An address with `https://` only counts with
+    `https`, because an app that speaks plain HTTP doesn't answer there.
     """
-    found = [
-        (ports.index(port), local_host(match["host"].lower(), port))
-        for match in _LOCAL.finditer(text)
-        if (port := int(match["port"] or 80)) in ports
-    ]
+    found = []
+    for match in _LOCAL.finditer(text):
+        secure = bool(match["secure"])
+        port = int(match["port"] or (443 if secure else 80))
+        if port in ports and (https or not secure):
+            found.append((ports.index(port), local_host(match["host"].lower(), port, secure)))
     return min(found, key=lambda item: item[0])[1] if found else None
 
 
@@ -597,8 +699,7 @@ def entry_candidates(
         candidates = [c for c in candidates if c[1] == port] or [(n, port) for n in services]
     candidates = list(dict.fromkeys(candidates))
     # Leave out what a browser can't open, but only if something else is left.
-    pages = [c for c in candidates if c[1] not in NOT_A_WEBSITE]
-    return pages or candidates
+    return _websites(candidates) or candidates
 
 
 def untested_ports(project: dict, *tested: tuple[str, int]) -> list[str]:
@@ -657,7 +758,6 @@ def add_proxy(
     `user` is the "uid:gid" of the person who runs unlatched. The recordings hold working
     sessions, so the proxy writes them as that person into a folder nobody else can open.
     """
-    _refuse_our_name(compose, PROXY_SERVICE)
     labels = {LABEL: run_id}
     service, service_port = entry
     proxy = {
@@ -673,7 +773,9 @@ def add_proxy(
             "--set",
             "keep_host_header=true",
             "--set",
-            # Otherwise it connects before the addon could check where the name leads.
+            # Otherwise it connects before the addon could check where the name leads. An app with
+            # HTTPS could also wait for that silent connection, and then answer nobody. Here and not
+            # in the addon, because that can only set it when mitmproxy already listens.
             "connection_strategy=lazy",
             "--set",
             "onboarding=false",
@@ -697,7 +799,8 @@ def add_proxy(
         ],
         "networks": {APP_NETWORK: {}, OUTSIDE_NETWORK: {}},
         "dns_search": ["."],
-        "cap_drop": DROPPED_CAPABILITIES,
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
         "labels": labels,
     }
     return {
@@ -705,11 +808,6 @@ def add_proxy(
         "services": {**compose["services"], PROXY_SERVICE: proxy},
         "networks": {**compose["networks"], OUTSIDE_NETWORK: {"labels": labels}},
     }
-
-
-def _refuse_our_name(compose: dict, name: str) -> None:
-    if name in compose["services"]:
-        raise ComposeError(f"The service name `{name}` is reserved. Rename it first.")
 
 
 def _our_mount(source: Path, target: str) -> dict:
@@ -730,7 +828,6 @@ def add_dns(compose: dict, *, run_id: str, script: Path, notes: Path, user: str)
     The proxy could do this too, but that one is also on a normal network. One mistake there would
     send the names to the internet. A container without a way out can't make that mistake.
     """
-    _refuse_our_name(compose, DNS_SERVICE)
     dns = {
         "image": PROXY_IMAGE,  # it has Python, and it is already downloaded
         "user": user,
@@ -742,33 +839,71 @@ def add_dns(compose: dict, *, run_id: str, script: Path, notes: Path, user: str)
         ],
         "networks": {APP_NETWORK: {}},
         "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
         "labels": {LABEL: run_id},
     }
     return {**compose, "services": {**compose["services"], DNS_SERVICE: dns}}
 
 
-def use_dns(compose: dict, address: IPv4Interface) -> dict:
+def add_limits(compose: dict, memory: int) -> dict:
+    """Return the compose file with limits, so no container can use up this computer.
+
+    They are wide, because heavy apps have to start too. `memory` is what this computer has.
+    """
+    most = memory * 3 // 4
+    services = {}
+    for name, service in compose["services"].items():
+        services[name] = {
+            **service,
+            # The proxy keeps an upload in its memory. Without a limit, an app could fill it.
+            "mem_limit": min(PROXY_MEMORY, most) if name == PROXY_SERVICE else most,
+            "pids_limit": 8192,  # programs and threads together
+            "logging": {"driver": "json-file", "options": {"max-size": "50m"}},
+        }
+    return {**compose, "services": services}
+
+
+def use_dns(compose: dict, address: IPv4Interface, secret: str) -> dict:
     """Let all other containers ask our DNS server. They still find each other through Docker.
 
     Also the proxy. That one is on a normal network too, and a DNS server there can know the live
     app of the user by the same name. It also gets to know the network of the app, and it never
-    connects to anything outside that.
+    connects to anything outside that. With the secret of this run, it knows our own requests, and
+    we know its answers.
     """
     services = {
         name: service if name == DNS_SERVICE else {**service, "dns": [str(address.ip)]}
         for name, service in compose["services"].items()
     }
     proxy = services[PROXY_SERVICE]
-    environment = {**proxy["environment"], "UNLATCHED_NETWORK": str(address.network)}
-    services[PROXY_SERVICE] = {**proxy, "environment": environment}
+    ours = {"UNLATCHED_NETWORK": str(address.network), "UNLATCHED_SECRET": secret}
+    services[PROXY_SERVICE] = {**proxy, "environment": {**proxy["environment"], **ours}}
     return {**compose, "services": services}
 
 
 def all_settings(compose: dict) -> str:
     """Return the values of all environment variables, to search in."""
-    services = compose["services"].values()
-    values = [v for s in services for v in (s.get("environment") or {}).values()]
-    return _unescape("\n".join(map(str, values)))
+    return "\n".join(value for _, value in named_settings(compose))
+
+
+def named_settings(compose: dict) -> list[tuple[str, str]]:
+    """Return the name and the value of every environment variable."""
+    return [
+        (name, _unescape(str(value)))
+        for service in compose["services"].values()
+        for name, value in (service.get("environment") or {}).items()
+    ]
+
+
+def private_values(compose: dict) -> list[tuple[str, str]]:
+    """Return everything from the user's file that the app can show, with a name for it."""
+    values = named_settings(compose)
+    for service in compose["services"].values():
+        test = (service.get("healthcheck") or {}).get("test")
+        for command in (service.get("command"), service.get("entrypoint"), test):
+            words = command if isinstance(command, list) else [command or ""]
+            values += [("command", _unescape(word)) for word in words]
+    return values
 
 
 def own_names(compose: dict) -> set[str]:

@@ -1,0 +1,5 @@
+# A tiny app that is built from source, without an `image:` line.
+services:
+  web:
+    build: .
+    ports: ["8000:8000"]

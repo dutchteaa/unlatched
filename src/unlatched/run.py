@@ -12,10 +12,12 @@ from pathlib import Path
 from typing import Protocol
 
 from unlatched import automatic, sandbox
+from unlatched.addon import HTTPS_HEADER
 from unlatched.automatic import AutomaticBrowser, SetupCode, StrangerCheck, find_setup_code
 from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
 from unlatched.compose import (
+    HTTPS_PORTS,
     Change,
     ComposeError,
     RealAddress,
@@ -24,15 +26,20 @@ from unlatched.compose import (
     add_proxy,
     all_settings,
     build_sandbox,
+    container_ports,
     entry_candidates,
     find_real_addresses,
     local_places,
+    one_line,
+    only_docker_knows,
     other_ports,
     own_names,
     own_ports,
+    private_values,
     published_ports,
     untested_ports,
 )
+from unlatched.help import NAME, OWN_IMAGE, Facts, Private, help_text, image_name, without_details
 from unlatched.record import (
     AFTER_LOGOUT,
     BEFORE_LOGIN,
@@ -52,19 +59,23 @@ from unlatched.replay import (
     LogoutCheck,
     OtherAccountCheck,
     Replayer,
+    TimeLimit,
+    WellKnownCheck,
     check_after_logout,
     check_listings,
     check_logged_out,
+    check_login_headers,
     check_other_account,
     check_well_known,
     find_own_address,
     find_way_out,
     look_again,
+    private_passwords,
 )
-from unlatched.report import Report, build_report, to_text
+from unlatched.report import Report, build_report, save_private, to_text
 from unlatched.sandbox import Parsed, SandboxError
 
-STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 
 class Person(Protocol):
@@ -87,6 +98,7 @@ class Options:
     manual: bool = False
     login: tuple[str, str] | None = None
     compare: OldReport | None = None
+    output: Path | None = None  # the folder for the help file
 
 
 def run_app(compose_file: Path, person: Person, options: Options = Options()) -> Report:  # noqa: B008
@@ -101,6 +113,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         "run_id": run_id,
         "run_dir": sandbox.run_dir(run_id),
         "test_env": parsed.test_env,
+        "built": parsed.built,
     }
     preview = build_sandbox(parsed.project, **settings)
     addresses = find_real_addresses(parsed.project, public)
@@ -151,10 +164,25 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             *automatic.logins_from_compose(built.compose),
             *automatic.logins_from_logs(sandbox.app_logs(run_id, lines=300)),
         ]
-        images = {name: s["image"] for name, s in built.compose["services"].items()}
+        project_name = parsed.project.get("name") or ""
+        images = {
+            name: (parsed.built[name].name if name in parsed.built else s["image"], s["image"])
+            for name, s in built.compose["services"].items()
+        }
         parts = Parts(run_id, port, parsed.project, entry, all_settings(built.compose))
+        private = [
+            *private_values(preview.compose),
+            *private_values(built.compose),
+            *parsed.test_env.items(),
+            *(("folder", part) for part in (compose_file.absolute().parent.name, project_name)),
+            *(("container", name) for name in own_names(built.compose)),
+        ]
         test = _Test(
-            person, run_id, port, canary, options, logins, own_names(compose), images, parts
+            *(person, run_id, port, canary, options, logins, own_names(compose), images, parts),
+            private=private,
+            copies=built.copies,
+            self_built={n for n, s in parsed.project["services"].items() if s.get("build")},
+            test_values=parsed.test_env.values(),
         )
         report = test.run(compose_file, preview, started)
         finished = True
@@ -165,7 +193,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
                 person.show(f"\nThe app keeps running on http://{public}")
                 if parts.own:
                     person.show("Only use the commands from the report there.")
-                    _show_other_place(person, parts.own)
+                    _show_other_place(person, parts.link(parts.own))
                 else:
                     _show_tunnel(person, port)
                 person.show(f"Remove it with: unlatched clean {run_id}")
@@ -177,9 +205,16 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             # this. The app only keeps running if the user could read how to remove it.
             if not kept:
                 try:
-                    clean_up(run_id)
-                except KeyboardInterrupt:
-                    clean_up(run_id)  # the first Ctrl+C came just now, and the next are ignored
+                    try:
+                        clean_up(run_id)
+                    except KeyboardInterrupt:
+                        clean_up(run_id)  # the first Ctrl+C came just now, and the next are ignored
+                except SandboxError as error:
+                    if not finished:
+                        raise
+                    # The report is worth more than this, and nothing else would show it.
+                    person.show(f"\nCould not remove everything: {error}")
+                    person.show(f"Try it again with: unlatched clean {run_id}")
     return report
 
 
@@ -189,6 +224,10 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
 class CannotEnter(Exception):
     """The automatic browser found no way in."""
 
+    def __init__(self, why: str, other_port: bool = False):
+        super().__init__(why)
+        self.other_port = other_port  # it can only work on another port
+
 
 class Parts:
     """The addresses on localhost that lead to the app. It can have more than one part.
@@ -196,15 +235,22 @@ class Parts:
     The automatic browser can use all of them, because its container has a localhost of its own.
     """
 
+    on_https: list[str] | None = None  # the answer of `https`, once we asked
+
     def __init__(
         self, run_id: str, port: int, project: dict, entry: tuple[str, int], settings: str
     ):
         self.run_id = run_id
+        self.replayer = Replayer(
+            *(f"http://127.0.0.1:{port}", sandbox.secret(run_id)),
+            proxy_runs=lambda: sandbox.proxy_runs(run_id),
+        )
         self.url = f"http://127.0.0.1:{port}"
         self.project = project
         self.entry = entry
         self.settings = settings  # the values of all environment variables
         self.places = local_places(project, entry)
+        self.container_ports = container_ports(project, entry)
         self.ready: set[str] = set()
         self.own: str | None = None  # what the browser has to open, if our address is not enough
         self.find_own()
@@ -214,18 +260,43 @@ class Parts:
         if self.own:
             return False
         ports, others = own_ports(self.project, self.entry), other_ports(self.project, self.entry)
-        self.own = find_own_address(Replayer(self.url), self.settings, ports, others, asked)
+        own = find_own_address(self.replayer, self.settings, ports, others, asked)
+        # Without a port, an https address can look like the one of another part on port 80.
+        self.own = own if self.places.get(own) == self.entry else None
         return bool(self.own)
 
     def way_out(self) -> str | None:
         """Return where the app can send someone's own browser, if that is not the sandbox."""
         ports = [*own_ports(self.project, self.entry), *other_ports(self.project, self.entry)]
-        return find_way_out(Replayer(self.url), self.settings, ports)
+        host = find_way_out(self.replayer, self.settings, ports)
+        return self.link(host) if host else None
+
+    def https(self) -> list[str]:
+        """List the addresses of the parts that speak HTTPS themselves. The proxy tells us."""
+        parts = {self.entry: "/", **{self.places[h]: f"http://{h}/" for h in self.ready}}
+        answers = {part: self.replayer.get(address, []) for part, address in parts.items()}
+        places = {self.url.removeprefix("http://"): self.entry, **self.places}
+        self.on_https = [
+            host
+            for host, container in places.items()
+            if (answer := answers.get(container)) and answer.header(HTTPS_HEADER)
+        ]
+        return self.on_https
+
+    def link(self, host: str) -> str:
+        """Write this address the way the app itself uses it."""
+        # After the test we can't ask anymore: the proxy can be gone, and the report is worth more.
+        on_https = self.https() if self.on_https is None else self.on_https
+        return f"{'https' if host in on_https else 'http'}://{host}"
+
+    @property
+    def others(self) -> dict[str, tuple[str, int]]:
+        """Return the addresses that lead to another part than the one we open."""
+        return {host: place for host, place in self.places.items() if place != self.entry}
 
     def wait_for(self, asked: set[str]) -> list[str]:
         """Wait for the parts that the pages ask for. Return the new ones."""
-        others = {host for host, container in self.places.items() if container != self.entry}
-        new = sorted((asked & others) - self.ready)
+        new = sorted((asked & self.others.keys()) - self.ready)
         for host in new:
             # Go on if it never answers. The pages may be able to do without it.
             with contextlib.suppress(SandboxError):
@@ -234,9 +305,27 @@ class Parts:
         self.ready.update(new)
         return new
 
-    def untested(self, results: list[Result]) -> list[str]:
-        """List the ports in the compose file that none of these results are about."""
-        hosts = {split_address(r.path)[0] for r in results if r.verdict != Verdict.SKIPPED}
+    def not_used(
+        self, results: list[Result], well_known: WellKnownCheck
+    ) -> tuple[list[str], list[str]]:
+        """List the ports in the compose file that none of these results are about.
+
+        First the ones that answered when we asked for the well-known addresses, and then the ones
+        that were not tested at all.
+        """
+        pages = [
+            r.path
+            for r in results
+            # Check 1 calls a redirect to https protected, but then we never saw that page.
+            if r.verdict != Verdict.SKIPPED and split_address(r.path)[0] in well_known.works
+        ]
+        looked = [*(r.path for r in well_known.results), *well_known.closed]
+        not_used = self._untested(pages)
+        untested = self._untested(pages + looked)
+        return [port for port in not_used if port not in untested], untested
+
+    def _untested(self, paths: list[str]) -> list[str]:
+        hosts = {split_address(path)[0] for path in paths}
         tested = [self.places[host] for host in hosts if host in self.places]
         return untested_ports(self.project, self.entry, *tested)
 
@@ -262,7 +351,23 @@ class Recording:
 
 
 class _Test:
-    def __init__(self, person, run_id, port, canary, options, compose_logins, names, images, parts):
+    def __init__(
+        self,
+        person,
+        run_id,
+        port,
+        canary,
+        options,
+        compose_logins,
+        names,
+        images,
+        parts,
+        *,
+        private=(),
+        copies=(),
+        self_built=(),
+        test_values=(),
+    ):
         self.person = person
         self.run_id = run_id
         self.port = port
@@ -272,28 +377,51 @@ class _Test:
         self.names = names  # of the containers in the sandbox
         self.images = images  # by service
         self.parts = parts
+        self.private = private  # what must not be in the help file, with a name for each value
+        self.self_built = self_built  # services with `build:` in the compose file
+        self.test_values = test_values  # from --env-file
+        self.copies = copies  # the user's own files that the app can see
         self.changes: list[Change] = []  # what is different from the compose file
         self.explained: list[str] = []  # parts that stopped, and the user knows it
         self.recording = Recording(run_id)
 
     def run(self, compose_file: Path, preview: Sandbox, started: float) -> Report:
         self.changes = preview.changes
+        # Now, because later an error would come after we already found something.
+        images = [
+            {"service": name, "image": shown, "digest": sandbox.image_digest(image)}
+            for name, (shown, image) in self.images.items()
+        ]
         with contextlib.ExitStack() as stack:
             visitor = self.get_in(stack)
-            replayer = Replayer(f"http://127.0.0.1:{self.port}")
+            replayer = self.parts.replayer
+            https = self.parts.https()
             recorded = self.recording.split()
             self.person.show("\nAsking for the same pages without a login...")
             code = visitor.setup_code.code
-            logged_out = check_logged_out(
-                replayer, recorded, canary=self.canary, started=started, setup_code=code
+            passwords = private_passwords(
+                [*self.compose_logins, *filter(None, [self.options.login])]
             )
+            logged_out = check_logged_out(
+                *(replayer, recorded),
+                canary=self.canary,
+                started=started,
+                setup_code=code,
+                passwords=passwords,
+            )
+            limit = replayer.limit
+            if limit.error and not logged_out.results:
+                raise limit.error
             listings = check_listings(replayer, recorded, canary=self.canary)
-            well_known = check_well_known(replayer, recorded)
+            well_known = check_well_known(replayer, recorded, self.parts.others)
 
             # Before the logout, because this check needs both sessions.
-            stranger = visitor.second_account()
+            # After an error, nothing may be sent anymore, so then we leave the browser alone too.
+            stranger = StrangerCheck() if limit.error else visitor.second_account()
+            if not stranger.sign_up and self.has_stopped():
+                stranger = not_tested(limit.stopped)
             if stranger.sign_up:
-                second = self.recording.current()
+                second = self.recorded_now()
                 others = check_other_account(replayer, logged_out, second, canary=self.canary)
                 look_again(replayer, logged_out)
             else:
@@ -301,18 +429,37 @@ class _Test:
                 others = OtherAccountCheck(not_tested=why)
 
             self.recording.start(AFTER_LOGOUT)
-            problem = visitor.log_out()
+            problem = None
+            if not limit.error:
+                with limit.keep_results():
+                    problem = visitor.log_out()
+            if (problem or limit.error) and self.has_stopped():
+                problem = limit.stopped
             if problem:
                 logout = LogoutCheck(not_tested=problem)
             else:
-                logout = check_after_logout(replayer, logged_out, self.recording.current())
+                logout = check_after_logout(replayer, logged_out, self.recorded_now())
             # At the end, because this fails to log in on purpose.
-            stranger = visitor.come_back_as_a_stranger(stranger)
+            if not limit.error:
+                stranger = visitor.come_back_as_a_stranger(stranger)
+            if not stranger.login and self.has_stopped():
+                stranger = replace(stranger, no_login=NOT_TESTED + limit.stopped)
+            self.person.show("Trying to get in with a header that says who we are...")
+            login_headers = check_login_headers(
+                replayer, logged_out, visitor.names, canary=self.canary
+            )
             looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
             contacted = Contacted(looked_up, visitor.contacted)
-            crashed = self.explain_crashes()
+            crashed = []
+            with limit.keep_results():
+                crashed = self.explain_crashes()
+            if any(map(only_docker_knows, visitor.not_reached)):
+                limit.missed(CONTAINER)
+            if self.has_stopped():
+                self.person.show(f"\nCareful: the test stopped early. {limit.error}")
 
         used = [e for phase, group in recorded.items() if phase.account for e in group]
+        only_looked_at, untested = self.parts.not_used(logged_out.results, well_known)
         report = build_report(
             app=compose_file.name,
             url=f"http://127.0.0.1:{self.port}",
@@ -325,15 +472,21 @@ class _Test:
             stranger=stranger,
             others=others,
             well_known=well_known,
+            login_headers=login_headers,
             contacted=contacted,
-            images=[
-                {"service": name, "image": image, "digest": sandbox.image_digest(image)}
-                for name, image in self.images.items()
-            ],
-            untested_ports=self.parts.untested(logged_out.results),
+            images=images,
+            untested_ports=untested,
+            well_known_only_ports=only_looked_at,
             crashed=crashed,
+            not_complete=limit.not_complete,
+            pages_left=visitor.pages_left,
+            uploads_failed=visitor.uploads_failed,
+            https=https,
+            not_loaded=sorted(visitor.not_loaded),
+            not_reached=sorted(visitor.not_reached),
             own=visitor.own or "",
             setup_code=code,
+            passwords=passwords,
         )
         if old := self.options.compare:
             report.comparison = compare(
@@ -341,6 +494,23 @@ class _Test:
             )
         self.person.show("\n" + to_text(report))
         return report
+
+    def recorded_now(self) -> list[Exchange]:
+        """Return the requests of this phase. If we can't read them, the test ends here."""
+        with self.parts.replayer.limit.keep_results():
+            return self.recording.current()
+        return []
+
+    def has_stopped(self) -> bool:
+        """Tell if the test had to stop, also if only the browser could have noticed it.
+
+        To the browser, an app without our proxy looks like one without a button to log out.
+        """
+        limit = self.parts.replayer.limit
+        if not limit.error:
+            with limit.keep_results():
+                self.parts.replayer.check_proxy()
+        return bool(limit.error)
 
     def explain_crashes(self) -> list[str]:
         """Show why a part of the app stopped with an error, if that happened. Return the parts.
@@ -365,8 +535,10 @@ class _Test:
                 self.canary,
                 own=self.parts.own,
                 places=self.parts.places,
+                container_ports=self.parts.container_ports,
                 login=self.options.login,
                 compose_logins=self.compose_logins,
+                limit=self.parts.replayer.limit,
             )
             stack.enter_context(browser)
             visitor = ByBrowser(self.person, self.recording, browser, self.parts)
@@ -375,10 +547,12 @@ class _Test:
                 return visitor
             except CannotEnter as problem:
                 self.explain_crashes()
+                self.save_help(str(problem), browser, visitor.setup_code.code)
                 if not self.person.interactive:
+                    advice = " Pass a login with --user and --password, or use --manual."
                     raise SandboxError(
-                        f"The automatic browser could not get in: {problem}. Nothing was tested. "
-                        "Pass a login with --user and --password, or use --manual."
+                        f"The automatic browser could not get in: {problem}. Nothing was tested."
+                        + ("" if problem.other_port else advice)
                     ) from None
                 # An open page can keep sending requests, and those are not the user's.
                 browser.close()
@@ -390,12 +564,56 @@ class _Test:
         way_out = self.parts.way_out()
         if not setup_code.code:
             setup_code = find_setup_code(self.run_id)
-        visitor = ByHand(self.person, self.recording, self.port, self.canary, way_out, setup_code)
+        visitor = ByHand(
+            *(self.person, self.recording, self.port, self.canary, way_out, setup_code),
+            self.parts.replayer.limit,
+        )
         visitor.use_the_app()
         return visitor
 
+    def save_help(self, why: str, browser: AutomaticBrowser, setup_code: str) -> None:
+        """Save where the browser stopped, in a file that the user can share."""
+        if not self.options.output:
+            return
+        logins = [*self.compose_logins, *filter(None, [self.options.login])]
+        try:
+            private = Private(
+                [
+                    *self.private,
+                    *(("login", text) for login in logins for text in login),
+                    *(("our name", name) for name in (browser.user, *browser.names)),
+                    ("our password", browser.password),
+                    ("setup-code", setup_code),
+                ],
+                files=[copy.source.read_text(errors="replace") for copy in self.copies],
+                ours=[browser.config["address"]],
+            )
+            images = []
+            for service, (shown, image) in self.images.items():
+                if service in self.self_built or shown != image:
+                    name = "built with docker compose build"
+                elif sandbox.was_downloaded(image):
+                    name = image_name(image, self.test_values)
+                else:
+                    name = OWN_IMAGE
+                images.append((name, sandbox.image_digest(image)))
+            changed = sorted({change.key for change in self.changes})
+            facts = Facts(sandbox.versions(), images, changed)
+            text = help_text(facts, why, browser.steps, private)
+            self.options.output.mkdir(parents=True, exist_ok=True)
+            path = save_private(self.options.output / NAME, text)
+        except Exception:  # whatever goes wrong here, the user has to see the real problem
+            self.person.show(f"\nCould not save {NAME}.")
+            return
+        self.person.show(f"\nSaved as {path}, to ask for help. Read it before you share it.")
+        self.person.show("See https://unlatched.dev/docs/questions/")
+
 
 NOT_TESTED = "not tested: "
+CONTAINER = (
+    "the pages load something from the address of a container, and a browser normally can't "
+    "reach that"
+)
 
 
 def not_tested(why: str) -> StrangerCheck:
@@ -419,19 +637,33 @@ class ByBrowser:
         self.browser = browser
         self.parts = parts
         self.setup_code = SetupCode()
+        self.uploads_failed = False  # True: the app has a field for files, but none got in
+        self.pages_left = False  # True: there was no time to open every page
 
     @property
     def own(self) -> str | None:
         return self.parts.own
 
     @property
+    def names(self) -> list[str]:
+        return self.browser.names
+
+    @property
     def contacted(self) -> list[str]:
         return server_names(self.browser.contacted)
+
+    @property
+    def not_loaded(self) -> set[str]:
+        return self.browser.not_loaded
+
+    @property
+    def not_reached(self) -> set[str]:
+        return self.browser.not_reached
 
     def do(self, command: str, **values) -> dict:
         answer = self.browser.do(command, **values)
         if not answer["ok"]:
-            raise CannotEnter(answer["why"])
+            raise CannotEnter(answer["why"], answer.get("other_port", False))
         return answer
 
     def use_the_app(self) -> None:
@@ -450,6 +682,8 @@ class ByBrowser:
         self.person.show("Saving test data and clicking around. This can take a few minutes...")
         self.recording.start(LOGGED_IN, "account 1")
         done = self.do("use")
+        self.uploads_failed = bool(done["failed_uploads"] and not done["uploads"])
+        self.pages_left = done["pages_left"]
         self.person.show(
             f"  opened {done['pages']} pages, sent {done['made']} forms, "
             f"uploaded {done['uploads']} files"
@@ -459,20 +693,22 @@ class ByBrowser:
         """Get ready what the pages ask for. Return True if that changed something."""
         new = self.parts.wait_for(self.browser.asked)
         if new:
-            self.person.show(f"\nIts pages also use {', '.join(f'http://{host}' for host in new)}.")
+            self.person.show(f"\nIts pages also use {', '.join(map(self.parts.link, new))}.")
         moved = self.browser.asked and self.parts.find_own(self.browser.asked)
         if moved:
             self.show_own()
         return bool(new or moved)
 
     def show_own(self) -> None:
-        self.person.show(f"\nThis app uses http://{self.own} as its own address. The automatic")
+        own = self.parts.link(self.own)
+        self.person.show(f"\nThis app uses {own} as its own address. The automatic")
         self.person.show("browser opens that one inside the sandbox, not on this machine.")
 
     def get_in(self) -> None:
         self.look_for_setup_code()
         self.person.show("\nOpening the app as a new visitor...")
-        self.do("start over", address=self.own, setup_code=self.setup_code.code)
+        code, https = self.setup_code.code, self.parts.https()
+        self.do("start over", address=self.own, setup_code=code, https=https)
         self.recording.start(BEFORE_LOGIN)
         setup = self.do("before")["setup"]
         self.person.show("Trying to get in...")
@@ -497,7 +733,16 @@ class ByBrowser:
         """Log out. Return why that did not work, if it didn't."""
         self.person.show("Logging out, to test if the session really ends...")
         answer = self.browser.do("leave")
-        return None if answer["ok"] else answer["why"]
+        return None if answer["ok"] else self.why(answer)
+
+    def why(self, answer: dict) -> str:
+        """Return what goes in the report. An error can have text of the app in it."""
+        why = without_details(answer["why"])
+        if why != answer["why"]:
+            self.person.show(f"  {answer['why']}")
+        if answer.get("broken"):
+            self.parts.replayer.limit.missed(why)
+        return why
 
     def second_account(self) -> StrangerCheck:
         self.person.show("Trying to make a second account, to test what that one can see...")
@@ -507,14 +752,14 @@ class ByBrowser:
         if answer["ok"]:
             answer = self.browser.do("second")
         if not answer.pop("ok"):
-            return not_tested(answer["why"])
+            return not_tested(self.why(answer))
         return StrangerCheck(**answer)
 
     def come_back_as_a_stranger(self, so_far: StrangerCheck) -> StrangerCheck:
         self.person.show("Trying to get in as a stranger...")
         answer = self.browser.do("stranger")
         if not answer.pop("ok"):
-            return replace(so_far, no_login=NOT_TESTED + answer["why"])
+            return replace(so_far, no_login=NOT_TESTED + self.why(answer))
         return replace(so_far, **answer)
 
 
@@ -523,7 +768,10 @@ class ByHand:
 
     name = "you, in your own browser"
     contacted = None  # we can't see what someone's own browser loads from other servers
+    not_loaded = not_reached = ()  # the same, but then they see it themselves
     own = None  # someone's own browser always uses the address of the sandbox
+    names = ()  # we don't know what the user called their account
+    uploads_failed = pages_left = False  # the same as with `not_loaded`
 
     def __init__(
         self,
@@ -533,7 +781,9 @@ class ByHand:
         canary: str,
         way_out: str | None = None,
         setup_code: SetupCode = SetupCode(),  # noqa: B008
+        limit: TimeLimit | None = None,
     ):
+        self.limit = limit or TimeLimit()
         self.way_out = way_out
         self.setup_code = setup_code
         self.person = person
@@ -546,7 +796,9 @@ class ByHand:
             self.person.show()
             _show_other_place(self.person, self.way_out)
             self.person.show("So this test may not work well in your own browser.")
-            if not self.person.confirm("Go on anyway?"):
+            with self.limit.paused():
+                go_on = self.person.confirm("Go on anyway?")
+            if not go_on:
                 raise KeyboardInterrupt
         url = f"http://127.0.0.1:{self.port}"
         self.person.show(f"\nThe app is ready. Open {url}")
@@ -597,11 +849,12 @@ class ByHand:
     def step(self, number: int, text: str, prompt: str) -> None:
         name = self.recording.phases[-1].name
         self.person.show(f"\nStep {number} of 3: {name}\n{text}\n")
-        while True:
-            self.person.wait(prompt)
-            missing = what_is_missing(name, self.recording.current(), self.canary)
-            if not missing or self.person.confirm(f"{missing} Go on anyway?"):
-                return
+        with self.limit.paused():
+            while True:
+                self.person.wait(prompt)
+                missing = what_is_missing(name, self.recording.current(), self.canary)
+                if not missing or self.person.confirm(f"{missing} Go on anyway?"):
+                    return
 
 
 # --- Before the start -------------------------------------------------------
@@ -634,7 +887,7 @@ def _show_replacements(person: Person, addresses: list[RealAddress]) -> None:
         person.show("These look like addresses of your real app or other servers, so the sandbox")
         person.show("uses its own address instead:")
         for address in addresses:
-            person.show(f"  {address.service}  {address.key}: {address.value}")
+            person.show(f"  {address.service}  {one_line(address.key)}: {address.value}")
         person.show()
 
 
@@ -645,7 +898,7 @@ def _ask_replacements(person: Person, addresses: list[RealAddress]) -> dict:
         person.show("the suggestion. The new address does not work yet: the app starts after this.")
     replacements = {}
     for address in addresses:
-        person.show(f"\n  {address.service}  {address.key} = {address.value}")
+        person.show(f"\n  {address.service}  {one_line(address.key)} = {address.value}")
         replacements[address.service, address.key] = person.ask("  Use", address.suggestion)
     return replacements
 
@@ -659,6 +912,15 @@ def _choose_entry(person: Person, project: dict, options: Options) -> tuple[str,
         "Can't tell which part of the app to open. Choose it with --service and --port."
         + (f" Found: {names}." if names else "")
     )
+    if not person.interactive:
+        # Port 443 is often a proxy in front of the app. It can also be the app itself, so a person
+        # may choose, and a script can read here what we did.
+        plain = [c for c in candidates if c[1] not in HTTPS_PORTS]
+        if len(plain) == 1:
+            name, port = plain[0]
+            person.show(f"\nOpening {name} on port {port}. Found: {names}.")
+            person.show("If that is not the app, choose with --service and --port.")
+            return plain[0]
     if not candidates or not person.interactive:
         raise unclear
     person.show("\nWhich one do you open in the browser?")
@@ -688,7 +950,7 @@ def _get_ready(person: Person, compose: dict, options: Options) -> None:
 
 
 def _show_other_place(person: Person, own: str) -> None:
-    person.show(f"Careful: this app can send your browser to http://{own}. That is not")
+    person.show(f"Careful: this app can send your browser to {own}. That is not")
     person.show("the sandbox, and it can be your real app.")
 
 

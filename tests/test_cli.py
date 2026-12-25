@@ -20,7 +20,9 @@ from unlatched import cli, run, sandbox
 from unlatched.automatic import SetupCode
 from unlatched.classify import Verdict
 from unlatched.cli import app
+from unlatched.compare import ReportError
 from unlatched.compose import ComposeError
+from unlatched.record import RecordingError
 from unlatched.report import to_json
 from unlatched.run import Options, run_app, tunnel_command
 
@@ -55,18 +57,25 @@ def test_saying_no_starts_nothing(compose_file, state_dir):
 @pytest.mark.docker
 def test_a_login_from_the_test_values_is_tried(tmp_path, compose_file, monkeypatch):
     # Without this, the app has the account from --env-file, and the browser doesn't use it.
-    path = compose_file({"web": {"image": "a", "env_file": ".env", "expose": ["80"]}})
+    path = compose_file({"web": {"image": "a", "build": ".", "env_file": ".env", "expose": ["80"]}})
     (tmp_path / ".env").write_text("ADMIN_USER=real\nADMIN_PASSWORD=real")
     (tmp_path / "test.env").write_text("ADMIN_USER=boss\nADMIN_PASSWORD='a$b'")
     monkeypatch.setattr(run, "_get_ready", lambda *args: None)
     for step in ("check_isolation", "start", "wait_until_ready"):
         monkeypatch.setattr(sandbox, step, lambda *args: None)
+    monkeypatch.setattr(run.Replayer, "get", lambda *args: None)  # there is no proxy
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "")
     seen = []
-    monkeypatch.setattr(run, "_Test", lambda *args: seen.append(args[5]) or 1 / 0)
+    monkeypatch.setattr(
+        run, "_Test", lambda *args, **values: seen.extend([args[5], values]) or 1 / 0
+    )
     with pytest.raises(ZeroDivisionError):
         run_app(path, FakePerson(), Options(env_file=tmp_path / "test.env"))
-    assert seen == [[("boss", "a$b")]]
+    logins, others = seen
+    assert logins == [("boss", "a$b")]
+    # The help file may not have the name of an own image, or a value from --env-file.
+    assert others["self_built"] == {"web"}
+    assert "boss" in others["test_values"]
 
 
 @pytest.mark.docker
@@ -92,6 +101,80 @@ def test_unexpected_errors_and_closed_input_exit_with_2(compose_file, monkeypatc
 def test_text_from_an_app_can_not_control_the_terminal(capsys):
     cli.Prompts().show("caf\u00e9 \x1b[31mred\x07\x9b\n\tnext")
     assert capsys.readouterr().out == "café [31mred\n\tnext\n"
+
+
+def test_no_prompt_or_error_can_control_the_terminal(monkeypatch, tmp_path):
+    # Settings and messages come from the compose file, and the user has to decide with these.
+    bad, shown = "\x1b]0;TITLE\x07\x1b[2J\x9b", []
+
+    def prompt(text, default=None, **options):
+        shown.append(f"{text}{default}")
+        return default if default is not None else ""
+
+    monkeypatch.setattr(cli.typer, "prompt", prompt)
+    monkeypatch.setattr(cli.typer, "confirm", lambda text: shown.append(text))
+    prompts = cli.Prompts()
+    # Pressing Enter still gives the real value, also if we can't show all of it.
+    assert prompts.ask(f"Use{bad}", f"value{bad}") == f"value{bad}"
+    prompts.confirm(f"Sure{bad}?")
+    prompts.wait(f"Enter{bad}")
+    assert len(shown) == 3
+    assert all(text.isprintable() for text in shown)
+
+    errors = [ComposeError, sandbox.SandboxError, ReportError, RecordingError, RuntimeError]
+    for error in errors:
+
+        def fails(*args, error=error):
+            raise error(f"wrong{bad}")
+
+        monkeypatch.setattr(cli, "run_app", fails)
+        result = CliRunner().invoke(app, ["a.yml", "--yes"])
+        assert result.exit_code == 2
+        assert "wrong" in result.output
+        assert not set(result.output) & set(bad[:1] + "\x07\x9b")
+
+    def full(*args):
+        raise OSError(28, f"No space{bad}")
+
+    monkeypatch.setattr(cli, "run_app", lambda *args: SimpleNamespace(found=True))
+    monkeypatch.setattr(cli, "save_report", full)
+    result = CliRunner().invoke(app, ["a.yml", "--yes", "--output", str(tmp_path)])
+    assert "No space" in result.output
+    assert "\x1b" not in result.output
+
+
+def test_an_error_without_a_text_is_explained(monkeypatch, tmp_path):
+    def swapped(*args):
+        raise OSError(None, None)
+
+    monkeypatch.setattr(cli, "run_app", lambda *args: SimpleNamespace(found=True))
+    monkeypatch.setattr(cli, "save_report", swapped)
+    result = CliRunner().invoke(app, ["a.yml", "--yes", "--output", str(tmp_path)])
+    assert "None" not in result.output
+    assert "folder changed" in result.output
+    assert result.exit_code == 1
+
+
+TALKS = """
+from unlatched import cli
+def run_app(*args):
+    for _ in range(50):
+        cli.typer.echo("x" * 10000)
+cli.run_app = run_app
+cli.app(["a.yml", "--yes"])
+"""
+
+
+@pytest.mark.parametrize("closed", [["stdout"], ["stdout", "stderr"]])
+def test_output_that_nobody_reads_is_a_failure(closed):
+    # As with `| head`, or when the terminal closes. A 1 would mean that something was found.
+    pipe = subprocess.PIPE
+    with subprocess.Popen([sys.executable, "-c", TALKS], stdout=pipe, stderr=pipe) as process:
+        for name in closed:
+            getattr(process, name).close()
+        assert process.wait(30) == 2
+        if "stderr" not in closed:
+            assert b"Traceback" not in process.stderr.read()
 
 
 def test_a_report_that_can_not_be_saved_does_not_hide_the_result(monkeypatch, tmp_path):
@@ -147,6 +230,23 @@ def test_a_part_that_stopped_is_a_failure(monkeypatch, tmp_path):
         assert CliRunner().invoke(app, args).exit_code == code
 
 
+def test_pages_that_did_not_load_completely_are_a_failure(monkeypatch, tmp_path):
+    missed = ["https://127.0.0.1:4000/app.js"]
+    for results, code in (([FINE], 2), ([LEAK], 1)):
+        monkeypatch.setattr(cli, "run_app", lambda *args, r=results: report(r, not_loaded=missed))
+        args = ["a.yml", "--yes", "--output", str(tmp_path)]
+        assert CliRunner().invoke(app, args).exit_code == code
+
+
+def test_a_run_that_was_cut_short_is_a_failure(monkeypatch, tmp_path):
+    for results, code in (([FINE], 2), ([LEAK], 1)):
+        monkeypatch.setattr(
+            cli, "run_app", lambda *args, r=results: report(r, not_complete=["the time was up"])
+        )
+        args = ["a.yml", "--yes", "--output", str(tmp_path)]
+        assert CliRunner().invoke(app, args).exit_code == code
+
+
 def test_people_can_see_their_version():
     # Bug reports ask for it. This must not be taken for the name of a compose file.
     result = CliRunner().invoke(app, ["--version"])
@@ -164,6 +264,7 @@ def test_clean_says_what_it_does_not_remove(monkeypatch, state_dir):
     assert removed == ["0123456789ab"]
     assert "live, live-data" in result.output
     assert "not removed" in result.output
+    assert "another user" in result.output
     # Not if you ask for one run.
     result = CliRunner().invoke(app, ["clean", "0123456789ab"], input="n\n")
     assert "live" not in result.output
@@ -251,7 +352,7 @@ def test_the_whole_flow(state_dir, monkeypatch):
 def test_people_are_warned_if_the_app_can_send_them_to_their_real_one():
     # Before the first step, because opening the app is already enough.
     person = FakePerson(agree=False, steps=["not reached"])
-    visitor = run.ByHand(person, None, 4000, "unlatched-0a1b2c3d", way_out="localhost:3000")
+    visitor = run.ByHand(person, None, 4000, "unlatched-0a1b2c3d", way_out="http://localhost:3000")
     with pytest.raises(KeyboardInterrupt):
         visitor.use_the_app()
     assert "http://localhost:3000" in person.screen

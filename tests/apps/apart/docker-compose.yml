@@ -9,3 +9,18 @@ services:
     command: ["python3", "-u", "/app/api.py"]
     volumes: ["./api.py:/app/api.py:ro"]
     ports: ["8000:8000"]
+  monitor:
+    image: python:3-alpine
+    command: ["python3", "-u", "/app/monitor.py"]
+    environment:
+      PORT: "9090"
+    volumes: ["./monitor.py:/app/monitor.py:ro"]
+    ports: ["9090:9090"]
+  quiet:
+    image: python:3-alpine
+    command: ["python3", "-u", "/app/monitor.py"]
+    environment:
+      PORT: "9100"
+      QUIET: "1"
+    volumes: ["./monitor.py:/app/monitor.py:ro"]
+    ports: ["9100:9100"]

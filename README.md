@@ -84,6 +84,7 @@ flowchart LR
 | **Addresses that scanners try first** | `/.git/config` gives away the source code, and nobody noticed because no page links to it |
 | **Sessions that survive a logout** | Someone with a copied cookie is still logged in after you log out |
 | **Well-known logins** | `admin / admin` works, and the app never asked you to change it |
+| **Apps that believe who you say you are** | Sending `Remote-User: admin` or `X-Forwarded-For: 127.0.0.1` opens private pages without a login |
 | **Sign-up that stays open** | You made your account, and the next stranger can make one too |
 
 It also shows **which other servers the app tried to contact**, such as one for updates or statistics. The sandbox has no internet, so nothing is sent.
@@ -97,8 +98,8 @@ Every finding has a label:
 
 - Signs up, logs in, finishes setup pages and logs out by itself.
 - Finds the login in your compose file, the password that some apps print in their log, or the code for their setup that they save in a file.
-- Works with apps that need their own address on `localhost`, or that have their pages and their API on different ports.
-- Lets you take over in your own browser if the automatic one can't get in.
+- Works with apps that only speak HTTPS, apps you built with `docker compose build`, apps that need their own address on `localhost`, and apps whose pages and API are on different ports.
+- Lets you take over in your own browser if the automatic one can't get in, and saves `unlatched-help.md` so you can share where it got stuck.
 - Says how to check every finding yourself, mostly with one `curl` command.
 - Writes the report to your screen, to Markdown and to JSON.
 - Shows what is new since an earlier report, for example after an update of the app.
@@ -166,11 +167,11 @@ It is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
 | `--env-file` | Test values for variables in the compose file. **Never use your real `.env`** |
 | `--keep` | Leave the app running, so you can try the `curl` commands. `unlatched clean` removes it |
 | `--compare` | An earlier `unlatched-report.json`, to see what is new since then. For example after an update |
-| `--output` | Folder for the report |
+| `--output` | Folder for the report and `unlatched-help.md` |
 | `--yes` | Don't ask any questions, for example in a script |
 | `--version` | Show which version you have |
 
-Exit codes: `0` nothing found, `1` something found, `2` the test failed, got no further than the start page, or a part of the app stopped with an error. With `--compare`, `1` means that something new was found.
+Exit codes: `0` nothing found, `1` something found, `2` the test failed or was not complete (for example nothing behind the start page, a part stopped, or the run ended early). With `--compare`, `1` means that something new was found.
 
 ## What it does not test
 
@@ -180,7 +181,7 @@ Exit codes: `0` nothing found, `1` something found, `2` the test failed, got no 
 - Live connections, such as WebSockets.
 - Whether one user can see the data of another user, if the app doesn't let a second person sign up.
 - Pages that the browser didn't open, apart from [13 well-known addresses](https://unlatched.dev/docs/limits/#pages-it-didnt-open) such as `/metrics`.
-- Other ports in the compose file, if the pages of the app don't use them. The report names them, and you can test them one at a time.
+- Other ports in the compose file that the pages don't use: on other web ports, unlatched only takes a quick look at those 13 fixed addresses, and the usual ports of databases or non-web ports are not asked at all. The report says which ports only got this quick look and which were not tested, and you can test another web page with `--service` and `--port`.
 - Known vulnerabilities in the software. Use a scanner such as [Trivy](https://github.com/aquasecurity/trivy) for that.
 
 ## How the sandbox protects you
@@ -207,7 +208,7 @@ No, and that won't be added. unlatched only sends requests to containers it star
 <details>
 <summary><strong>My compose file builds the image itself. Does that work?</strong></summary>
 
-Not yet. The app needs a published image.
+Yes, if you run `docker compose build` first. unlatched never builds apps itself, because a build runs code of the app with internet access. See [The sandbox](https://unlatched.dev/docs/sandbox/#the-app-wont-start) for details.
 </details>
 
 <details>

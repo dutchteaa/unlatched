@@ -15,7 +15,7 @@ Found a way around the sandbox, or another security problem in unlatched itself?
 - The message on your screen, without passwords, your own addresses and what unlatched found.
 - Your version of unlatched (`unlatched --version`) and of Docker (`docker version`).
 
-Is an app hard to get into? Then name it and describe its login page, such as "the password field is on a second page".
+Is an app hard to get into? Then paste `unlatched-help.md` into the form (read it first to check that nothing private is in it), or describe its login page, such as "the password field is on a second page".
 
 ## Set up
 
@@ -35,13 +35,16 @@ The last command tests an app with mistakes on purpose. It should find ten.
 | Where | What |
 | --- | --- |
 | [src/unlatched](src/unlatched) | The program |
-| [tests/apps/leaky](tests/apps/leaky) | A small app with a mistake for every check. unlatched must find them all |
-| [tests/apps/tight](tests/apps/tight) | The same app without the mistakes. unlatched must stay silent |
+| [tests/apps/leaky](tests/apps/leaky) | A small app with mistakes on purpose (checks 1 to 6). unlatched must find them all |
+| [tests/apps/tight](tests/apps/tight) | The same app without the mistakes. unlatched must stay silent. Its `trusting.yml` turns on a login-header mistake, and `https.yml` makes it speak HTTPS only |
+| [tests/apps/sealed](tests/apps/sealed) | A small app that only speaks HTTPS, with a test-only self-signed certificate |
 | [tests/apps/awkward](tests/apps/awkward) | An app without mistakes that is hard for a browser to use |
 | [tests/apps/setup](tests/apps/setup) | An app without mistakes that needs a setup first, and then starts again. In `secret.yml`, that setup asks for a secret from a file |
 | [tests/apps/lobby](tests/apps/lobby) | An app without mistakes that starts with `admin / admin`, wants a new password first, and has the same start page for everyone |
 | [tests/apps/homebound](tests/apps/homebound) | An app with one mistake that only works on its own address, `http://localhost:3000` |
-| [tests/apps/apart](tests/apps/apart) | An app in two parts: a page, and an API on another port. The mistake is in the API |
+| [tests/apps/apart](tests/apps/apart) | A page, an API on another port, and two ports that the pages don't use. It has two mistakes: one in the API, and an open `/metrics` on another port |
+| [tests/apps/homemade](tests/apps/homemade) | A tiny app built from a Dockerfile, with no `image:` line |
+| [tests/apps/picky](tests/apps/picky) | An app that nobody can get into and that repeats settings and input, to test `unlatched-help.md` |
 | [docs/plans](docs/plans) | Plans for what may come next |
 | [site](site) | The website and the docs |
 | [CLAUDE.md](CLAUDE.md) | The design, and the rules that keep users safe |
@@ -68,7 +71,7 @@ If a test fails, fix the cause. Don't make a check less strict to get it to pass
 
 ## Send your change
 
-Open a pull request to `main` with small commits, one change each. Do you change an option or a finding? Then change the README and [the docs](site/src/content/docs/docs) too. [site/README.md](site/README.md) explains how to build the website.
+Open a pull request to `main` with small commits, one change each. Do you change an option or a finding? Then change the README and [the docs](site/src/content/docs/docs) too. [site/README.md](site/README.md) explains how to build the website. If you rename a job or a part of the matrix in `.github/workflows/test.yml` or `site.yml`, update the branch rule on GitHub too, or nothing can be merged into `main`.
 
 For something big, open an issue first, so you don't do work for nothing.
 
@@ -81,9 +84,11 @@ Once, before the first release:
 1. On PyPI, add a [pending trusted publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/): project `unlatched`, owner `dutchteaa`, repository `unlatched`, workflow `release.yml`, environment `pypi`.
 2. On GitHub, make an environment called `pypi` in the settings of the repository, and add yourself as a required reviewer. Then nothing is published before you approve it.
 
-For every release:
+For every release (`main` only changes through a pull request with all checks passing):
 
 1. Set the version in `pyproject.toml`, and run `uv lock`.
 2. In [CHANGELOG.md](CHANGELOG.md), write what changed, with the version and the date: `## 0.2.0 - 2027-01-31`.
-3. Merge that to `main`, and wait until all tests pass.
-4. Push the tag, such as `v0.2.0`, and approve the release on GitHub.
+3. Open a pull request to `main`, wait until all checks pass, merge it, and wait until the checks pass on `main` too.
+4. Push the tag, such as `v0.2.0`, on a commit on `main`, and approve the release on GitHub. The release job stops if the commit is not on `main`. A GitHub rule also blocks moving or deleting `v*` tags, so a mistake in a tag means a new version.
+
+The release job builds with locked tools from the `build` group in `pyproject.toml`. To update them, run `uv lock --upgrade-package hatchling`. When you update `setup-uv` in the workflows, update the `version` of `uv` next to it in the same commit.

@@ -1,6 +1,6 @@
 [project]
 name = "unlatched"
-version = "0.2.4"
+version = "0.3.0"
 description = "Find out what your self-hosted apps leave open, before someone else does."
 # PyPI can't show the README: it has links to files and a diagram.
 readme = "docs/pypi.md"
@@ -33,6 +33,8 @@ unlatched = "unlatched.cli:app"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]
+# What builds the package. With this, uv.lock has a hash of all of them, and the workflows use those.
+build = ["hatchling"]
 
 [build-system]
 requires = ["hatchling"]

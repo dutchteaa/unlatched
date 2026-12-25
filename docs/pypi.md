@@ -27,6 +27,7 @@ It finds:
 - Addresses that scanners try first, such as `/.git/config` and `/metrics`.
 - Sessions that still work after you log out.
 - Well-known logins, such as `admin / admin`.
+- Apps that believe a request header such as `Remote-User` or `X-Forwarded-For` from anyone.
 - Sign-up that stays open to strangers.
 
 It also shows which other servers the app tried to contact.

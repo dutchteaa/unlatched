@@ -21,11 +21,23 @@ Usually one to five minutes. The first time is longer, because Docker has to dow
 
 ## The browser can't log in. What now?
 
-Give it a login with `--user` and `--password`, or use the app yourself with `--manual`. See [Options](../options/#getting-in).
+You can still test the app yourself: give unlatched a login with `--user` and `--password`, or log in and click around in your own browser with `--manual`. See [Options](../options/#getting-in).
+
+When the automatic browser can't get in, unlatched also saves a file called `unlatched-help.md` in your current folder (or the folder from `--output`), readable only by you. Nothing is ever sent anywhere by itself.
+
+**What is in `unlatched-help.md`:** the versions of unlatched, Docker and Compose, the image digests and names of images that everyone can download (such as from Docker Hub or `ghcr.io`; `build:` images only say `built with docker compose build`, and all others say `an image of your own`), which keys were changed or removed in the compose file, why the browser stopped, and the steps it took (paths without query values, field and button labels, and short messages the page showed).
+
+**What it tries to leave out:** passwords, logins, setup codes, settings from your compose file and `--env-file`, words from copied files, folder and container names, query values, and server or email addresses.
+
+**Read the file before you share it.** unlatched hides too much rather than too little, but it can't know everything that is private to you — for example, private text baked into an image you built yourself. Once you checked it, paste it into [the bug form on GitHub](https://github.com/dutchteaa/unlatched/issues/new?template=bug.yml) or share it [on Discord](https://discord.gg/UuqkAwJURq).
 
 ## My compose file builds the image itself. Does that work?
 
-Not yet. The app needs a published image.
+Yes, if you run `docker compose build` first. unlatched never builds apps itself, because a build runs code of the app with internet access. See [The sandbox](../sandbox/#the-app-wont-start) for details and tips on `.env` files.
+
+## My app only speaks HTTPS. Does that work?
+
+Yes, also with a self-signed certificate. The sandbox speaks HTTPS to the app, and you open it with `http://`. See [What it does not test](../limits/#apps-that-speak-https) for a few exceptions.
 
 ## Can I use it on a server over SSH?
 
@@ -37,7 +49,7 @@ Not directly. It needs Linux and Docker Engine. A virtual machine with Linux wor
 
 ## Does it send anything to the internet?
 
-It downloads the app, the browser and the proxy, and nothing else. The report stays on your computer.
+It downloads the app, the browser, the small browser library from PyPI, and the proxy, and nothing else. The report stays on your computer.
 
 ## How do I remove everything?
 

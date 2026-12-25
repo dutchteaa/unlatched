@@ -27,6 +27,8 @@ Other programs on your computer can see a password in a command. Set `UNLATCHED_
 
 Use the app yourself, in your own browser. unlatched tells you what to do in three steps, and asks you to press Enter after each one. Use a private window, so cookies from your other apps stay out of the sandbox.
 
+Unlike the automatic browser, your own browser can still reach the internet and other servers on your network. unlatched blocks redirects that lead out of the sandbox, but a page can still send your browser elsewhere through a script or a link, so use `--manual` only for an app you would also open normally. Don't upload very large files, such as a video, because the proxy keeps a whole upload in its memory (2 GB at most) and that can stop the test.
+
 ```bash
 unlatched docker-compose.yml --manual
 ```
@@ -39,7 +41,7 @@ Does the setup ask for a code that the app saved in a file? If the log of the ap
 
 ### `--service` and `--port`
 
-What to open, if the compose file has more than one web page and unlatched can't tell which one is the app. The port is the one inside the container.
+What to open, if the compose file has more than one web page and unlatched can't tell which one is the app. The port is the one inside the container. If the app opens on an HTTP port that only sends visitors to HTTPS on another port, use `--port` to choose the HTTPS port.
 
 ```bash
 unlatched docker-compose.yml --service web --port 8080
@@ -59,7 +61,7 @@ unlatched docker-compose.yml --env-file test.env
 
 ### `--yes`, `-y`
 
-Don't ask any questions, for example in a script. If the browser can't get in, the test fails instead of asking you to help.
+Don't ask any questions, for example in a script. If the browser can't get in, the test fails instead of asking you to help. If one service has a plain HTTP port and another only has `443` or `8443`, `--yes` opens the plain HTTP port and says so (use `--service` and `--port` if you meant the other one).
 
 ```bash
 unlatched docker-compose.yml --yes
@@ -87,7 +89,7 @@ With this option, the exit code is only `1` if something **new** was found. [Com
 
 ### `--output`
 
-The folder for the report. Without this, it is the folder you are in.
+The folder for the report, and for `unlatched-help.md` if the browser can't get in. Without this, it is the folder you are in.
 
 ```bash
 unlatched docker-compose.yml --output reports
@@ -121,4 +123,4 @@ For use in scripts:
 | --- | --- |
 | `0` | Nothing found in the requests that were tested. With `--compare`: nothing new |
 | `1` | Something was found, confirmed or review. With `--compare`: something new |
-| `2` | The test failed, got no further than the start page, or a part of the app stopped with an error. It says nothing about the app |
+| `2` | The test failed or was not complete (for example nothing behind the start page, a part stopped, or the run ended early). It says nothing about the app |

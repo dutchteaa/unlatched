@@ -36,6 +36,8 @@ CONFIRMED: Anyone can list the uploaded files
 | **Anyone can read the description of the API** | A list of all addresses of the app. Often on purpose |
 | **You stay logged in after logging out** | The old session still works. Someone who copied it stays logged in |
 | **Anyone can log in with a well-known name and password** | The app has a login such as `admin / admin`, and nobody had to change it |
+| **Anyone can say that they are you** | The app believes a line in the request such as `Remote-User` from everyone, instead of only from a proxy |
+| **Anyone can pretend to be on this computer** | The app skips the login if a request sends `X-Forwarded-For: 127.0.0.1` or `X-Real-IP: 127.0.0.1` |
 | **Strangers can create an account** | After the first account was made, a second visitor could make one too |
 
 ## Is it a real problem?
@@ -73,6 +75,10 @@ That is normal for an app that is meant for others, such as a forum. If the app 
 
 That is how a wiki or a family photo album should work. But if you want to give someone an account and keep your own things private, look for a setting first, or make something and look at it from the other account.
 
+### Anyone can say that they are you
+
+Some apps let a reverse proxy in front of them do the login, and believe a line in the request such as `Remote-User` or `X-Forwarded-For`. If anyone can reach the app's port directly, they can send that line themselves. Make sure that only the proxy can reach the app, or turn this setting off.
+
 ## You found something real
 
 **First check that it isn't meant to be this way.** Confirmed means that unlatched saw it happen, not that it is a mistake. Many apps make new things public unless you choose otherwise. Look in the settings and the documentation of the app, or search its issues for words such as "public" or "guest".
@@ -86,10 +92,11 @@ Send them the address, the `curl` command and the version of the app. Until ther
 That is good news, but it doesn't mean the app is safe. It means nothing was found in the requests that were tested. The end of the report shows how many that were, and what was skipped:
 
 ```text
-Tested without a login: 1 public before login, 5 protected, 3 came with the app, 5
-confirmed, 1 review
+Tested without a login: 1 public before login, 13 protected, 3 came with the app
 Skipped: 8 can change something
+After logout: the old session stopped working (9 pages tested)
 Well-known logins: none of the 4 we tried works
+Login by header: not accepted
 Sign-up as a stranger: could not create a second account
 Second account: not tested: could not create a second account
 Well-known addresses: none of the 13 answered
@@ -99,7 +106,17 @@ Does it say **Too little was tested**? Then the browser got no further than the 
 
 Does it say **A part of the app stopped with an error**? Often that is a database without a password. The last messages of that part are on your screen, above the report. If it misses a value, pass a made-up one with [`--env-file`](../options/#--env-file) and test again. If it needs something that the sandbox never gives, such as `docker.sock`, then unlatched can't test the pages that use it.
 
-If more was skipped than tested, the report warns you. It also names the ports in your compose file that were not tested, because unlatched opens one web page of an app at a time. Test another one with [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
+Does it say **The app speaks HTTPS itself**? That is only information. The sandbox speaks HTTPS to the app for you, so the `curl` commands in the report start with `http://`.
+
+Does it say **the test is not complete**? Something stopped part of the test from running, and the exit code is `2` unless something was found (anything found before that is still in the report). The report names the reason:
+
+- **The time was up, or the browser stopped:** the app was too slow or too big, or the browser ran into a problem. Use [`--manual`](../options/#--manual) and open the pages you care about yourself.
+- **The proxy stopped, or the app got too many requests:** the recording grew too large, or an upload was too big. Run again without very large uploads, or open fewer pages with `--manual`.
+- **Pages tried to load a full `https://` address of the app, or the address of a container:** the report names up to three addresses. Look in the app's settings to see if it should use another address (pages normally can't reach a container by its internal name in your own browser either).
+
+Does it say **the automatic browser stopped clicking around**? It ran out of time before opening every page of a big app. That doesn't change the exit code; use [`--manual`](../options/#--manual) if you want to open more pages yourself.
+
+If more was skipped than tested, the report warns you. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses, and which were not tested at all. To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
 ## Compare with an earlier report
 
@@ -110,7 +127,7 @@ Compared with 2026-12-23 14:02 UTC: 1 new, 5 the same, 1 gone, 1 not tested this
 Updated since then: notes
 ```
 
-- **New:** the earlier run didn't find this. If it also didn't test that address, the report says so, because then the problem can be older than the update.
+- **New:** the earlier run didn't find this. If it also didn't test that address or that check, the report says so, because then the problem can be older than the update.
 - **The same:** it was in the earlier report too. It is still a problem.
 - **Gone:** unlatched asked for the same address again, and now it is closed.
 - **Not tested this time:** the browser didn't come across it. It can still be there, so don't count on it being solved.
@@ -135,4 +152,4 @@ An empty list doesn't mean that the app contacts nobody. unlatched can't see ser
 
 ## Before you share a report
 
-Your session is replaced with `<your-session-cookie>`, and a code from the setup of the app with `<setup-code>`. The names and addresses inside the app are still in the report, so read it before you send it to someone. The JSON file even has every address that was opened, also the ones without a problem.
+Your session is replaced with `<your-session-cookie>`, and a code from the setup of the app with `<setup-code>`. A password that an app writes in an unusual way (for example in HTML, base64, or with different capitals) can still stay in the report. If a login header worked, the name of the test account is in the finding and its `curl` command, also if it came from `--user`. The names and addresses inside the app are still in the report, so read it before you send it to someone. The JSON file even has every address that was opened, also the ones without a problem.

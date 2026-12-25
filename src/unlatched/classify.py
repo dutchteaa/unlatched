@@ -42,6 +42,11 @@ class Answer:
         return "\n".join([self.header("Location"), self.header("Content-Disposition"), body])
 
     @property
+    def packed_twice(self) -> bool:
+        """Then `body` is not unpacked, so we can't read it."""
+        return "," in self.header("Content-Encoding")
+
+    @property
     def ok(self) -> bool:
         return 200 <= self.status < 300
 
@@ -128,9 +133,12 @@ def _address_forms(path: str) -> set[str]:
     full, path = path, split_address(path)[1]
     without_query = path.partition("?")[0]
     forms = {full, path, without_query, without_query.rstrip("/").rpartition("/")[2]}
-    forms |= {part.partition("=")[2] for part in path.partition("?")[2].split("&")}
+    # Not more, because an address can have thousands of values, and we look for all of them.
+    forms |= {part.partition("=")[2] for part in path.partition("?")[2].split("&", 50)[:50]}
     forms |= {unquote(form) for form in forms}
-    forms |= {quote(form, safe="") for form in forms} | {quote(form) for form in forms}
+    # An address can have bytes that are not text (see `_raw` in replay.py).
+    odd = {"errors": "surrogateescape"}
+    forms |= {quote(f, safe="", **odd) for f in forms} | {quote(f, **odd) for f in forms}
     forms |= {html.escape(form) for form in forms}
     # Short ones, such as `/` or `id`, would match all over the page.
     return {form for form in forms if len(form) > 3}
@@ -156,10 +164,10 @@ def came_with_the_app(answer: Answer, started: float) -> bool:
         return True
     try:
         modified = parsedate_to_datetime(answer.header("Last-Modified"))
-    except ValueError:
+        # Some apps send 1970 or 1980 for live pages, so such a date proves nothing.
+        return modified.year > 1980 and modified.timestamp() < started - 1
+    except (ValueError, TypeError, OverflowError, OSError):
         return False
-    # Some apps send 1970 or 1980 for live pages, so such a date proves nothing.
-    return modified.year > 1980 and modified.timestamp() < started - 1
 
 
 # --- Folder listings --------------------------------------------------------
@@ -167,10 +175,12 @@ def came_with_the_app(answer: Answer, started: float) -> bool:
 
 def is_listing(answer: Answer) -> bool:
     """Recognise the page a web server makes when a folder has no page of its own."""
-    text = answer.text
     title = r"<(title|h1)>\s*(index of|directory listing|listing directory|directory:)\s"
-    parent = r"<a [^>]*href=\"?(\.\./?\"|[^>]*>\s*parent directory)"
-    return answer.ok and any(re.search(p, text, re.IGNORECASE) for p in (title, parent))
+    # Two patterns, because one for both is slow if a tag has many times `href=` in it.
+    parent = r"<a [^<>]*href=\"?\.\./?\""
+    by_name = r"<a (?=[^<>]*href=)[^<>]*>\s*parent directory"
+    patterns = (title, parent, by_name)
+    return answer.ok and any(re.search(p, answer.text, re.IGNORECASE) for p in patterns)
 
 
 # --- Results ----------------------------------------------------------------

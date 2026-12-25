@@ -15,8 +15,10 @@ import pytest
 
 from unlatched.compose import (
     LABEL,
+    BuiltImage,
     ComposeError,
     add_dns,
+    add_limits,
     add_proxy,
     build_sandbox,
     check_files,
@@ -26,6 +28,7 @@ from unlatched.compose import (
     find_real_addresses,
     local_address,
     local_places,
+    only_docker_knows,
     other_ports,
     own_ports,
     published_ports,
@@ -227,6 +230,23 @@ def test_only_a_plain_name_can_be_extended(folder, file):
         assert str(error.value).isprintable()
 
 
+def test_an_address_that_only_appears_after_compose_shortens_it_is_refused(folder):
+    # From a folder deeper, `../github.com/a/b` is `github.com/a/b`, and Compose downloads that.
+    decoy = folder / "github.com" / "a" / "b"
+    decoy.parent.mkdir(parents=True)
+    decoy.write_text("services: {b: {image: x}}")
+    for depth, name in (("sub", "../"), ("sub/deep", "../../"), ("sub", "./../")):
+        (folder / depth).mkdir(parents=True, exist_ok=True)
+        extending(folder, f"{name}github.com/a/b", f"{depth}/base.yml")
+        with pytest.raises(ComposeError, match="github.com"):
+            check_files(extending(folder, f"{depth}/base.yml"))
+
+
+def test_a_folder_with_a_dot_gets_a_hint(folder):
+    with pytest.raises(ComposeError, match=r"dot in its name.*`\./`"):
+        check_files(extending(folder, "conf.d/base.yml"))
+
+
 def test_a_variable_in_the_name_of_a_file_is_explained(folder):
     with pytest.raises(ComposeError, match="variable"):
         check_files(extending(folder, "${FOLDER:-.}/base.yml"))
@@ -367,7 +387,7 @@ def test_an_empty_entrypoint_is_kept(build):
 
 def test_empty_keys_are_not_listed(build):
     sandbox = build({"command": None, "entrypoint": None, "privileged": False, "labels": {}})
-    assert sandbox.changes == []
+    assert [c for c in sandbox.changes if c.key != "image"] == []
     assert "command" not in web(sandbox)
 
 
@@ -378,14 +398,39 @@ def test_ports_are_dropped(build):
 
 
 def test_build_without_image_stops(build):
-    with pytest.raises(ComposeError, match="web.*published image"):
+    with pytest.raises(ComposeError, match="web.*docker compose build"):
         build({"image": None, "build": {"context": "."}})
 
 
 def test_build_next_to_an_image_is_dropped(build):
     sandbox = build({"build": {"context": "."}})
     assert "build" not in web(sandbox)
-    assert change(sandbox, "build")
+    assert change(sandbox, "build").what == "removed"
+
+
+def test_a_built_image_lists_its_date_and_env_warning(folder, tmp_path):
+    image_id = "sha256:" + "a" * 64
+    project = {
+        "name": "app",
+        "services": {"web": {"image": image_id, "build": {"context": "."}}},
+    }
+    sandbox = build_sandbox(
+        project,
+        compose_dir=folder,
+        run_id=RUN,
+        run_dir=tmp_path / "run",
+        built={"web": BuiltImage("app-web", "2026-12-24")},
+    )
+    assert web(sandbox)["image"] == image_id
+    assert "build" not in web(sandbox)
+    assert set(sandbox.compose) == {"services", "networks", "volumes"}
+    build_changes = [c for c in sandbox.changes if c.key == "build"]
+    assert len(build_changes) == 1
+    assert "`app-web`" in build_changes[0].what
+    assert "2026-12-24" in build_changes[0].what
+    assert ".env" in build_changes[0].what
+    assert not build_changes[0].warning
+    assert not build_changes[0].host_power
 
 
 def test_the_sandbox_file_has_no_top_level_keys_we_did_not_choose(build):
@@ -569,10 +614,19 @@ def test_a_pipe_is_not_copied(build, folder):
     assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "pipe")]}))
 
 
-@pytest.mark.parametrize("name", [".env", ".env.local", "prod.env"])
+ENV_FILES = [".env", ".env.local", "prod.env", ".envrc", ".env-prod", ".env_live", "env", ".ENV"]
+
+
+@pytest.mark.parametrize("name", ENV_FILES)
 def test_env_files_are_never_copied(build, folder, name):
     (folder / name).write_text("SECRET=1")
     assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / name)]}))
+
+
+@pytest.mark.parametrize("name", ["env.js", "environment.yml", "envoy.yaml", "myenv"])
+def test_a_file_that_only_looks_like_an_env_file_is_copied(build, folder, name):
+    (folder / name).write_text("x")
+    assert len(build({"volumes": [bind(folder / name)]}).copies) == 1
 
 
 def test_an_env_file_behind_a_harmless_name_is_never_copied(build, folder):
@@ -718,6 +772,23 @@ def test_in_your_own_browser_the_address_on_localhost_is_replaced_too():
     }
 
 
+def test_in_your_own_browser_an_https_address_on_localhost_is_replaced_too():
+    environment = {
+        "APP_URL": "https://localhost:8443/sub",
+        "LIVE": "wss://localhost:8443/live",
+        "OTHER": "https://localhost:9000",
+    }
+    project = {"services": {"web": {"image": "a", "environment": environment}}}
+    found = find_real_addresses(project, "127.0.0.1:4000", own_ports=[8443])
+    # Our own address stays on http, because the proxy does the HTTPS.
+    assert {a.key: a.suggestion for a in found} == {
+        "APP_URL": "http://127.0.0.1:4000/sub",
+        "LIVE": "ws://127.0.0.1:4000/live",
+    }
+    # The automatic browser can use that address, so there it stays.
+    assert find_real_addresses(project, "127.0.0.1:4000") == []
+
+
 def test_an_app_can_use_its_published_port_or_the_one_inside():
     ports = [
         {"target": 8000, "protocol": "tcp", "published": "3000"},
@@ -757,6 +828,65 @@ def test_every_published_port_leads_to_its_own_container():
     assert len(places) == 8
 
 
+def published(*pairs):
+    return {"ports": [{"published": str(out), "target": inside} for out, inside in pairs]}
+
+
+@pytest.mark.parametrize("https", [443, 8443])
+def test_https_next_to_http_in_one_container_is_not_another_part(https):
+    # Those are the same pages twice.
+    project = project_with(web=published((80, 80), (https, https)), db=published((5432, 5432)))
+    assert entry_candidates(project) == [("web", 80)]
+    assert other_ports(project, ("web", 80)) == {}
+    # It is still a port that we didn't test.
+    assert f"web on port {https}" in untested_ports(project, ("web", 80))
+
+
+def test_a_container_that_only_has_https_is_another_part():
+    project = project_with(web=published((3000, 3000)), admin=published((9443, 8443)))
+    assert other_ports(project, ("web", 3000)) == {9443: ("admin", 8443)}
+    # Either of them can be the app, so only the user can tell.
+    assert entry_candidates(project) == [("web", 3000), ("admin", 8443)]
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        *(
+            ("http://notes:8000/a", True),
+            ("http://172.18.0.3/a", True),
+            ("http://[fd00::3]/a", True),
+        ),
+        *(("https://cloud.example.com/a", False), ("http://cloud.example.com:8000/a", False)),
+    ],
+)
+def test_a_name_with_a_dot_can_be_public(address, expected):
+    assert only_docker_knows(address) == expected
+
+
+def test_an_app_on_https_is_not_passed_over_for_the_page_of_another_service():
+    # Without the question, the report would be about the page of the database.
+    project = project_with(web=published((443, 443)), dbadmin=published((8080, 8080)))
+    assert entry_candidates(project) == [("web", 443), ("dbadmin", 8080)]
+    assert entry_candidates(project, service="web") == [("web", 443)]
+    assert entry_candidates(project_with(web=published((443, 443)))) == [("web", 443)]
+
+
+def test_an_https_address_without_a_port_leads_to_port_443():
+    admin = ("admin", 443)
+    project = project_with(web=published((3000, 3000)), admin=published((443, 443)))
+    places = local_places(project, ("web", 3000))
+    assert places["localhost"] == places["localhost:443"] == places["127.0.0.1"] == admin
+    # With http it is port 80, so that one goes first.
+    project = project_with(web=published((80, 80)), admin=published((443, 443)))
+    places = local_places(project, ("web", 80))
+    assert places["localhost"] == ("web", 80)
+    assert places["localhost:443"] == admin
+    # Unless port 80 is only there to send people to the part that we open.
+    project = project_with(web=published((80, 80), (443, 443)))
+    assert local_places(project, ("web", 443))["localhost"] == ("web", 443)
+
+
 @pytest.mark.parametrize(
     ("text", "address"),
     [
@@ -775,13 +905,34 @@ def test_every_published_port_leads_to_its_own_container():
         ("http://localhost.example.com:3000", None),
         ("http://my-localhost:3000", None),
         ("listening on localhost:3000", None),
-        # The sandbox only speaks plain HTTP.
+        # This app only speaks plain HTTP.
         ("https://localhost:3000", None),
         ("https:\\/\\/localhost:3000", None),
     ],
 )
 def test_the_address_that_an_app_uses_for_itself_is_found(text, address):
     assert local_address(text, [3000, 80, 8000]) == address
+
+
+@pytest.mark.parametrize(
+    ("text", "address"),
+    [
+        ("https://localhost:8443/app.js", "localhost:8443"),
+        ("https:\\/\\/127.0.0.1:8443\\/", "127.0.0.1:8443"),
+        ("wss://localhost:8443/live", "localhost:8443"),
+        ("http://localhost:8443", "localhost:8443"),
+        # Browsers leave out port 443, so the app never sees it either.
+        ("https://localhost/", "localhost"),
+        ("https://localhost:443/", "localhost"),
+        ("http://localhost:443/", "localhost:443"),
+        ("http://localhost/", None),
+        ("https://localhost:9000", None),
+        ("https://localhost:8443.example.com", None),
+        ("https://localhost.example.com:8443", None),
+    ],
+)
+def test_an_app_that_speaks_https_can_have_an_https_address(text, address):
+    assert local_address(text, [8443, 443], https=True) == address
 
 
 # --- Which service to open --------------------------------------------------
@@ -837,6 +988,11 @@ def test_ports_that_are_not_a_website_are_left_out():
 def test_a_strange_port_is_still_offered_if_it_is_the_only_one():
     assert entry_candidates(project_with(web={"ports": [port(443)]})) == [("web", 443)]
     assert entry_candidates(project_with(web={}), port=443) == [("web", 443)]
+
+
+def test_a_database_next_to_an_app_that_only_has_https_is_not_a_question():
+    project = project_with(web={"ports": [port(8443)]}, db={"ports": [port(5432)]})
+    assert entry_candidates(project) == [("web", 8443)]
 
 
 def test_the_same_port_published_twice_is_one_candidate():
@@ -943,7 +1099,7 @@ def test_the_dns_server_has_no_way_out(build, tmp_path):
 
 def test_every_other_container_uses_our_dns_server(build, tmp_path):
     compose = with_dns(with_proxy(build(others={"db": {"image": "x"}}), tmp_path), tmp_path)
-    services = use_dns(compose, ip_interface("172.18.0.2/16"))["services"]
+    services = use_dns(compose, ip_interface("172.18.0.2/16"), "s3cret")["services"]
     asks = {name: service.get("dns") for name, service in services.items()}
     # Also the proxy. It is on a normal network too, so any other DNS server could know the live
     # app of the user, and that can have the same name as the one in the sandbox.
@@ -956,10 +1112,44 @@ def test_every_other_container_uses_our_dns_server(build, tmp_path):
     assert services["unlatched-proxy"]["dns_search"] == ["."]
 
 
+GB = 1024**3
+
+
+@pytest.mark.parametrize("memory", [2 * GB, 16 * GB])
+def test_no_container_can_use_up_this_computer(build, tmp_path, memory):
+    compose = with_dns(with_proxy(build(others={"db": {"image": "x"}}), tmp_path), tmp_path)
+    services = add_limits(compose, memory)["services"]
+    assert set(services) == set(compose["services"])
+    for service in services.values():
+        assert 0 < service["mem_limit"] < memory
+        assert service["pids_limit"] >= 4096  # some databases don't start with less
+        # Also if Docker normally sends logs somewhere else. The user can read these.
+        assert service["logging"]["driver"] == "json-file"
+        assert service["logging"]["options"]["max-size"]
+    # A heavy app has to fit.
+    assert services["web"]["mem_limit"] == services["db"]["mem_limit"] >= memory * 0.7
+    # The proxy keeps an upload in its memory.
+    assert services["unlatched-proxy"]["mem_limit"] == min(2 * GB, services["web"]["mem_limit"])
+
+
+def test_our_own_containers_have_as_little_power_as_possible(build, tmp_path):
+    services = with_dns(with_proxy(build(), tmp_path), tmp_path)["services"]
+    for name in ("unlatched-proxy", "unlatched-dns"):
+        assert services[name]["cap_drop"] == ["ALL"]
+        assert services[name]["security_opt"] == ["no-new-privileges:true"]
+
+
 def test_the_proxy_knows_the_network_of_the_app(build, tmp_path):
     compose = with_dns(with_proxy(build(), tmp_path), tmp_path)
-    proxy = use_dns(compose, ip_interface("172.18.0.2/16"))["services"]["unlatched-proxy"]
+    proxy = use_dns(compose, ip_interface("172.18.0.2/16"), "s3cret")["services"]["unlatched-proxy"]
     assert proxy["environment"]["UNLATCHED_NETWORK"] == "172.18.0.0/16"
+    assert proxy["environment"]["UNLATCHED_SECRET"] == "s3cret"
+    assert "s3cret" not in str(
+        {
+            **use_dns(compose, ip_interface("172.18.0.2/16"), "s3cret")["services"],
+            "unlatched-proxy": None,
+        }
+    )
     assert proxy["environment"]["UNLATCHED_UPSTREAM"] == "web:80"
     # Otherwise it connects by name, before we could look at the address.
     assert "connection_strategy=lazy" in proxy["command"]
@@ -975,6 +1165,93 @@ def test_the_proxy_knows_the_network_of_the_app(build, tmp_path):
 def test_a_service_that_is_named_after_an_address_is_refused(build, name):
     with pytest.raises(ComposeError, match=f"`{re.escape(name)}`.*address"):
         build(others={name: {"image": "x"}})
+
+
+OUR_NAMES = [
+    *("unlatched-proxy", "unlatched-dns", "Unlatched-Proxy"),
+    "unlatched-0a1b2c3d4e5f-browser",  # the run in it is a new one every time
+]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"security_opt": ["seccomp:unconfined"]},
+        {"security_opt": ["apparmor=unconfined"]},
+        {"security_opt": ["label:disable"]},
+        {"security_opt": ["systempaths=unconfined"]},
+        {"userns_mode": "host"},
+        {"uts": "host"},
+        {"cgroup": "host"},
+        {"device_cgroup_rules": ["c 1:3 mr"]},
+        {"use_api_socket": True},
+    ],
+)
+def test_every_setting_with_power_over_this_machine_is_named(build, setting):
+    [key] = setting
+    sandbox = build(setting)
+    assert change(sandbox, key).host_power
+    assert key not in web(sandbox)
+
+
+def test_a_setting_that_takes_power_away_is_not_called_power(build):
+    sandbox = build({"security_opt": ["no-new-privileges:true"], "cgroup": "private"})
+    assert not any(c.host_power for c in sandbox.changes)
+
+
+def test_the_image_of_every_service_is_shown(build):
+    # An image is downloaded from wherever its name says, so the user has to see it first.
+    sandbox = build({"image": "registry.example.com/web:1"}, others={"db": {"image": "db:16"}})
+    images = {c.service: c.what for c in sandbox.changes if c.key == "image"}
+    assert "registry.example.com/web:1" in images["web"]
+    assert "db:16" in images["db"]
+    assert not any(c.warning or c.host_power for c in sandbox.changes if c.key == "image")
+
+
+STRANGE_TEXT = "/data\n\nNothing else is different.\x1b[2J\u2028more\x85end\rx"
+
+
+def test_a_text_from_the_file_can_not_add_lines_to_the_list(folder, build):
+    sandbox = build(
+        {
+            "image": f"x{STRANGE_TEXT}",
+            "container_name": "a",
+            "volumes": [bind(STRANGE_TEXT, STRANGE_TEXT), {"type": "volume", "target": "/x\ny"}],
+            "env_file": [{"path": f"/a{STRANGE_TEXT}"}],
+            "x\ny": {"a": 1},
+        }
+    )
+    for each in sandbox.changes:
+        for text in (each.service, each.key, each.what):
+            assert text.isprintable(), text
+    project = {"services": {"web": {"environment": {"APP_URL": "https://a.example.com\nx"}}}}
+    [address] = find_real_addresses(project, "127.0.0.1:4000")
+    assert address.value.isprintable()
+    # What we put in its place still has to work.
+    assert address.suggestion == "http://127.0.0.1:4000\nx"
+
+
+@pytest.mark.parametrize("name", OUR_NAMES)
+def test_the_app_can_not_have_the_name_of_our_own_containers(build, name):
+    # The browser finds our proxy by its name. If the app answers to it too, we record nothing.
+    aliases = {"networks": {"backend": {"aliases": ["fine", name]}}}
+    with pytest.raises(ComposeError, match=f"`{name}`.*`other`"):
+        build(others={"other": {"image": "x", **aliases}})
+    with pytest.raises(ComposeError, match=f"`{name}`.*`other`"):
+        build(others={"other": {"image": "x", "container_name": name}})
+    with pytest.raises(ComposeError, match=f"`{name}`"):
+        build(others={name: {"image": "x"}})
+
+
+def test_docker_gives_the_app_no_other_names(build):
+    # A container also answers to its hostname.
+    names = {"hostname": "unlatched-proxy", "domainname": "x", "links": ["db:unlatched-proxy"]}
+    assert not set(names) & set(web(build(names)))
+
+
+@pytest.mark.parametrize("name", ["unlatched", "my-unlatched-proxy", "unlatched-demo"])
+def test_a_name_that_only_looks_like_ours_is_fine(build, name):
+    assert build({"container_name": name})
 
 
 @pytest.mark.parametrize("name", ["web1", "1st", "a.b.c.d", "172-17-0-1", "1.2.3.4.5", "local"])

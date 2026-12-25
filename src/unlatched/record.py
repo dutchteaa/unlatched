@@ -20,6 +20,10 @@ LOGGED_IN = "logged in"
 AFTER_LOGOUT = "after logout"
 
 
+class RecordingError(Exception):
+    """The recording can't be used. The message is shown to the user."""
+
+
 @dataclass(frozen=True)
 class Exchange:
     """One request and what the app answered. Bodies are never recorded."""
@@ -82,6 +86,11 @@ def load_recording(path: Path) -> list[Exchange]:
             # The proxy can be in the middle of writing the last line.
             if line.endswith("\n"):
                 values = json.loads(line)
+                if values.get("full"):
+                    raise RecordingError(
+                        "The app sent or got too many requests to keep them all, so we can't test "
+                        "it. This can happen if a page keeps asking for something."
+                    )
                 requests.setdefault(values.pop("id"), {}).update(values)
 
     known = {f.name for f in fields(Exchange)}
@@ -139,6 +148,9 @@ def load_lookups(path: Path, run_id: str, own_names: set[str]) -> dict[str, list
         name = entry["name"].rstrip(".").lower()
         # `.arpa` asks for the name that belongs to an address, so it is not a server.
         if name in own_names or name.endswith(".arpa"):
+            continue
+        # What the pages load is a line of its own in the report (see `Contacted`).
+        if entry["who"].startswith(f"unlatched-{run_id}-browser."):
             continue
         # Docker calls a container `unlatched-<run>-<service>-<number>.<network>`.
         container = re.match(rf"unlatched-{run_id}-(.+)-\d+\.", entry["who"])
