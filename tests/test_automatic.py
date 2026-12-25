@@ -1286,6 +1286,21 @@ def test_admin_is_tried_when_there_is_only_a_password():
         ),
         ('level=info msg="created" password="s3cretword"', ("admin", "s3cretword")),
         ("Initial password is hunter22", ("admin", "hunter22")),
+        (
+            '{"level":"info","username":"owner","initial_password":"Gen-123456"}',
+            ("owner", "Gen-123456"),
+        ),
+        (
+            "First boot complete.\n  User: root@example.test\n  Pass: Gen-123456",
+            ("root@example.test", "Gen-123456"),
+        ),
+        ("  Email: owner@example.test\n  Pwd: MySecret99", ("owner@example.test", "MySecret99")),
+        ("  Pass: Gen-123456\n  User: root@example.test", ("root@example.test", "Gen-123456")),
+        (
+            "--- db ---\nUser: pg\nPass: dbsecret1\n--- web ---\nUser: owner\nPass: websecret1",
+            ("owner", "websecret1"),
+        ),
+        ("--- other ---\nUser: alice\n--- web ---\nPass: websecret1", ("admin", "websecret1")),
     ],
 )
 def test_a_password_in_the_log_of_the_app_is_found(log, login):
@@ -1293,7 +1308,30 @@ def test_a_password_in_the_log_of_the_app_is_found(log, login):
 
 
 @pytest.mark.parametrize(
-    "log", ["listening on port 8080", "password: no", "Checking passwords table", ""]
+    "log",
+    [
+        "listening on port 8080",
+        "password: no",
+        "Checking passwords table",
+        "",
+        "pass: 12 tests",
+        "pass: 123456 tests",
+        "bypass: on",
+        "bypass: enabled123",
+        "Password: (hidden)",
+        "Password: <redacted>",
+        "Password: [masked]",
+        "Password: ********",
+        "password reset",
+        "password reset: requested",
+        "password reset is enabled",
+        "POSTGRES_PASSWORD=supersecret",
+        "DB_PASS=supersecret",
+        "SMTP_PASS=supersecret",
+        "mail server password: supersecret",
+        "--- postgres ---\nUser: postgres\nPassword: supersecret",
+        "--- mailpit ---\nUser: mail\nPass: supersecret",
+    ],
 )
 def test_other_lines_in_the_log_are_not_a_login(log):
     assert logins_from_logs(log) == []
