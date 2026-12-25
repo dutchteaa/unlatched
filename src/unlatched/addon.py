@@ -259,8 +259,9 @@ class Unlatched:
         before the login, and then we would take that page for a public one.
         """
         address = client.peername[0]
-        if ipaddress.ip_address(address) not in self.network:
-            return  # someone's own browser, or our own requests
+        found = ipaddress.ip_address(address)
+        if found.version == 4 and found not in self.network:
+            return  # someone's own browser, or our own requests. Those never come with IPv6
         name = ""
         with suppress(OSError):  # Docker doesn't know this address
             loop = asyncio.get_running_loop()

@@ -264,6 +264,9 @@ BROWSER = f"unlatched-{RUN}-browser.unlatched-{RUN}_app"
         ("172.31.0.1", None, True),  # the browser of the user comes from the other network
         ("172.30.0.3", f"unlatched-{RUN}-web-1.unlatched-{RUN}_app", False),
         ("172.30.0.3", None, False),
+        # IPv6 is off in the sandbox, but don't depend on that.
+        ("fe80::3", None, False),
+        ("::ffff:172.30.0.3", None, False),
         # What the app can call its own services.
         ("172.30.0.3", f"unlatched-{RUN}-browser-1.unlatched-{RUN}_app", False),
         ("172.30.0.3", f"{BROWSER}-1.unlatched-{RUN}_app", False),
