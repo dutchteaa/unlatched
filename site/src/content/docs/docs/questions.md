@@ -26,7 +26,7 @@ The automatic browser can also read Dutch, German, French and Spanish pages, and
 When it still can't get in, unlatched tells you why and what to do next:
 
 - **Email verification or a sign-in link:** no email can arrive in the sandbox, also not in your own browser. Turn off email verification or set a login in `--env-file`.
-- **A captcha:** an ordinary checkbox "I am not a robot" gets ticked. Everything that asks for an answer, a picture or a sum is left alone, so sign up yourself in your own browser with `--manual`.
+- **A captcha:** unlatched doesn't solve captchas (an answer, a picture or a sum). An ordinary checkbox "I am not a robot" only gets ticked if the form says that it is required. Sign up yourself in your own browser with `--manual`.
 - **Anything else:** give unlatched a login with `--user` and `--password`, or log in and click around in your own browser with `--manual`. See [Options](../options/#getting-in).
 
 When the automatic browser can't get in, unlatched also saves a file called `unlatched-help.md` in your current folder (or the folder from `--output`), readable only by you. Nothing is ever sent anywhere by itself.
@@ -53,7 +53,7 @@ Yes, just run unlatched there. With `--manual`, it prints the command that makes
 
 Not directly. It needs Linux and the normal Docker Engine. A virtual machine with Linux works. If you start it in Windows itself, it only tells you this.
 
-Docker Desktop, rootless Docker and Docker on another computer don't work either, because unlatched can't check there if the app is isolated. If you also have the normal Docker Engine on the same machine, start unlatched like this:
+Docker Desktop and rootless Docker don't work either (unlatched says so before it downloads anything), and neither does Docker on another computer (stopped early when detected, or by the sandbox check before the app starts). If you also have the normal Docker Engine on the same machine, start unlatched like this:
 
 ```bash
 DOCKER_HOST= DOCKER_CONTEXT=default unlatched docker-compose.yml

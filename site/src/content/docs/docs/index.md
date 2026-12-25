@@ -8,7 +8,7 @@ You need the `docker-compose.yml` of an app. unlatched starts a copy of that app
 ## What you need
 
 - **Linux**, with Python 3.12 or newer (`uv` downloads Python 3.12 for you if your system has an older one).
-- **A recent [Docker Engine](https://docs.docker.com/engine/install/)** with Docker Compose, and permission for your user to run `docker` (usually through the `docker` group). The version from your Linux distribution can be too old. unlatched checks this and tells you. Docker Desktop and rootless Docker don't work, and neither does Docker on another computer, because unlatched can't check there if the app is isolated. It says so before it downloads anything.
+- **A recent [Docker Engine](https://docs.docker.com/engine/install/)** with Docker Compose, and permission for your user to run `docker` (usually through the `docker` group). The version from your Linux distribution can be too old. unlatched checks this and tells you. Docker Desktop and rootless Docker don't work (unlatched says so before it downloads anything), and neither does Docker on another computer, because unlatched can't check there if the app is isolated.
 - **About 4 GB of disk space**, plus the app itself. Most of that is the automatic browser, which is downloaded once.
 
 :::caution[Don't trust the app?]
@@ -57,7 +57,7 @@ unlatched unlatched/tests/apps/leaky/docker-compose.yml
 
 ### If the browser can't get in
 
-Some apps ask to verify an email address (no email can arrive in the sandbox), show a captcha that asks for an answer, a picture or a sum, or have a sign-up page that is too unusual for the automatic browser. unlatched tells you why it stopped and what to do next. In a terminal, it lets you do that part in your own browser and tells you what to click (without a terminal, or with `--yes`, it stops). It also saves `unlatched-help.md` so you can share where the browser got stuck; see [Questions](questions/#the-browser-cant-log-in-what-now).
+Some apps ask to verify an email address (no email can arrive in the sandbox), have a captcha (unlatched doesn't solve captchas), or have a sign-up page that is too unusual for the automatic browser. unlatched tells you why it stopped and what to do next. In a terminal, it lets you do that part in your own browser and tells you what to click (without a terminal, or with `--yes`, it stops). It also saves `unlatched-help.md` so you can share where the browser got stuck; see [Questions](questions/#the-browser-cant-log-in-what-now).
 
 Does the app have a fixed login, such as `admin` with a password you know? Then give it to unlatched:
 
