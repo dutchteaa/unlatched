@@ -63,33 +63,43 @@ MENU = re.compile(
     ),
     re.I,
 )
-# Never click on these. Losing the account or the test data would end the test.
+# Losing the account or the test data would end the test. These words surely remove something.
 # Watch words that mean something else in another language: no "leer" (Spanish: read), no "mull"
-# (English) and no "herstellen" (German: make).
+# (English), no "wissen" (German: knowledge) and no "Entfernung" (German: distance).
 REMOVES = re.compile(
     r"delete|remove|destroy|erase|trash|uninstall|purge"
-    r"|verwijder|weggooi|vernietig|l[öo]sch|entfern|zerst[öo]r|supprim|eliminaci[óo]n|"
+    r"|verwijder|weggooi|vernietig|l[öo]sch|entfern(?!ung)|(?<=[a-z])entfernung|zerst[öo]r"
+    r"|supprim|eliminaci[óo]n|"
     + words(
-        r"wis|wissen|prullenbak|de-?install?e\w*|leegmak\w*"
-        r"|papierkorb|müll|m[üu]ll(eimer|tonne)|leeren|verwerf\w*"
+        r"prullenbak|de-?install?e\w*|leegmak\w*"
+        r"|papierkorb|m[üu]ll(eimer|tonne)|leeren|verwerf\w*"
         r"|effac(er|ez|ement)|d[ée]trui\w*|corbeille|d[ée]sinstall\w*|vider|purger|enlev\w*|jeter"
         r"|eliminar\w*|elimina|borrar?|destruir|destruye|papelera|desinstal\w*|vaciar|vac[ií]a"
         r"|quitar|suprimir|descartar?"
     ),
     re.I,
 )
-DANGER = re.compile(
+# Never open a link with these, and never press them to send a form that we filled in. The other
+# languages have only the words above here: "Opslaan en afsluiten" and "Enregistrer et quitter" save
+# something, and if we don't press those, a leak stays hidden.
+UNSAFE = re.compile(
     rf"{REMOVES.pattern}|reset|deactivate|disable|revoke|clear"
-    r"|shut ?down|restart|reboot|leave|archive|block|close\b.{0,12}\baccount"
+    r"|shut ?down|restart|reboot|leave|archive|block|close\b.{0,12}\baccount",
+    re.I,
+)
+# Never click on a button with these if it is not the one of our form. No "herstellen", because that
+# is German for "make".
+DANGER = re.compile(
+    rf"{UNSAFE.pattern}|entfern"
     r"|opschon|ontkoppel|loskoppel|uitschakel|herstart|blokke"
     r"|zur[üu]cksetz|deaktivier|widerruf|ausschalt|neustart|archivier"
     # Not "Ankündigung" (an announcement), "Verkündigung" or "entsperren" (to unlock).
     r"|(?<!an)(?<!ver)kündig|(?<!ent)sperr(en|ung)"
     r"|r[ée]initialis|d[ée]sactiv|"
     + words(
-        r"deactiveer|deactiveren|intrekken|afsluit\w*|verlaat|verlaten|archiveer|archiveren"
-        r"|opheffen|opzeggen|terugzetten|account\s+sluiten|sluit\w*\b.{0,12}\baccount"
-        r"|herunterfahr\w*|neu start\w*|verlass\w*|sperr\w*|kundig\w*|trenn\w*"
+        r"wis|wissen|deactiveer|deactiveren|intrekken|afsluit\w*|verlaat|verlaten|archiveer"
+        r"|archiveren|opheffen|opzeggen|terugzetten|account\s+sluiten|sluit\w*\b.{0,12}\baccount"
+        r"|müll|herunterfahr\w*|neu start\w*|verlass\w*|sperr\w*|kundig\w*|trenn\w*"
         r"|konto\s+schlie[ßs]\w*|schlie[ßs]\w*\b.{0,12}\bkonto"
         r"|r[ée]voqu\w*|[ée]teindre|arr[êe]ter|red[ée]marr\w*|quitter|bloquer|cl[ôo]tur\w*"
         r"|r[ée]sili(er|ez|ation)|retirer|d[ée]sabonn\w*|fermer\b.{0,12}\bcompte"
@@ -168,17 +178,17 @@ GO_AWAY = re.compile(
     re.I,
 )
 NOT_AWAY = re.compile(f"{DANGER.pattern}|{LOG_OUT.pattern}", re.I)
+# In the other languages, only if this is the whole text: "Opslaan en terug" saves something.
 NOT_SEND = re.compile(
-    r"cancel|back|show|hide|forgot|help|language|theme|"
-    + words(
-        r"annuleer|annuleren|terug|toon|tonen|weergeven|verberg|verbergen|vergeten|hulp|taal"
-        r"|abbrechen|zur[üu]ck|anzeigen|ausblenden|vergessen|hilfe|sprache"
-        r"|annuler|retour|afficher|montrer|masquer|oubli[ée]e?|langue|thème"
-        r"|cancelar|volver|atr[áa]s|mostrar|ocultar|olvid\w*|ayuda|idioma"
-        # On a forum, a "thema" or "tema" is a topic, and people make those.
-        r"|(thema|design) (wijzigen|[äa]ndern|wechseln)|cambiar (de |el )?tema"
-    )
-    + r"|^\W*(thema|tema)\b(?!\s*\w)",
+    r"cancel|back|show|hide|forgot|help|language|theme"
+    r"|^\W*(annuleer|annuleren|terug|toon|tonen|weergeven|verberg|verbergen|vergeten|hulp|taal"
+    r"|abbrechen|zur[üu]ck|anzeigen|ausblenden|vergessen|hilfe|sprache"
+    r"|annuler|retour|afficher|montrer|masquer|oubli[ée]e?|langue|th[èe]me"
+    r"|cancelar|volver|atr[áa]s|mostrar|ocultar|ayuda|idioma|thema|tema"
+    r"|(thema|design) (wijzigen|[äa]ndern|wechseln)|changer (de |le )?th[èe]me"
+    r"|cambiar (de |el )?tema)\W*$"
+    # "Back to the login", but not "Volver a enviar" (send it again).
+    r"|^\W*(terug naar|zur[üu]ck zu[mr]?|retour (à|aux?)|volver al)\b.*",
     re.I,
 )
 # A field for the code that some apps want in their setup, but not for a postal code.
@@ -440,12 +450,12 @@ def name_of(info: dict) -> str:
 
 
 def is_dangerous(info: dict) -> bool:
-    """Tell if we may not press the button of a form, or open a link.
+    """Tell if we may not press the button of a form that we filled in, or open a link.
 
     Without words on it, only a clue that something is removed counts. "Archive" can also be the
     place where the form saves something, and then a leak would stay hidden.
     """
-    return bool(DANGER.search(info["label"]) or REMOVES.search(name_of(info)))
+    return bool(UNSAFE.search(info["label"]) or REMOVES.search(name_of(info)))
 
 
 def says_other(info: dict) -> bool:
@@ -957,7 +967,10 @@ class Visitor:
             label = info["label"]
             if not info["visible"] or is_dangerous(info) or OTHER_LOGIN.search(label):
                 continue
-            if not label and LOG_OUT.search(name_of(info)):
+            # "Save and log out" can be the button of our form, but not one outside of it.
+            if (outside or not label) and LOG_OUT.search(name_of(info)):
+                continue
+            if outside and not info["submit"] and DANGER.search(label):
                 continue
             if NOT_SEND.search(label) or (info["href"] and not NEXT.search(label)):
                 continue
@@ -1198,7 +1211,7 @@ class Visitor:
             and info["href"]
             and self.is_ours(info["href"])
             # Look at the address too: "Bye" can lead to /logout.
-            and not (is_dangerous(info) or DANGER.search(unquote(info["href"])))
+            and not (is_dangerous(info) or UNSAFE.search(unquote(info["href"])))
             and not LOG_OUT.search(f"{name_of(info)} {unquote(info['href'])}")
         ]
         if self.find_log_out() and not self.find_log_out(page):
@@ -1741,7 +1754,7 @@ class Visitor:
                 href = href.partition("#")[0]
             path = unquote(href.removeprefix(self.base))
             words = f"{name_of(info)} {path}"
-            if not (is_dangerous(info) or DANGER.search(path) or LOG_OUT.search(words)):
+            if not (is_dangerous(info) or UNSAFE.search(path) or LOG_OUT.search(words)):
                 # Links named after the canary lead to what we made.
                 links[href] = self.canary in words
         return sorted(links, key=lambda link: not links[link])

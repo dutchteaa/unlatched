@@ -437,6 +437,8 @@ ONLY_ENGLISH = {
     "REMOVES": r"delete|remove|destroy|erase|trash|uninstall|purge",
     "DANGER": r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear"
     r"|purge|shut ?down|restart|reboot|leave|archive|block",
+    "UNSAFE": r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear"
+    r"|purge|shut ?down|restart|reboot|leave|archive|block",
     "ADD": r"^\W*(new|add|create|compose|write|upload|start)\b|^\W*\+\W*$|\b(add|new)$",
     "SEND": r"\b(save|create|add|submit|post|publish|send|upload|continue|next|finish|done|ok"
     r"|install|set ?up|register|sign ?up|log ?in|sign ?in|start|confirm|go)\b",
@@ -557,6 +559,94 @@ def test_words_that_are_glued_together(pattern, good, bad):
         assert pattern.search(word), word
     for word in bad.split():
         assert not pattern.search(word), word
+
+
+# Every button and link here is one of a normal app. The first line is what 0.4.0 already knew.
+SAVES = """
+Save|Save and close|Save and exit|Save changes|Post reply|Continue
+Opslaan|Opslaan en sluiten|Opslaan en afsluiten|Afsluiten en opslaan|Opslaan en terug
+Opslaan en tonen|Bewaren en verlaten|Taal toevoegen|Hulp vragen|Bestelling afsluiten
+Speichern|Speichern und schließen|Speichern und verlassen|Speichern und zurück|Wissen speichern
+Speichern und anzeigen|Hilfe anfragen|Entfernung berechnen|Sprache hinzufügen|Kündigung speichern
+Enregistrer|Enregistrer et fermer|Enregistrer et quitter|Enregistrer et retour|Envoyer un retour
+Enregistrer et afficher|Ajouter une langue|Publier et afficher|Retirer de l'argent
+Guardar|Guardar y cerrar|Guardar y salir|Guardar y volver|Guardar y mostrar|Pedir ayuda
+Añadir idioma|Publicar tema|Volver a enviar
+"""
+NEVER_SENDS = """
+Delete|Remove item|Reset|Clear|Leave team|Archive|Block user|Cancel|Go back|Close my account
+Verwijderen|Lijst verwijderen|Prullenbak leegmaken|Annuleren|Terug
+Terug naar inloggen|Zurück zum Login|Retour à la connexion|Volver al inicio
+Löschen|Eintrag entfernen|Papierkorb leeren|Abbrechen|Zurück
+Supprimer|Effacer la liste|Vider la corbeille|Annuler|Retour
+Eliminar|Borrar todo|Vaciar papelera|Cancelar|Volver
+"""
+
+
+def texts(table):
+    return [text for text in re.split(r"[|\n]", table) if text]
+
+
+def sees(info):
+    """Return a visitor of a page with only this button or link, and what they clicked on."""
+    visitor, clicked = page_with("/notes", controls=[info]), []
+    visitor.controls = lambda root=None: [(info | {"index": 0}, info["label"])]
+    visitor.old_labels, visitor.tried, visitor.deadline = set(), set(), float("inf")
+    visitor.made, visitor.canary, visitor.in_setup = 0, "canary", lambda: False
+    visitor.page.locator = lambda _: SimpleNamespace(count=lambda: 0)
+    visitor.page.keyboard = MagicMock()
+    visitor.use_forms = visitor.use_loose_files = lambda *_, **__: None
+    visitor.user, visitor.email, visitor.names = "unlatched", "unlatched@example.com", []
+    visitor.click = lambda c, sends=False: clicked.append(c) or True
+    return visitor, clicked
+
+
+@pytest.mark.parametrize("label", texts(SAVES))
+def test_the_button_of_our_own_form_is_pressed(label):
+    visitor, _ = sees(control(label, submit=True))
+    assert visitor.send_button(None) == label
+    assert visitor.send_button(None, sign_up=True) == label
+
+
+@pytest.mark.parametrize("label", texts(NEVER_SENDS))
+def test_a_button_that_removes_something_or_goes_back_is_not_pressed(label):
+    visitor, _ = sees(control(label, submit=True))
+    assert visitor.send_button(None) is None
+
+
+@pytest.mark.parametrize("label", texts(SAVES + NEVER_SENDS))
+def test_no_button_of_a_form_is_lost_since_0_4_0(label):
+    # A leak stays hidden if we don't save our text. So the other languages may only stop a button
+    # if they surely remove something, or if they only cancel or go back.
+    danger, not_send = (
+        re.compile(ONLY_ENGLISH[name], re.I).search(label) for name in ("DANGER", "NOT_SEND")
+    )
+    before = not (danger or not_send)
+    now = bool(sees(control(label, submit=True))[0].send_button(None))
+    allowed = browser.REMOVES.search(label) or re.fullmatch(browser.NOT_SEND, label)
+    assert now == before or allowed or label == "Close my account"
+
+
+@pytest.mark.parametrize(
+    ("table", "opened"),
+    [
+        (
+            "Notes|Documents|Notities|Blokken|Afsluiten|Kundige|Wissen|Wissen & Tipps|Entfernungen"
+            "|Kündigungen|Trennung|Müllkalender|Sperrliste|Verlassene Orte|Archivierung"
+            "|Résiliation|Quitter|Anular|Limpiar|Abandonar",
+            True,
+        ),
+        (
+            "Delete|Archive|Reset|Log out|Verwijderen|Uitloggen|Löschen|Abmelden|Supprimer"
+            "|Se déconnecter|Eliminar|Cerrar sesión|Salir",
+            False,
+        ),
+    ],
+)
+def test_links_are_opened_as_in_0_4_0_unless_they_surely_remove_something(table, opened):
+    for label in table.split("|"):
+        visitor, _ = sees(control(label, href="http://127.0.0.1:1/page"))
+        assert bool(visitor.links()) is opened, label
 
 
 def test_a_long_name_of_a_field_is_not_slow():
