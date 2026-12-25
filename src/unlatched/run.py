@@ -732,8 +732,8 @@ class ByBrowser:
         self.uploads_failed = bool(done["failed_uploads"] and not done["uploads"])
         self.pages_left = done["pages_left"]
         self.person.show(
-            f"  opened {done['pages']} pages, sent {done['made']} forms, "
-            f"uploaded {done['uploads']} files"
+            f"  opened {_count(done['pages'], 'page')}, sent {_count(done['made'], 'form')}, "
+            f"uploaded {_count(done['uploads'], 'file')}"
         )
 
     def follow_the_pages(self) -> bool:
@@ -1003,9 +1003,7 @@ def _get_ready(person: Person, compose: dict, options: Options) -> None:
     images = [service["image"] for service in compose["services"].values()]
     if not options.manual:
         if not sandbox.has_image(automatic.IMAGE):
-            person.show(
-                "Downloading the automatic browser. It needs about 2.5 GB on disk, and this"
-            )
+            person.show("Downloading the automatic browser. It needs about 4 GB on disk, and this")
             person.show("only happens once. With --manual you use your own browser instead.")
         images.append(automatic.IMAGE)
     sandbox.pull_images(images)
@@ -1014,6 +1012,10 @@ def _get_ready(person: Person, compose: dict, options: Options) -> None:
 
 
 # --- Messages ---------------------------------------------------------------
+
+
+def _count(number: int, word: str) -> str:
+    return f"{number} {word}" if number == 1 else f"{number} {word}s"
 
 
 def _sent_sign_up(steps: Iterable[dict]) -> bool:

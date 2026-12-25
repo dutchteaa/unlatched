@@ -530,3 +530,43 @@ def test_interactive_login_advice_and_existing_account_hint(
     assert ("already exists" in person.screen) == want_exists
     if "no email can arrive" in why:
         assert "--env-file" in person.screen
+
+
+def test_browser_download_message_says_4_gb(monkeypatch):
+    monkeypatch.setattr(sandbox, "has_image", lambda image: False)
+    monkeypatch.setattr(sandbox, "pull_images", lambda images: None)
+    monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
+    person = FakePerson()
+    run._get_ready(person, {"services": {"web": {"image": "a"}}}, Options())
+    assert "4 GB" in person.screen
+    assert "2.5 GB" not in person.screen
+
+    # Already downloaded: stay silent.
+    monkeypatch.setattr(sandbox, "has_image", lambda image: True)
+    person = FakePerson()
+    run._get_ready(person, {"services": {"web": {"image": "a"}}}, Options())
+    assert person.screen == ""
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected"),
+    [
+        ({"pages": 1, "made": 1, "uploads": 1}, "opened 1 page, sent 1 form, uploaded 1 file"),
+        ({"pages": 0, "made": 2, "uploads": 0}, "opened 0 pages, sent 2 forms, uploaded 0 files"),
+    ],
+)
+def test_browser_summary_uses_singular_for_one(counts, expected):
+    class Browser:
+        asked = set()
+
+        def do(self, command, **values):
+            if command == "use":
+                return {"ok": True, "failed_uploads": 0, "pages_left": False, **counts}
+            return {"ok": True}
+
+    person = FakePerson()
+    parts = SimpleNamespace(own=None, wait_for=lambda asked: [], find_own=lambda asked: False)
+    visitor = run.ByBrowser(person, run.Recording("0123456789ab"), Browser(), parts)
+    visitor.get_in = lambda: None
+    visitor.use_the_app()
+    assert expected in person.screen
