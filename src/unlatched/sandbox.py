@@ -745,12 +745,13 @@ def wait_until_ready(
     first_reloading = None
     last_answered = False
     while time.monotonic() < deadline:
-        last_answered = False
         with contextlib.suppress(httpx.TransportError):
             # trust_env=False: never send this through a proxy from the user's settings. And only
             # peek at small HTML pages, because an answer can be endless.
             options = {"timeout": 5, "trust_env": False, "headers": headers}
             with httpx.stream("GET", url, **options) as response:
+                # Not earlier: an app that is only too slow for this try is still there.
+                last_answered = False
                 status, server = response.status_code, response.headers.get("Server", "")
                 if response.headers.get(ANSWER_HEADER) == ours:
                     if status == 500:
