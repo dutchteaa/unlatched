@@ -228,8 +228,9 @@ def test_other_links_are_not_logout(label):
     ("label", "expected"),
     [
         ("Inloggen", True),
-        ("Aanmelden", True),
+        ("Aanmelden", False),
         ("Anmelden", True),
+        ("Anmeldung zum Sommerfest", False),
         ("Einloggen", True),
         ("Se connecter", True),
         ("Connexion", True),
@@ -2289,6 +2290,44 @@ def test_who_still_gets_the_same_login_button_is_out(ours, to_click, landed):
     ],
 )
 def test_a_start_page_with_anmelden_is_recognised_when_out_or_in(ours, theirs, expected, landed):
+    visitor = Unsteady({"/": (ours, theirs)})
+    assert visitor.logged_in(landed) is expected
+
+
+@pytest.mark.parametrize("landed", [None, "/"])
+@pytest.mark.parametrize(
+    ("ours", "theirs", "expected"),
+    [
+        # "Anmeldung zum Sommerfest" / "Aanmelden voor het zomerfeest" in the menu for everyone
+        # must not block a working login, and a refused login must still be False.
+        (
+            "Meine Notizen, Anmeldung zum Sommerfest",
+            "password, Anmeldung zum Sommerfest",
+            True,
+        ),
+        (
+            "Meine Notizen, Anmeldung zum Sommerfest",
+            "Willkommen, Anmelden, Anmeldung zum Sommerfest",
+            True,
+        ),
+        (
+            "Falsches Passwort, Anmelden, Anmeldung zum Sommerfest",
+            "Willkommen, Anmelden, Anmeldung zum Sommerfest",
+            False,
+        ),
+        (
+            "Mijn notities, Aanmelden voor het zomerfeest",
+            "password, Aanmelden voor het zomerfeest",
+            True,
+        ),
+        (
+            "Fout wachtwoord, Inloggen, Aanmelden voor het zomerfeest",
+            "Welkom, Inloggen, Aanmelden voor het zomerfeest",
+            False,
+        ),
+    ],
+)
+def test_event_registration_menu_item_never_blocks_login(ours, theirs, expected, landed):
     visitor = Unsteady({"/": (ours, theirs)})
     assert visitor.logged_in(landed) is expected
 

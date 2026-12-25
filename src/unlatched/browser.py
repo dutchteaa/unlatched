@@ -19,7 +19,7 @@ from urllib.request import ProxyHandler, build_opener
 
 LOG_IN = re.compile(
     r"\b(log|sign)[ -]?(in|on)\b"
-    r"|\b(inlog(gen)?|aanmeld(en|ing)|anmeld(en|ung)|einlog(gen)?)\b"
+    r"|\b(inlog(gen)?|anmelden|einlog(gen)?)\b"
     r"|\b((se )?connecter|connexion|iniciar[ _-]?sesi[óo]n|entrar|identificarse)\b",
     re.I,
 )
