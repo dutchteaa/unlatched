@@ -407,6 +407,44 @@ def test_an_answer_that_only_others_get_packed_is_not_closed(web):
     assert replayer.limit.not_complete == [UNREADABLE]
 
 
+def look_around(web):
+    """Run checks 1, 2 and 6 on a file that someone opened."""
+    web.pages.setdefault("/files/a.txt", page("mine"))
+    replayer, first = first_check(web, "/files/a.txt")
+    recorded = {BEFORE: [], ALICE: [get("/files/a.txt", COOKIE)]}
+    listings = check_listings(replayer, recorded, canary=CANARY)
+    return first, listings, check_well_known(replayer, recorded, {}), replayer.limit.not_complete
+
+
+@pytest.mark.parametrize("path", ["/files/", "/.env", "/metrics"])
+def test_an_open_address_that_we_can_not_unpack_was_not_tested(web, path):
+    web.pages[path] = 200, {"Content-Encoding": "br"}, BODY
+    _, listings, well_known, reasons = look_around(web)
+    assert reasons == [UNREADABLE]
+    assert not listings.results and not well_known.results
+    assert path not in [*listings.closed, *well_known.closed]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_an_app_that_packs_its_refusals_is_a_complete_test(web, status):
+    # We ask for no packing, but some apps always do it. This is still a no.
+    refused = status, {"Content-Encoding": "br"}, BODY
+    web.default = refused
+    web.pages["/files/a.txt"] = page("mine", stranger=refused)
+    first, listings, well_known, reasons = look_around(web)
+    assert verdicts(first) == {"/files/a.txt": Verdict.PROTECTED}
+    assert (listings.closed, len(well_known.closed), well_known.asked) == (["/files/"], 13, 13)
+    assert reasons == []
+
+
+def test_a_packed_page_that_is_on_every_address_is_not_a_well_known_one(web):
+    web.default = 200, {"Content-Encoding": "br"}, BODY
+    recorded = {BEFORE: [], ALICE: [get("/notes/1", COOKIE)]}
+    replayer = Replayer(web.url, SECRET, pause=0)
+    assert len(check_well_known(replayer, recorded, {}).closed) == 13
+    assert replayer.limit.not_complete == []
+
+
 def test_a_packed_page_that_changes_does_not_prove_that_the_session_ended(web):
     count = iter(range(100, 999))
     packed = lambda text: (200, {"Content-Encoding": "br"}, gzip.compress(text.encode()))  # noqa: E731

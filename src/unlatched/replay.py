@@ -77,7 +77,7 @@ Recorded = dict[Phase, list[Exchange]]
 
 TIME_IS_UP = "the time for this test was up"
 PROXY_STOPPED = "the proxy of the sandbox stopped"
-UNREADABLE = "some pages are packed in a way that we can't open, so our text can be in them"
+UNREADABLE = "some pages are packed in a way that we can't open, so we can't see what is in them"
 NO_USE = "the private pages gave no answer that we can use"
 LOGIN_ENDED = "the login already stopped working before the logout"
 APP_SILENT = "the app stopped answering during the test"
@@ -818,7 +818,10 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
             in_order = sorted(folders.items(), key=lambda item: item[0])
             for folder, file in replayer.limit.each(in_order):
                 answer = replayer.get(folder, without_login(file, before))
-                if says_nothing(answer) or answer.unreadable:
+                if says_nothing(answer):
+                    continue
+                if answer.unreadable and answer.ok:  # an error is closed, also if it is packed
+                    replayer.limit.missed(UNREADABLE)
                     continue
                 if not is_listing(answer):
                     check.closed.append(folder)
@@ -1092,15 +1095,19 @@ def check_well_known(
                     # Waiting for the other addresses can take minutes, and would tell us nothing.
                     skipped.add(host)
                 continue
-            if says_nothing(answer) or answer.unreadable:
+            if says_nothing(answer):
                 continue
-            check.asked += 1
-            shows = what_it_shows(address, answer)
-            if shows:
+            hidden = answer.unreadable and answer.ok
+            shows = None if hidden else what_it_shows(address, answer)
+            if shows or hidden:
                 # An app can show the same page on every address, also one with exactly this text.
                 pages = pages or _KnownPages(replayer, before)
                 if any(same_page(answer, samples) for samples in pages.like(path, headers)):
-                    shows = None
+                    shows, hidden = None, False
+            if hidden:
+                replayer.limit.missed(UNREADABLE)
+                continue
+            check.asked += 1
             if not shows:
                 check.closed.append(path)
                 continue
