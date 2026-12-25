@@ -1563,6 +1563,58 @@ def test_a_two_step_login_submits_both_steps_and_stops_if_step_two_never_appears
     assert stuck.known_as() == []
 
 
+def test_login_form_in_own_iframe_is_found_and_foreign_frames_are_ignored():
+    class FakeScope:
+        def __init__(self, url, forms=(), loose_fields=()):
+            self.url = url
+            self._forms = list(forms)
+            self._loose = list(loose_fields)
+            self.body = ("body", url)
+
+        def locator(self, selector):
+            if selector == "form":
+                return SimpleNamespace(count=lambda: len(self._forms), nth=lambda i: self._forms[i])
+            if selector == "body":
+                return self.body
+            return SimpleNamespace()
+
+    pw = field("password", "password")
+    own_form = ("form", "own")
+    foreign_form = ("form", "foreign")
+    own_frame = FakeScope("http://127.0.0.1:4000/auth-frame", forms=[own_form])
+    foreign_frame = FakeScope("https://accounts.example.org/login", forms=[foreign_form])
+    blank_frame = FakeScope("about:blank")
+    top = FakeScope("http://127.0.0.1:4000/login")
+    top.frames = [top, blank_frame, foreign_frame, own_frame]
+
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.places = "http://127.0.0.1:4000", {"http://127.0.0.1:4000"}
+    visitor.page = top
+
+    def fake_fields(root=None):
+        scope = root or visitor.page
+        if scope in (own_form, foreign_form):
+            return [(pw, None)]
+        if scope is own_frame:
+            return [(pw, None)] if (own_frame._forms or own_frame._loose) else []
+        if scope is foreign_frame:
+            return [(pw, None)]
+        return []
+
+    visitor.fields = fake_fields
+    assert visitor.own_frames() == [own_frame]
+    assert visitor.passwords() == 1
+    assert visitor.form_with_password() == own_form
+    # A same-origin iframe without a <form> falls back to that frame's body.
+    own_frame._forms, own_frame._loose = [], [pw]
+    assert visitor.form_with_password() == own_frame.body
+    # Only a cross-origin iframe with a password field is ignored completely.
+    top.frames = [top, foreign_frame, blank_frame]
+    assert visitor.own_frames() == []
+    assert visitor.passwords() == 0
+    assert visitor.form_with_password() == top.body
+
+
 class Compared(browser.Visitor):
     """Our browser and that of a new visitor. Each address has what we see, and what they see.
 

@@ -876,12 +876,21 @@ class Visitor:
                 options.append((login, *rank, info["index"], control))
         return min(options, key=lambda option: option[:-1])[-1] if options else None
 
+    def own_frames(self, page=None) -> list:
+        """Return child frames that belong to the app itself."""
+        page = page or getattr(self, "page", None)
+        frames = getattr(page, "frames", None) or ()
+        return [frame for frame in frames[1:] if self.is_ours(getattr(frame, "url", ""))]
+
     def form_with_password(self):
         """Return the form around the password field, or the page if there is no form."""
-        for index in range(self.page.locator("form").count()):
-            form = self.page.locator("form").nth(index)
-            if self.passwords(form):
-                return form
+        for scope in (self.page, *self.own_frames()):
+            for index in range(scope.locator("form").count()):
+                form = scope.locator("form").nth(index)
+                if self.passwords(form):
+                    return form
+            if scope is not self.page and self.passwords(scope):
+                return scope.locator("body")
         return self.page.locator("body")
 
     # --- Getting in ---------------------------------------------------------
@@ -1314,7 +1323,14 @@ class Visitor:
         return True
 
     def password_fields(self, root=None) -> list:
-        return [(i, f) for i, f in self.fields(root) if i["kind"] == "password" and i["visible"]]
+        found = [(i, f) for i, f in self.fields(root) if i["kind"] == "password" and i["visible"]]
+        if found or (root is not None and not hasattr(root, "frames")):
+            return found
+        for frame in self.own_frames(root):
+            found += [
+                (i, f) for i, f in self.fields(frame) if i["kind"] == "password" and i["visible"]
+            ]
+        return found
 
     def asks_new_password(self) -> bool:
         fields = self.password_fields()
