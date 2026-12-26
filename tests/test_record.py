@@ -7,10 +7,12 @@ from threading import Timer
 
 import pytest
 
+from unlatched import addon
 from unlatched.record import (
     BEFORE_LOGIN,
     LOGGED_IN,
     Exchange,
+    NotOurNotes,
     Phase,
     load_lookups,
     load_recording,
@@ -62,6 +64,70 @@ def test_a_container_can_not_choose_what_we_read(tmp_path, load, kind):
             stack.callback(end.join)
         with pytest.raises(SandboxError, match="not a normal file"):
             load(path)
+
+
+LOADERS = [load_recording, lambda path: load_lookups(path, "0a", set())]
+
+
+@pytest.mark.parametrize("load", LOADERS)
+def test_we_never_read_more_than_the_proxy_may_write(tmp_path, monkeypatch, load):
+    monkeypatch.setattr(addon, "MAX_RECORDING", 5000)
+    path = tmp_path / "notes.jsonl"
+    with path.open("wb") as file:
+        file.truncate(50 * 10**9)  # 50 GB of nothing, and that takes no place on the disk
+    with pytest.raises(NotOurNotes, match="too large"):
+        load(path)
+    # Also not if every line is good.
+    path.write_text(json.dumps({**REQUEST, "name": "a.example.org", "who": "x"}) + "\n")
+    path.write_text(path.read_text() * 100)
+    with pytest.raises(NotOurNotes, match="too large"):
+        load(path)
+
+
+@pytest.mark.parametrize("load", LOADERS)
+@pytest.mark.parametrize(
+    "line",
+    [b"nonsense", b"\xff\xfe", b"[1]", b"5", b"null", b"{}", b"", b"[" * 100_000]
+    + [b'{"id": [], "name": 5, "who": "x"}', b'{"id": "b", "name": "a.example.org", "who": 5}'],
+)
+def test_a_line_that_is_not_from_us_is_an_error_that_we_expect(tmp_path, load, line):
+    good = json.dumps({**REQUEST, "name": "a.example.org", "who": "x"}).encode()
+    path = tmp_path / "notes.jsonl"
+    path.write_bytes(good + b"\n" + line + b"\n")
+    with pytest.raises(NotOurNotes, match="not from us"):
+        load(path)
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        *({"started": value} for value in ("10", None, [])),
+        *({"method": value} for value in (5, None)),
+        *({"path": value} for value in (5, None, ["/"], "/\ud800")),
+        *({"status": value} for value in ("200", [], 2.5)),
+        *({"size": value} for value in ("12", {})),
+        *({"canary_sent": value} for value in (1, "yes")),
+        *({"request_headers": value} for value in (5, ["a"], [["a"]], [["a", 5]])),
+        *({"response_headers": value} for value in ([["a", "b", "c"]], [["a", "\ud800"]], None)),
+    ],
+)
+def test_a_value_that_is_not_from_us_is_an_error_that_we_expect(tmp_path, wrong):
+    # Without this, it only breaks something later, and then the user loses the report.
+    with pytest.raises(NotOurNotes, match="not from us"):
+        load_recording(write(tmp_path, {**REQUEST, **wrong}))
+
+
+@pytest.mark.parametrize("service", ["\ud800", "web\u2028x", "a b"])
+def test_only_a_name_that_a_service_can_have_gets_into_the_report(tmp_path, service):
+    who = f"unlatched-0a-{service}-1.unlatched-0a_app"
+    path = write(tmp_path, {"name": "a.example.org", "who": who})
+    assert load_lookups(path, "0a", set()) == {"another container": ["a.example.org"]}
+
+
+def test_the_proxy_can_write_bytes_that_are_no_text(tmp_path):
+    strange = b"/\xff".decode("utf-8", "surrogateescape")
+    [exchange] = load_recording(write(tmp_path, {**REQUEST, "path": strange}))
+    assert exchange.path == strange
 
 
 def test_the_lines_of_one_request_are_joined(tmp_path):

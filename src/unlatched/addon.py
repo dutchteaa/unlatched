@@ -107,7 +107,20 @@ def from_another_website(headers) -> bool:
     websites too, but both are the app here.
     """
     page = headers.get("Origin") or headers.get("Referer", "")
-    return headers.get("Sec-Fetch-Site") == "cross-site" and not OUR_PAGE.fullmatch(page)
+    site = headers.get("Sec-Fetch-Site")
+    if page == "null":
+        # The browser hides where this comes from. That can be a form of the app itself.
+        return site not in ("same-origin", "same-site")
+    if page:  # not every browser sends `Sec-Fetch-Site`, and Chromium doesn't for a WebSocket
+        return not OUR_PAGE.fullmatch(page)
+    # A website can let Chromium open a page early. That says "none", like an address that you type.
+    return site == "cross-site" or (site == "none" and "Sec-Purpose" in headers)
+
+
+def may_have_body(request) -> bool:
+    """Tell if something comes after the headers. Only with HTTP/2, they don't have to say so."""
+    size = request.headers.get("Content-Length", "0")
+    return size != "0" or "Transfer-Encoding" in request.headers or request.is_http2
 
 
 class Scanner:
@@ -336,8 +349,12 @@ class Unlatched:
             flow.request.scheme = "https"
         # Compressed responses would hide the canary from us.
         flow.request.headers["Accept-Encoding"] = "identity"
-        if ours:
-            return  # `request` answers these, so they never go to the app
+        if ours:  # these never go to the app
+            if may_have_body(flow.request):
+                # We never need it, and mitmproxy would keep all of it in its memory first. So this
+                # visitor gets no message.
+                flow.kill()
+            return  # `request` answers the others
         # Not in `request`, because an upload is already on its way to the app by then.
         self.record(
             flow,
