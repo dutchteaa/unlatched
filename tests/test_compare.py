@@ -32,6 +32,7 @@ from unlatched.replay import (
 )
 from unlatched.report import to_json, to_markdown, to_text
 from unlatched.run import not_tested
+from unlatched.sandbox import new_canary
 
 CONFIRMED, REVIEW, PROTECTED = Verdict.CONFIRMED, Verdict.REVIEW, Verdict.PROTECTED
 
@@ -105,6 +106,41 @@ def test_other_addresses_are_not_the_same(one, other):
     assert place(one) != place(other)
 
 
+WITH_OUR_TEXT = ["/files/{}.txt", "/notes/{}", "/a/my_{}-cover.png", "/open?{}", "/open?name={}"]
+
+
+@pytest.mark.parametrize("address", WITH_OUR_TEXT)
+def test_our_own_text_is_the_same_in_every_run(address):
+    """About 1 in 13 has too few letters between its digits to look like a code."""
+    texts = ["unlatched-63639244", "unlatched-fc310842", "unlatched-abcdefab"]
+    texts += [new_canary() for _ in range(2000)]
+    # Some apps write a name in another way in the address.
+    texts += ["UNLATCHED-63639244", "unlatched_63639244", "unlatched63639244"]
+    assert {place(address.format(text)) for text in texts} == {
+        place(address.format("unlatched-872b3628"))
+    }
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        # Not our text: too short, or a normal word.
+        ("/files/unlatched-63639244.txt", "/files/unlatched-6363924.txt"),
+        ("/files/unlatched-63639244.txt", "/files/unlatched-feedback.txt"),
+        ("/unlatched-settings", "/unlatched-feedback"),
+        ("/unlatchedsettings", "/unlatchedfeedback"),
+        ("/files/unlatched-63639244.txt", "/files/63639244.txt?all"),
+        # Our text in another place.
+        ("/files/unlatched-63639244.txt", "/files/unlatched-63639244.png"),
+        ("/files/unlatched-63639244", "/notes/unlatched-63639244"),
+        ("/open?unlatched-63639244", "/open?all"),
+        ("/open?name=unlatched-63639244", "/open?file=unlatched-63639244"),
+    ],
+)
+def test_our_own_text_hides_no_other_difference(one, other):
+    assert place(one) != place(other)
+
+
 # --- What changed ------------------------------------------------------------
 
 
@@ -119,6 +155,37 @@ def test_two_runs_on_the_same_app_show_no_difference(saved):
     assert difference(saved(old), new) == (
         [],
         sorted(["/files/14ed8b4ac271.txt", LEAK.path]),
+        [],
+        [],
+    )
+
+
+@pytest.mark.parametrize("one", ["unlatched-63639244", "unlatched-fc310842", "unlatched-abcdefab"])
+@pytest.mark.parametrize("other", ["unlatched-872b3628", "unlatched-50938420"])
+def test_our_own_text_makes_no_difference(saved, one, other):
+    def run(text, verdict):
+        # An address that is open, and one that is only open in one of the runs.
+        pages = [upload(f"{text}.txt", canary=text), upload(f"{text}.png", verdict, text)]
+        pages += [result(a.format(text), REVIEW) for a in WITH_OUR_TEXT[1:]]
+        return report([*pages, result(f"/users/{text}", PROTECTED)])
+
+    everything = sorted(path for f in run(other, CONFIRMED).findings for path in f.paths)
+    old, new = saved(run(one, CONFIRMED)), run(other, CONFIRMED)
+    assert difference(old, new) == ([], everything, [], [])
+
+    # A closed address in the new report, and one in the old report.
+    assert difference(old, run(other, PROTECTED))[2] == [f"/files/{one}.png"]
+    old = saved(run(one, PROTECTED))
+    assert difference(old, new)[0] == [f"/files/{other}.png"]
+    assert compare(old, new.findings, new.pages, new.closed, new.images).unknown == set()
+
+
+def test_a_page_with_a_name_like_our_text_is_still_new(saved):
+    known = upload("unlatched-63639244.txt")
+    new = report([upload("unlatched-872b3628.txt"), upload("unlatched-feedback.txt")])
+    assert difference(saved(report([known])), new) == (
+        ["/files/unlatched-feedback.txt"],
+        ["/files/unlatched-872b3628.txt"],
         [],
         [],
     )

@@ -17,6 +17,9 @@ from unlatched.record import split_address
 from unlatched.replay import APP_REFUSES, APP_SILENT, UNREADABLE
 
 FORMAT = 2  # of the JSON report. Raise it when older reports can't be read the same way anymore
+# Our own test text (`new_canary`), also if an app writes it a bit differently in an address.
+# We know how we make it, so don't guess. A report doesn't always say what its text was.
+OUR_TEXT = re.compile(r"unlatched[-_]?[0-9a-f]{8}", re.IGNORECASE)
 # Reports from 0.3.0 used this text before `UNREADABLE` replaced it.
 OLD_PACKED = "some private pages are packed twice, so we can't look for our text in them"
 
@@ -194,7 +197,8 @@ def place(path: str) -> str:
     host, path = split_address(path)
 
     def same_name(word: re.Match) -> str:
-        return "0" if is_made_up(word[0]) and not _is_a_name(word[0]) else word[0]
+        ours = OUR_TEXT.search(word[0])
+        return "0" if ours or is_made_up(word[0]) and not _is_a_name(word[0]) else word[0]
 
     return host + shape(re.sub(r"[\w-]{8,}", same_name, path))
 
