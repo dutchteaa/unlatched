@@ -319,7 +319,7 @@ def try_to_get_in(monkeypatch, tmp_path):
         def __init__(self, *args, **values):
             super().__init__(self)
 
-        def close(self):
+        def remove(self):
             pass
 
     def use_the_app(self):
