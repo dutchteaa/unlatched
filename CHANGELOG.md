@@ -37,7 +37,7 @@ More honest numbers:
 - Only counts a file as uploaded if the app took it. If the app refused all of them, the report warns you. It also recognises our picture if the app sends it between other things in one request.
 - Says that it could not log out if the app never got a request for that. Before, it said that the app still showed private pages.
 - Says that pages were left out if there were too many of them, and not only if the time was up.
-- If a finding needs a special header, that header is in its `curl` command.
+- If a finding needs a special header, that header is in its `curl` command. That now also goes for an old session after a logout and for a second account: some apps want more than the cookie, and then the command gave an error while the finding was true. A value that can be a secret is never in the report, but it says where you find it.
 - If only a picture is open for everyone with the link, or for another account, the report says that it can be a profile picture that is meant for others.
 - Only says that something may be a logo if it is a picture. If our test text was not in a page to review, the report says that too.
 
@@ -46,6 +46,7 @@ Apps that didn't start:
 - A file that unlatched doesn't copy, such as `.env` or `/etc/localtime`, is now left out. Before, the app got an empty folder in that place, and then Docker often refused to start it.
 - If an app misses its settings, unlatched says so and tells you how to give test values with `--env-file`. Before, it often only said "Try again".
 - If an image can't be downloaded because its version has no value, unlatched names the variable and tells you how to give it a value. Before, it only gave advice about building the image.
+- No longer says that an app misses the values of its `env_file` if you gave them with `--env-file`.
 - If Docker refuses a volume or a file, unlatched names the one that caused it. If it refuses something else, you see what Docker said.
 - If a part stops while another one waits for it, such as a database, unlatched names that part. Before, it could blame something else.
 - If a part of the app stopped, only its own messages count for the likely cause. Before, a harmless "not found" from a database could blame a volume that had nothing to do with it.
