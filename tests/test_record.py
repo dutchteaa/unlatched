@@ -1,6 +1,9 @@
 """Loading recordings and splitting them by phase."""
 
+import contextlib
 import json
+import os
+from threading import Timer
 
 import pytest
 
@@ -14,6 +17,7 @@ from unlatched.record import (
     split_by_phase,
     what_is_missing,
 )
+from unlatched.sandbox import SandboxError
 
 
 def write(tmp_path, *lines):
@@ -35,6 +39,29 @@ REQUEST = {
 
 def exchange(started=0.0, method="GET", path="/", status=200, **fields):
     return Exchange(started=started, method=method, path=path, status=status, **fields)
+
+
+@pytest.mark.parametrize("kind", ["link", "broken link", "pipe", "folder"])
+@pytest.mark.parametrize("load", [load_recording, lambda path: load_lookups(path, "0a", set())])
+def test_a_container_can_not_choose_what_we_read(tmp_path, load, kind):
+    # The proxy and the DNS server can write in their folder. If the app breaks into one, it can put
+    # something else there: a link to a file of the user, or a pipe that never ends.
+    path, other = tmp_path / "notes.jsonl", tmp_path / "of the user"
+    with contextlib.ExitStack() as stack:
+        if kind == "link":
+            other.write_text(json.dumps({**REQUEST, "name": "a.example.org", "who": "x"}) + "\n")
+        if "link" in kind:
+            path.symlink_to(other)
+        elif kind == "folder":
+            path.mkdir()
+        else:
+            os.mkfifo(path)
+            # If we would wait for this pipe, this ends it. So the test can't hang.
+            end = Timer(1, os.close, [os.open(path, os.O_RDWR)])
+            end.start()
+            stack.callback(end.join)
+        with pytest.raises(SandboxError, match="not a normal file"):
+            load(path)
 
 
 def test_the_lines_of_one_request_are_joined(tmp_path):

@@ -504,7 +504,9 @@ class _Test:
                     stranger = replace(stranger, no_login=NOT_TESTED + reason)
                 if not (login_headers.user or login_headers.place or login_headers.not_tested):
                     login_headers = LoginHeaderCheck(not_tested=reason)
-            looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
+            looked_up = {}
+            with limit.keep_results():
+                looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
             contacted = Contacted(looked_up, visitor.contacted)
             crashed = []
             with limit.keep_results():

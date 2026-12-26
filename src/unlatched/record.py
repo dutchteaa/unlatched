@@ -6,8 +6,10 @@ from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
+from typing import BinaryIO
 
 from unlatched.compose import APP_NETWORK, DNS_SERVICE, PROXY_SERVICE
+from unlatched.sandbox import SandboxError, open_file
 
 REPLAYABLE_METHODS = ("GET", "HEAD")
 
@@ -76,15 +78,27 @@ class Phase:
     started: float
 
 
+def _open_notes(path: Path) -> BinaryIO:
+    """Open what the proxy or the DNS server wrote. An app that broke into one can replace it."""
+    try:
+        return open_file(path)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise SandboxError(f"{path} is not a normal file anymore, so we don't read it.") from None
+
+
 def load_recording(path: Path) -> list[Exchange]:
     """Join the lines the proxy wrote for each request: one when it starts, more as it goes on."""
-    if not path.exists():
-        return []
     requests: dict[str, dict] = {}
-    with path.open() as file:
-        for line in file:
+    try:
+        notes = _open_notes(path)
+    except FileNotFoundError:
+        return []
+    with notes:
+        for line in notes:
             # The proxy can be in the middle of writing the last line.
-            if line.endswith("\n"):
+            if line.endswith(b"\n"):
                 values = json.loads(line)
                 if values.get("full"):
                     raise RecordingError(
@@ -141,9 +155,11 @@ def load_lookups(path: Path, run_id: str, own_names: set[str]) -> dict[str, list
     """Return the names that each service looked up, without the names of the containers."""
     our_browser = f"unlatched-{run_id}-browser.unlatched-{run_id}_{APP_NETWORK}"
     found: dict[str, set[str]] = {}
-    for line in path.read_text().splitlines(keepends=True):
+    with _open_notes(path) as notes:
+        lines = notes.readlines()
+    for line in lines:
         # The DNS server can be in the middle of writing the last line.
-        if not line.endswith("\n"):
+        if not line.endswith(b"\n"):
             continue
         entry = json.loads(line)
         name = entry["name"].rstrip(".").lower()

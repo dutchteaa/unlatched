@@ -245,6 +245,18 @@ def test_the_browser_stops_when_the_time_of_the_run_is_up(tmp_path, monkeypatch)
         assert limit.not_complete == [TIME_IS_UP] and removed
 
 
+def test_lookups_that_we_can_not_read_do_not_cost_the_report(whole_run, monkeypatch):
+    def replaced(*_):
+        raise sandbox.SandboxError("notes is not a normal file")
+
+    monkeypatch.setattr(run, "load_lookups", replaced)
+    report, _, screen = whole_run()
+    assert [finding.verdict.value for finding in report.findings][:1] == ["confirmed"]
+    assert report.contacted.services == {}
+    assert report.not_complete
+    assert "not a normal file" in screen
+
+
 # --- A browser that a page broke into ---------------------------------------
 
 # It starts like the real one, and then says something else.

@@ -23,6 +23,7 @@ from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
+from typing import BinaryIO
 
 import httpx
 
@@ -605,6 +606,18 @@ def free_port(avoid: Container[int] = ()) -> int:
             return port
 
 
+def open_file(path: Path) -> BinaryIO:
+    """Open a file where another program can have put something else, and refuse all but a file.
+
+    A link can lead to any other file of the user, and opening a pipe can take forever.
+    """
+    file = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(file).st_mode):
+        os.close(file)
+        raise OSError(f"{path} is not a normal file")
+    return os.fdopen(file, "rb")
+
+
 def copy_file(copy: FileCopy) -> None:
     """Copy a file of the user, but only the one that we checked.
 
@@ -615,13 +628,13 @@ def copy_file(copy: FileCopy) -> None:
         f"{copy.source} changed since we checked it, so we don't use it. Please start again."
     )
     try:
-        file = os.open(copy.source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        source = open_file(copy.source)
     except OSError:
         raise changed from None
-    with os.fdopen(file, "rb") as source:
-        found = os.fstat(file)
+    with source:
+        found = os.fstat(source.fileno())
         same = (found.st_dev, found.st_ino) == copy.identity
-        if not same or not stat.S_ISREG(found.st_mode) or found.st_size > MAX_FILE_SIZE:
+        if not same or found.st_size > MAX_FILE_SIZE:
             raise changed
         content = source.read(MAX_FILE_SIZE + 1)  # it can still grow
     if len(content) > MAX_FILE_SIZE:
