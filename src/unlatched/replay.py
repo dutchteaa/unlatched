@@ -761,7 +761,8 @@ def check_logged_out(
                     if not (again := replayer.get(exchange.path, fewer)) or not again.ok:
                         result = Classified(Verdict.SKIPPED, SAME_ADDRESS)
                 reason = ("after a redirect, " if behind else "") + result.reason
-                found = Result(path, result.verdict, reason, phase.account, bool(behind))
+                needs = tuple(needed) if result.verdict == Verdict.CONFIRMED else ()
+                found = Result(path, result.verdict, reason, phase.account, bool(behind), needs)
                 report.results.append(found)
                 if result.verdict == Verdict.PUBLIC and anonymous.unreadable:
                     # Since then, our text can be on it. That can't be in a file of the app itself.

@@ -230,3 +230,4 @@ class Result:
     reason: str
     account: str | None
     redirected: bool = False  # what we found is behind a redirect
+    needs: tuple[tuple[str, str], ...] = ()  # headers without which nobody sees it, as we sent them

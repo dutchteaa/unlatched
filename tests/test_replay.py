@@ -692,6 +692,13 @@ def test_the_header_in_a_reason_is_what_we_sent(web):
     report = check(web, [get(here, COOKIE), get(PART, COOKIE, ("Next-Url", here))])
     [found] = [r for r in report.results if r.path == PART]
     assert found.reason.endswith(f"Next-Url: {here}")
+    assert found.needs == (("Next-Url", here),)
+
+
+def test_a_page_that_is_just_open_needs_no_header(web):
+    report = parts_of(web, f"0: my notes {CANARY}", HERE)
+    [found] = [r for r in report.results if r.path == PART]
+    assert (found.verdict, found.needs) == (Verdict.CONFIRMED, ())
 
 
 def test_a_part_of_a_page_that_needs_the_login_is_protected(web):
