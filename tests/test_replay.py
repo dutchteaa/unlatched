@@ -574,6 +574,48 @@ def test_a_session_that_ends_during_the_check_is_noticed(web):
     assert not check(web, [get("/private", COOKIE)]).session_ended
 
 
+# --- A login page with the time on it ---------------------------------------
+
+
+def clock(web, more=""):
+    """Every page has the time on it. That stays the same for our first requests to the login."""
+
+    def everywhere(request):
+        if "session=s1" in request.headers.get("Cookie", ""):
+            return f"<p>my page {request.path}</p>"
+        now = "12:31:07" if len(web.seen) > 10 else "12:30:01"
+        text = more if request.path == "/leak" else ""
+        return f"<form>Log in <input name=password></form>{text}<p>made at {now}</p>"
+
+    web.default = everywhere
+    return check(
+        web,
+        [get(path, COOKIE) for path in ("/one", "/two", "/three", "/leak", "/four")],
+        [get("/login", started=1.0, response_headers=[("Content-Type", "text/html")])],
+    )
+
+
+def test_a_login_page_with_another_time_on_it_is_still_the_login_page(web):
+    assert set(verdicts(clock(web)).values()) == {Verdict.PROTECTED}
+    # One more request is enough: after that, we know which part is the time.
+    assert len(web.headers_for("/login")) == 3
+
+
+@pytest.mark.parametrize("more", ["<p>mail for bob</p>", " bob ", f"<li>{CANARY}</li>"])
+def test_something_else_on_the_login_page_is_not_the_time(web, more):
+    wanted = Verdict.CONFIRMED if CANARY in more else Verdict.REVIEW
+    result = verdicts(clock(web, more))
+    assert result.pop("/leak") == wanted
+    assert set(result.values()) == {Verdict.PROTECTED}
+
+
+def test_one_other_word_on_the_login_page_is_not_the_time(web):
+    login = [get("/login", started=1.0, response_headers=[("Content-Type", "text/html")])]
+    web.pages["/login"] = "<p>Log in as guest</p>"
+    web.pages["/me"] = lambda r: "mine" if "Cookie" in r.headers else "<p>Log in as bob</p>"
+    assert verdicts(check(web, [get("/me", COOKIE)], login)) == {"/me": Verdict.REVIEW}
+
+
 # --- A page behind a redirect -----------------------------------------------
 
 FILE = f"/files/{CANARY}.txt"

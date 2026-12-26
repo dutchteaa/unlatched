@@ -21,6 +21,7 @@ from unlatched.addon import ANSWER_HEADER, HTTPS_HEADER, REPLAY_HEADER, request_
 from unlatched.classify import (
     REDIRECTS,
     Answer,
+    Classified,
     Result,
     Verdict,
     came_with_the_app,
@@ -619,6 +620,14 @@ def check_logged_out(
                     known_pages=known or [],
                     echoes=echoes,
                 )
+                if (
+                    result.verdict == Verdict.REVIEW
+                    and anonymous.ok
+                    and anonymous.body != control.body
+                    and not contains(anonymous, canary)
+                    and pages.show_this_now(anonymous, known, headers)
+                ):
+                    result = Classified(Verdict.PROTECTED)
                 report.results.append(Result(path, result.verdict, result.reason, phase.account))
                 if result.verdict == Verdict.PUBLIC and anonymous.unreadable:
                     # Since then, our text can be on it. That can't be in a file of the app itself.
@@ -873,6 +882,24 @@ class _KnownPages:
             made_up = [f"{folder}/{secrets.token_hex(8)}{suffix}" for _ in range(2)]
             self._add(self.cache[key], made_up, headers)
         return [*self.login_pages, *self.cache[key]]
+
+    def show_this_now(self, answer: Answer, known: list[list[Answer]], headers: list) -> bool:
+        """Tell if this is one of the `known` pages after all, with another time on it.
+
+        Our two samples can be from the same second, and then we don't know which part is the time.
+        So ask for that page once more. That sample stays, so this happens only a few times.
+        """
+        for samples in known:
+            if samples[0].path == answer.path:
+                continue
+            # With the answer itself as a sample, every word may differ. So this only looks if the
+            # pages have the same number of words. If not, we don't have to ask.
+            if same_page(answer, [*samples, answer]):
+                now = self.replayer.get(samples[0].path, headers)
+                if now and same_page(answer, [*samples, now]):
+                    samples.append(now)
+                    return True
+        return False
 
     def _add(self, pages: list, paths: list[str], headers: list) -> list[Answer | None]:
         """Request these, and keep the answers if we got all of them."""
