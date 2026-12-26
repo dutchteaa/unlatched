@@ -69,6 +69,21 @@ def test_a_page_that_is_the_same_for_everyone_is_fine(web):
     assert result.tested == 1
 
 
+def test_a_file_that_opens_under_every_name_is_found(web):
+    file = page(f"my notes {CANARY}", f"my notes {CANARY}")
+    web.default = lambda request: file(request) if "/12/" in request.path else (404, {}, "gone")
+    path = f"/files/12/{CANARY}.txt"
+    assert verdicts(run(web, path)) == {path: Verdict.CONFIRMED}
+
+
+def test_the_name_of_the_site_on_a_page_for_every_name_is_fine(web):
+    title = f"<title>{CANARY}</title>"
+    path = f"/files/12/{CANARY}.txt"
+    web.default = page(f"my notes {CANARY}", f"{title} no such page")
+    result = run(web, path)
+    assert (result.results, result.closed) == ([], [path])
+
+
 def test_a_page_that_only_repeats_the_address_is_fine(web):
     path = f"/search?q={CANARY}"
 

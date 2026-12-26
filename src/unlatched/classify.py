@@ -86,6 +86,10 @@ def classify(
     # Some apps show their login page on every address, also before login. So look at this before
     # calling a page public, but don't compare a page with itself.
     others = [samples for samples in known_pages if samples[0].path != anonymous.path]
+    if not_sure and anonymous.ok:
+        # We never sent our text for these, so with it on them, they can be the file itself: some
+        # apps never look at the name in an address.
+        others = [s for s in others if not any(contains(sample, canary) for sample in s)]
     if any(same_page(anonymous, samples) for samples in others):
         return Classified(Verdict.PROTECTED)
     if refused:

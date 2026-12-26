@@ -68,6 +68,13 @@ def test_every_header_about_the_place_is_found_by_itself(web, header):
     assert result.user is None
 
 
+def test_a_file_that_opens_under_every_name_is_found(web):
+    file = private(f"my notes {CANARY}", sent("Remote-User", "owner"))
+    web.default = lambda request: file(request) if "/12/" in request.path else (404, {}, "gone")
+    path = f"/files/12/{CANARY}.txt"
+    assert run(web, path).user.paths == [path]
+
+
 def test_an_app_that_wants_an_email_address_as_the_name(web):
     web.pages["/notes/1"] = private(NOTE, sent("Remote-User", "owner@example.com"))
     assert run(web, "/notes/1").user.headers == [("Remote-User", "owner@example.com")]

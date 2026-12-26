@@ -610,6 +610,7 @@ class LoggedOutCheck:
     refused: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
     # Pages for visitors, such as the login page: two samples, and the headers.
     for_visitors: list[tuple[list[Answer], list[tuple[str, str]]]] = field(default_factory=list)
+    login_pages: list[list[Answer]] = field(default_factory=list)  # also if they redirect
     visitor_paths: set[str] = field(default_factory=set)  # all that was opened before the login
     skipped: Counter = field(default_factory=Counter)
     session_ended: bool = False
@@ -637,7 +638,7 @@ def check_logged_out(
 
     with replayer.limit.keep_results():
         pages = _KnownPages(replayer, before)
-        report.for_visitors = pages.for_visitors
+        report.for_visitors, report.login_pages = pages.for_visitors, pages.login_pages
         for phase, exchanges in recorded.items():
             if phase.account is None:
                 continue
@@ -673,14 +674,14 @@ def check_logged_out(
                     ):
                         leave = for_visitors, known_secrets, leads_to
                         asked = replayer, path, headers, anonymous, canary
-                        anonymous, behind = _look_behind(*asked, leave)
+                        anonymous, behind = _look_behind(*asked, pages.login_pages, leave)
                     if anonymous and contains(anonymous, canary):
                         asked = replayer, path, headers, anonymous, canary
                         if _only_asks_for_login(*asked, None if behind is False else for_visitors):
                             echoes = [anonymous, anonymous]
                         elif canary in unquote(path):
                             if not behind:  # behind a redirect, we just did this
-                                echoes = _echoes(*asked)
+                                echoes = _echoes(*asked, pages.login_pages)
                         elif start := starts.get(exchange.path):
                             # This address can have our text in code, and then the page can read it.
                             # Go past the pages for visitors too, because this can be one of them.
@@ -688,7 +689,8 @@ def check_logged_out(
                                 start, secrets=known_secrets, tokens=session.tokens
                             )
                             leave = set(), known_secrets, {}
-                            echoes = _echoes(replayer, start, headers, anonymous, canary, leave)
+                            asked = replayer, start, headers, anonymous, canary
+                            echoes = _echoes(*asked, pages.login_pages, leave)
                             # If that one says nothing, all we know is that this page is open.
                             echoes = echoes or []
                 result = classify(
@@ -859,6 +861,7 @@ def _echoes(
     headers: list,
     answer: Answer,
     canary: str,
+    for_visitors: list[list[Answer]],
     leave: tuple | None = None,
 ) -> list[Answer] | None:
     """Request the same address with made-up names, to see if the app just repeats the name.
@@ -866,6 +869,9 @@ def _echoes(
     `answer` is what the app says to the real one. If that is the page behind a redirect, `leave`
     says where `_follow` stops, and we go to the page behind these too. Return None if we can't
     compare it, and nothing if our real text is there for a made-up name: nobody repeated that.
+
+    `for_visitors` has the pages that everyone gets. Our text can be the name of the whole site, and
+    then it is on every page.
     """
 
     def ask(address: str) -> Answer | None:
@@ -889,8 +895,20 @@ def _echoes(
         last = made_up() if works else None
         if last is None or last.status < 500:
             return None
-    # Every name can lead to the same list.
-    return [] if leave and any(contains(echo, canary) for echo in echoes) else echoes
+    if not any(contains(echo, canary) for echo in echoes):
+        return echoes
+    # Every name leads to the same file or list. Or our text is just on every page.
+    part = split_address(path)[0]
+    made_up = [f"/{secrets.token_hex(8)}/{secrets.token_hex(8)}" for _ in range(2)]
+    missing = [replayer.get((f"http://{part}" if part else "") + p, headers) for p in made_up]
+    if any(page is None or page.status == 429 for page in missing):
+        return None
+    # One page with our text can be a leak too, such as a start page with a list of new notes.
+    shown = [samples for samples in for_visitors if samples[0].ok]
+    on_all = bool(shown) and all(contains(samples[0], canary) for samples in shown)
+    if not on_all and not contains(missing[0], canary):
+        return []
+    return echoes if any(same_page(answer, s, [canary]) for s in [*shown, missing]) else None
 
 
 def _only_asks_for_login(
@@ -981,7 +999,13 @@ def _follow(
 
 
 def _look_behind(
-    replayer: Replayer, path: str, headers: list, answer: Answer, canary: str, leave: tuple
+    replayer: Replayer,
+    path: str,
+    headers: list,
+    answer: Answer,
+    canary: str,
+    for_visitors: list[list[Answer]],
+    leave: tuple,
 ) -> tuple[Answer | None, bool | None]:
     """Follow this redirect of `path`. Return the answer that counts, and if our text is behind it.
 
@@ -994,9 +1018,9 @@ def _look_behind(
         return answer, None
     # A page can repeat its own address, or the one where we started, also if its own address only
     # has that one in code.
-    shown = _shows_canary(replayer, end.path, headers, end, canary, leave)
+    shown = _shows_canary(replayer, end.path, headers, end, canary, for_visitors, leave)
     if shown and canary in unquote(path):
-        shown = _shows_canary(replayer, path, headers, end, canary, leave)
+        shown = _shows_canary(replayer, path, headers, end, canary, for_visitors, leave)
     return {True: end, False: answer, None: None}[shown], shown
 
 
@@ -1006,6 +1030,7 @@ def _shows_canary(
     headers: list,
     answer: Answer | None,
     canary: str,
+    for_visitors: list[list[Answer]],
     leave: tuple | None = None,
 ) -> bool | None:
     """Tell if our text is in this answer, and not only because it repeats the address.
@@ -1018,7 +1043,7 @@ def _shows_canary(
     if contains(answer, canary):
         if canary not in unquote(path):
             return True
-        echoes = _echoes(replayer, path, headers, answer, canary, leave)
+        echoes = _echoes(replayer, path, headers, answer, canary, for_visitors, leave)
         if echoes is None:
             return None
         if not (echoes and same_page(answer, echoes, also_ignore=[canary])):
@@ -1355,7 +1380,7 @@ def check_other_account(
                 session.learn(answer.headers)
             asked = replayer, page.path, headers, answer, canary
             closed = _only_asks_for_login(*asked, first.visitor_paths)
-            shown = False if closed else _shows_canary(*asked)
+            shown = False if closed else _shows_canary(*asked, first.login_pages)
             if shown is None:
                 silent = True
                 continue
@@ -1545,7 +1570,7 @@ def check_login_headers(
         asked = replayer, page.path, headers, answer, canary
         if _only_asks_for_login(*asked, first.visitor_paths):
             return False
-        shown = _shows_canary(*asked)
+        shown = _shows_canary(*asked, first.login_pages)
         if shown is None:
             no_answer.add(page.path)
         return bool(shown)

@@ -645,6 +645,89 @@ def test_an_error_page_that_repeats_the_canary_is_not_a_leak(web):
     assert verdicts(report) == {f"/files/{CANARY}.txt": Verdict.PROTECTED}
 
 
+# --- A file that is open under every name ------------------------------------
+
+EVERY_NAME = f"/files/12/{CANARY}.txt"
+
+
+def every_name(file, other=(404, {}, "no such page")):
+    """An app that finds a file by its number, and never looks at the name behind it."""
+    return lambda request: file if request.path.startswith("/files/12/") else other
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        (200, {"Content-Type": "text/plain"}, f"my private notes {CANARY}"),
+        (200, {"Content-Type": "image/png"}, b"\x89PNG\0" + CANARY.encode()),
+        (200, {"Content-Disposition": f'attachment; filename="{CANARY}.txt"'}, "my notes"),
+    ],
+    ids=["text", "picture", "name of the download"],
+)
+def test_a_file_that_is_open_under_every_name_is_a_leak(web, file):
+    # We never sent our real name in the other requests, so the app didn't just repeat it.
+    web.default = every_name(file)
+    assert verdicts(check(web, [get(EVERY_NAME, COOKIE)])) == {EVERY_NAME: Verdict.CONFIRMED}
+
+
+def test_a_file_that_is_only_open_with_a_login_is_protected_under_every_name(web):
+    web.default = private(f"my private notes {CANARY}")
+    assert verdicts(check(web, [get(EVERY_NAME, COOKIE)])) == {EVERY_NAME: Verdict.PROTECTED}
+
+
+def site(text, status=200):
+    """A page of a site that got our test text as its name during the setup."""
+    return status, {"Content-Type": "text/html"}, f"<title>{CANARY}</title><p>{text}</p>"
+
+
+HTML = {"response_headers": [("Content-Type", "text/html")], "started": 1.0}
+
+
+@pytest.mark.parametrize("login_page", ["/", "/login"])
+@pytest.mark.parametrize(
+    "stranger",
+    [site("Log in"), site("Page not found", 404), site("Not in this folder", 404)],
+    ids=["login page", "missing page", "another missing page"],
+)
+def test_our_text_as_the_name_of_the_site_is_not_a_leak(web, stranger, login_page):
+    inside = private(f"my notes {CANARY}")
+
+    def app(request):
+        if "Cookie" in request.headers:
+            return inside(request)
+        in_folder = request.path.startswith("/files/")
+        return stranger if in_folder else site("Page not found", 404)
+
+    web.pages[login_page] = site("Log in")
+    web.default = app
+    report = check(web, [get(EVERY_NAME, COOKIE)], before=[get(login_page, **HTML)])
+    assert verdicts(report) == {EVERY_NAME: Verdict.PROTECTED}
+
+
+def test_an_app_that_shows_the_name_of_the_site_everywhere_is_not_a_leak(web):
+    web.default = site("Loading...")
+    report = check(web, [get(EVERY_NAME, COOKIE)], before=[get("/", **HTML)])
+    assert verdicts(report) == {EVERY_NAME: Verdict.PROTECTED}
+
+
+def test_a_start_page_that_lists_our_notes_does_not_hide_an_open_file(web):
+    # That page is a leak too, so our text on it is not just the name of the site.
+    web.pages = {"/": site("New: my notes"), "/login": "<p>Log in</p>"}
+    web.default = every_name((200, {}, f"my private notes {CANARY}"))
+    before = [get(path, **HTML) for path in web.pages]
+    report = check(web, [get(EVERY_NAME, COOKIE)], before=before)
+    assert verdicts(report) == {EVERY_NAME: Verdict.CONFIRMED}
+
+
+def test_an_open_file_is_never_called_protected_if_our_text_is_everywhere(web):
+    # Here our text proves nothing, but a visitor still gets the same file as someone with a login.
+    file = 200, {"Content-Type": "text/plain"}, f"my private notes {CANARY}"
+    web.default = every_name(file, other=site("Page not found", 404))
+    web.pages["/"] = site("Log in")
+    report = check(web, [get(EVERY_NAME, COOKIE)], before=[get("/", **HTML)])
+    assert verdicts(report) == {EVERY_NAME: Verdict.REVIEW}
+
+
 @pytest.mark.parametrize(
     "path", ["/logout", "/user/log-out?x=1", "/?action=sign_out", "/api/Logoff", "/signout.php"]
 )
