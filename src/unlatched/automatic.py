@@ -298,6 +298,38 @@ def is_answer(command: str, answer) -> bool:
     )
 
 
+# What `note()` in browser.py can say, and what is in each row of its lists.
+STEP = {
+    **dict.fromkeys(("at", "tries", "opened", "error", "blocked", "pressed"), str),
+    **dict.fromkeys(("filled", "fields", "sent", "says"), list),
+    "status": int,
+    "failed": bool,
+}
+ROWS = {"filled": [str, str, str], "fields": [str, str], "sent": [str, int]}
+
+
+def is_step(step) -> bool:
+    """Tell if everything in this step is something that `browser.py` can say."""
+    return (
+        isinstance(step, dict)
+        and all(type(value) is STEP.get(name) for name, value in step.items())
+        and all(isinstance(text, str) for text in step.get("says", []))
+        and all(
+            isinstance(row, list) and [type(value) for value in row] == kinds
+            for name, kinds in ROWS.items()
+            for row in step.get(name, [])
+        )
+    )
+
+
+def read_line(line: str):
+    """Read what the browser said, without half of a character that takes two places.
+
+    That is possible in a page, but not in a file or on a screen.
+    """
+    return json.loads(json.dumps(json.loads(line), ensure_ascii=False).encode(errors="replace"))
+
+
 def proxy_address(run_id: str) -> str:
     """Return the address of our proxy. Another container could have the same name."""
     ours = ("--filter", f"label={LABEL}={run_id}")
@@ -453,10 +485,7 @@ class AutomaticBrowser:
         except (OSError, ValueError):  # it is gone, or we stopped it ourselves
             line = ""
         try:
-            answer = json.loads(line)
-            # Half of a character that takes two places is not possible in a file or on a screen.
-            text = json.dumps(answer, ensure_ascii=False).encode(errors="replace")
-            answer = json.loads(text)
+            answer = read_line(line)
         except (ValueError, RecursionError):  # also without a line
             answer = None
         return answer if is_answer("", answer) else self._stopped()
@@ -493,7 +522,10 @@ class AutomaticBrowser:
             while line := self.process.stdout.readline(left):
                 left -= len(line)
                 if line.startswith('{"step":'):
-                    self.steps.append(json.loads(line)["step"])
+                    step = read_line(line)["step"]
+                    if not is_step(step):
+                        break
+                    self.steps.append(step)
                 else:
                     self.answers.put(line)
         self.answers.put("")
