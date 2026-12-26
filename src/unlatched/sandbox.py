@@ -1148,7 +1148,9 @@ def cleanup(run_id: str) -> None:
         for path in folder.iterdir() if folder.exists() else []:
             if path == _docker_file(run_id):
                 continue
-            shutil.rmtree(path) if path.is_dir() else path.unlink()
+            # Of a link, only the link itself.
+            is_folder = path.is_dir() and not path.is_symlink()
+            shutil.rmtree(path) if is_folder else path.unlink()
         raise
     _untouched.discard(run_id)
     if folder.exists():

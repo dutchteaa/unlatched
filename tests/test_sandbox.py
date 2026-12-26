@@ -305,6 +305,25 @@ def test_the_recordings_go_also_if_docker_can_not_remove_everything(monkeypatch,
     assert sandbox.leftover_runs() == []
 
 
+def test_a_link_in_the_folder_of_a_run_goes_without_what_is_behind_it(monkeypatch, tmp_path):
+    run_id = sandbox.new_run_id()
+    folder = sandbox.create_run_dir(run_id)
+    (tmp_path / "photos").mkdir()
+    (tmp_path / "photos" / "one").write_text("precious")
+    links = {"folder": "photos", "file": "photos/one", "nowhere": "gone"}
+    for name, target in links.items():
+        (folder / name).symlink_to(tmp_path / target)
+
+    def fails(run_id):
+        raise SandboxError("this container is stuck")
+
+    monkeypatch.setattr(sandbox, "_remove_docker_objects", fails)
+    with pytest.raises(SandboxError, match="stuck"):
+        sandbox.cleanup(run_id)
+    assert list(folder.iterdir()) == []
+    assert (tmp_path / "photos" / "one").read_text() == "precious"
+
+
 class Dockers:
     """More than one Docker, without a real one. Each has an ID and the names of what is in it."""
 
