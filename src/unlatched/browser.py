@@ -2328,9 +2328,12 @@ class Visitor:
         return True
 
     def has_file(self, body: bytes) -> bool:
-        """Tell if this is our file, or has it in it as base64."""
+        """Tell if this is our file, or has it in it, as it is or as base64."""
         encoded = base64.b64encode(self.file)
-        return body == self.file or encoded in body or quote(encoded, safe="").encode() in body
+        if body == self.file or encoded in body or quote(encoded, safe="").encode() in body:
+            return True
+        # The text file has only our text in it, and we type that everywhere.
+        return self.file in body and self.file != self.canary.encode()
 
     def has_our_text(self, body: bytes) -> bool:
         """Tell if our text is in here, but not only as the name of our file.

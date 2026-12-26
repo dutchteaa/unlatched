@@ -1648,6 +1648,9 @@ FORM_DATA = "multipart/form-data; boundary=x"
         (FORM_DATA, None, 413, 0),
         # In a form, some characters of base64 look different.
         ("", b"file=YSBwaWN0dXJl&name=x", 200, 1),
+        # The file as it is, between other things. Some apps send everything in a form of their own.
+        ("application/octet-stream", b"\x0a\x05a.png\x22\x09" + FILE + b"\x28\x01", 200, 1),
+        ("application/octet-stream", b"\x0a\x05a.png\x22\x09" + FILE + b"\x28\x01", 500, 0),
         # Something else that the page sent.
         (FORM_DATA, b"--x name=title", 200, 0),
         ("application/json", b'{"name":"unlatched.png"}', 200, 0),
@@ -1672,6 +1675,19 @@ def test_a_file_only_counts_if_the_app_took_it(monkeypatch, kind, body, status, 
         visitor.on_response(answer)  # one file can go in a few parts
     counts = visitor.use()
     assert (counts["uploads"], counts["failed_uploads"]) == (accepted, 1 - accepted)
+
+
+def test_a_file_with_only_our_text_is_not_proven_by_that_text():
+    # We also type that text everywhere, so a note with it looks the same as the file.
+    visitor = object.__new__(browser.Visitor)
+    visitor.canary, note = CANARY, f"\x0a\x12{CANARY}\x28\x01".encode()
+    visitor.file = CANARY.encode()
+    assert not visitor.has_file(note)
+    assert visitor.has_our_text(note)
+    # A picture has more in it than that.
+    visitor.file = b"\x89PNG " + CANARY.encode() + b" IEND"
+    assert not visitor.has_file(note)
+    assert visitor.has_file(b"\x22" + visitor.file + b"\x28\x01")
 
 
 def test_base64_in_a_form_is_our_file_too():
