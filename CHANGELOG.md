@@ -4,6 +4,13 @@
 
 **unlatched could miss an open file.** If an app gives your file under every name, such as `/logo/anything.png`, the report said that it was protected. This is in every earlier version. Did you test an app where you can upload files? Then test it again.
 
+unlatched now also finds more:
+
+- Opens all pages of an app that has them on one address, such as `?page=users`. Before, it opened four of those.
+- Presses the "add" button of each kind of page, and the ones in a small menu. Before, it often only used the button in the menu that is on every page.
+- Finds a logout button inside a menu. If the button does nothing, it opens the address of the logout link.
+- If an app says that there were too many requests, it waits and sends the login or the sign-up once more.
+
 Fewer false alarms:
 
 - "You stay logged in after logging out" is no longer reported if everyone gets that part of a page. Some apps send their pages in parts, and those parts only came with a header that unlatched left out for visitors.
@@ -13,6 +20,11 @@ Fewer false alarms:
 More honest numbers:
 
 - Parts of pages that are the same for everyone are now skipped, and the report says how many. Before, they counted as protected.
+- Only counts a well-known login if the app really looked at it. Many apps answer a wrong password with a `400` or `422`. They also do that for a name that is no email address, so unlatched can't tell the difference. For those apps, the report now says "not tested" and no longer "none of the 4 we tried works".
+- Only counts a file as uploaded if the app took it. If the app refused all of them, the report warns you.
+- Says that it could not log out if the app never got a request for that. Before, it said that the app still showed private pages.
+- Says that pages were left out if there were too many of them, and not only if the time was up.
+- If a finding needs a special header, that header is in its `curl` command.
 
 Apps that didn't start:
 

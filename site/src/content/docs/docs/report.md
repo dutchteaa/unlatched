@@ -57,7 +57,7 @@ unlatched docker-compose.yml --keep
 
 Then run the `curl` command from the report, or open the address in a private window. For a login or a sign-up page, the report says what to fill in.
 
-Does the command have something like `Host: localhost:3000` in it? Then only use the command. That app has an address of its own, and it can send your browser to your real app instead of the test. If the report says "after a redirect", that command only shows the first step, and not the page behind it.
+Does the command have something like `Host: localhost:3000` in it? Then only use the command. That app has an address of its own, and it can send your browser to your real app instead of the test. If the command also has a header such as `Next-Url`, keep it: without it, the app doesn't show what we saw. If the report says "after a redirect", that command only shows the first step, and not the page behind it.
 
 Remove the app when you are done:
 
@@ -120,11 +120,17 @@ Does it say **the test is not complete**? Something stopped part of the test fro
 - **Some pages are packed in a way that unlatched can't open:** unlatched can't read those answers to see what is in them.
 - **Pages tried to load a full `https://` address of the app, or the address of a container:** the report names up to three addresses. Look in the app's settings to see if it should use another address (pages normally can't reach a container by its internal name in your own browser either).
 
-Does it say **the automatic browser stopped clicking around**? It ran out of time before opening every page of a big app. That doesn't change the exit code; use [`--manual`](../options/#--manual) if you want to open more pages yourself.
+Does it say **the automatic browser stopped clicking around**? It ran out of time, or the app has more pages than unlatched opens. That doesn't change the exit code; use [`--manual`](../options/#--manual) if you want to open more pages yourself.
 
 Does it say **gave only a part of a page that is the same for everyone**? Some apps send a page in parts, and a visitor gets those parts too. Such a part without the test text can be an empty frame, or it can have something private in it. unlatched can't tell, so it skips them and doesn't call them protected. If the test text is in one, it is still a finding.
 
 Does it say **led to the same address again**? The app sent the visitor back to the same page, and a login alone didn't open it either. So unlatched can't tell if the login is what protects it.
+
+Does it say **the app did not show if a well-known login works**? Then the app looked at none of the logins that unlatched tried, or it didn't show that it did. Some apps only accept an email address as a name, and others give the same error for a wrong name and a wrong password. So try a login such as `admin / admin` yourself. If the app said that there were **too many requests**, test again later or try it yourself.
+
+Does it say **every upload failed**? The app has a field for files, but it took none of ours. So unlatched doesn't know who can open uploaded files. Upload one yourself with [`--manual`](../options/#--manual).
+
+Does it say **we could not log out**? The browser found a button or link for it, but the app never got a request to log out. So unlatched can't tell if the old session still works after a logout.
 
 If more was skipped than tested, the report warns you. It also warns you if the app uses live connections and at most 2 private pages were found. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses (right in the result line when nothing was found), which other web ports were not tested, and which ports are not a web page (such as databases or UDP ports). To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 

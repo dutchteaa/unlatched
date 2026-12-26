@@ -31,7 +31,7 @@ It can only recognise pages with the test text in them. It also doesn't test if 
 
 ## Pages it didn't open
 
-The browser clicks around, but it can miss a page. It also never clicks on anything that looks like delete. If an important part of the app is missing, use the app yourself with [`--manual`](../options/#--manual).
+The browser clicks around, but it can miss a page. It opens at most four pages that only differ in a number or a code, and about 60 pages in total. It also never clicks on anything that looks like delete. If an important part of the app is missing, use the app yourself with [`--manual`](../options/#--manual).
 
 There is one exception. unlatched also asks for 13 addresses that scanners try on every new server, because no page links to them: `/.git/config`, `/.git/HEAD`, `/.env`, `/metrics`, `/debug/vars`, `/server-status`, `/actuator`, `/actuator/env`, `/debug/pprof/`, `/phpinfo.php`, `/openapi.json`, `/swagger.json` and `/api-docs`. You can't add your own. It asks for them on the other web ports in the compose file too.
 
@@ -63,7 +63,7 @@ With [`--manual`](../options/#--manual), if you take over from the automatic bro
 
 ## Weak passwords
 
-unlatched only tries a few logins that many apps start with, such as `admin / admin`. It doesn't guess passwords.
+unlatched only tries a few logins that many apps start with, such as `admin / admin`. It doesn't guess passwords. If the app doesn't show that it looked at a login, the report says "not tested".
 
 ## Login by header
 
