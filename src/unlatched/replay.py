@@ -655,7 +655,7 @@ def check_logged_out(
                 )
                 headers = without_login(exchange, before)
                 anonymous = known = None
-                echoes, redirected = [], False
+                echoes, redirected, seen = [], False, False
                 if control and control.status < 400:
                     anonymous = replayer.get(path, headers)
                     known = pages.like(path, headers)
@@ -676,19 +676,20 @@ def check_logged_out(
                         if says_nothing(end):
                             anonymous = None
                         elif end.ok:
-                            # A page can repeat the address where we started, also if its own
-                            # address only has that one in code.
-                            named = canary in unquote(path)
-                            start, stops = (path, leave) if named else (end.path, None)
-                            shown = _shows_canary(replayer, start, headers, end, canary, stops)
+                            # A page can repeat its own address, or the one where we started, also
+                            # if its own only has that one in code.
+                            shown = _shows_canary(replayer, end.path, headers, end, canary, leave)
+                            if shown and canary in unquote(path):
+                                shown = _shows_canary(replayer, path, headers, end, canary, leave)
                             anonymous = {True: end, False: anonymous, None: None}[shown]
-                            redirected = bool(shown)
+                            redirected, seen = bool(shown), shown is False
                     if anonymous and contains(anonymous, canary):
                         asked = replayer, path, headers, anonymous, canary
-                        if _only_asks_for_login(*asked, for_visitors):
+                        if _only_asks_for_login(*asked, None if seen else for_visitors):
                             echoes = [anonymous, anonymous]
                         elif canary in unquote(path):
-                            echoes = _echoes(*asked)
+                            if not redirected:  # behind a redirect, we just did this
+                                echoes = _echoes(*asked)
                         elif start := starts.get(exchange.path):
                             # This address can have our text in code, and then the page can read it.
                             # Go past the pages for visitors too, because this can be one of them.
@@ -907,18 +908,20 @@ def _only_asks_for_login(
     headers: list[tuple[str, str]],
     answer: Answer | None,
     canary: str,
-    for_visitors: set[str],
+    for_visitors: set[str] | None,
 ) -> bool:
     """Tell if this is a redirect to a page for visitors, that only repeats the address of `path`.
 
     Such as `/login?next=/notes/...`. A made-up name can't show that, if the app first looks if the
     note exists. Many apps write the address on the page too. But an app can also send the private
     page along, and then our text is left if we take these addresses out.
+
+    `for_visitors` is None if we already looked at that page, and our text is not on it.
     """
     if answer is None or canary not in unquote(path):
         return False
     place = split_address(_next_address(replayer, answer, headers) or "")[1]
-    if place.partition("?")[0] not in for_visitors:
+    if for_visitors is not None and place.partition("?")[0] not in for_visitors:
         return False
     forms = set()
     for address in (answer.header("Location"), split_address(path)[1]):

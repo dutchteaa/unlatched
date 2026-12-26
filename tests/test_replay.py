@@ -1048,6 +1048,31 @@ def test_a_link_in_code_that_works_for_everyone_stays_confirmed(web):
     assert verdicts(check(web, logged_in))[link] == Verdict.CONFIRMED
 
 
+def test_a_leak_behind_a_redirect_is_confirmed_if_a_made_up_name_breaks_the_app(web):
+    web.pages = {FILE: (302, {"Location": "/blob/1"}, ""), "/blob/1": f"mine {CANARY}"}
+    web.default = 500, {}, "error"
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.CONFIRMED}
+
+
+def test_a_signed_link_that_works_with_every_name_is_a_leak(web):
+    # Such as one that only uses the name for the download. Our real text is there for each name.
+    web.pages[FILE] = 302, {"Location": f"/dl?sig=a1&name={CANARY}.txt"}, ""
+    web.default = lambda r: f"mine {CANARY}" if "sig=a1" in r.path else (404, {}, "")
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.CONFIRMED}
+
+
+def test_a_login_page_that_repeats_its_own_address_is_no_leak_behind_a_redirect(web):
+    # The app looks for the file first, so only the last address can show that it is a repetition.
+    def app(request):
+        if not request.path.startswith("/sso"):
+            return 404, {}, "no such file"
+        return "inside" if "Cookie" in request.headers else f"log in for {request.path[10:]}"
+
+    web.pages[FILE] = 302, {"Location": f"/sso?next={FILE}"}, ""
+    web.default = app
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.PROTECTED}
+
+
 @pytest.mark.parametrize("made_up", [(500, {}, "error"), (429, {}, ""), LOST])
 def test_an_open_page_stays_confirmed_if_the_address_before_it_says_nothing(web, made_up):
     # We only saw that it is open, and not that it repeats an address.
