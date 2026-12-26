@@ -444,6 +444,7 @@ ONLY_ENGLISH = {
     "LOG_OUT": r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])",
     "SURE_LOG_OUT": r"(?<![a-z])(log|sign)[ _-]?(out|off)(?![a-z])",
     "MENU": r"account|profile|user|avatar|menu|settings",
+    "MAIN_MENU": r"\b(menu|hamburger|navigation|drawer|bars)\b",
     "REMOVES": r"delete|remove|destroy|erase|trash|uninstall|purge",
     "DANGER": r"delete|remove|destroy|erase|trash|reset|deactivate|disable|revoke|uninstall|clear"
     r"|purge|shut ?down|restart|reboot|leave|archive|block",
@@ -897,6 +898,7 @@ class Linked(browser.Visitor):
         self.pages, self.opened, self.made = links, [], 0
         self.uploads = self.failed_uploads = 0
         self.finish_setup = self.clear_the_way = lambda: None
+        self.open_menus = list
         self.page = SimpleNamespace(url="http://a/")
 
     def open(self, address, page=None):
@@ -1710,6 +1712,7 @@ def test_a_file_only_counts_if_the_app_took_it(monkeypatch, kind, body, status, 
     monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, picture: {"buffer": FILE})
     visitor.visit_pages = lambda queue, **_: queue
     visitor.open = visitor.finish_setup = visitor.clear_the_way = lambda *_: True
+    visitor.open_menus = list
     visitor.made = 0
     visitor.page = SimpleNamespace(url="http://127.0.0.1:1/")
     visitor.set_files(None, picture=True)
@@ -1790,6 +1793,7 @@ def test_a_file_that_is_sent_as_text(monkeypatch, body, status, counts):
     visitor.on_response(answer)
     visitor.visit_pages = lambda queue, **_: queue
     visitor.open = visitor.finish_setup = visitor.clear_the_way = lambda *_: True
+    visitor.open_menus = list
     visitor.made, visitor.page = 0, SimpleNamespace(url="http://127.0.0.1:1/")
     answer = visitor.use()
     assert (answer["uploads"], answer["failed_uploads"]) == counts
@@ -3455,6 +3459,107 @@ def test_an_icon_is_never_clicked_to_close_a_message(hint):
     assert clicked == []
 
 
+def with_menus(menus, links=()):
+    """Return a visitor of a page with these menus, and what they clicked on.
+
+    `menus`: a button, and the links that are only there after a click on it. A second click takes
+    them away again. `links`: what is always there.
+    """
+    visitor, clicked = sees(control(""))
+    visitor.canary, visitor.menu_links, opened = CANARY, (), []
+    visitor.page.url = visitor.base + "/"
+
+    def open_page(address):
+        visitor.page.url, opened[:] = address, []
+        return True
+
+    def click(info, sends=False):
+        clicked.append(info["label"] or info["hint"])
+        opened.remove(info["place"]) if info["place"] in opened else opened.append(info["place"])
+        return True
+
+    def controls(root=None):
+        shown = [info for info, _ in menus]
+        shown += [link for info, new in menus if info["place"] in opened for link in new]
+        return [(info, info) for info in [*shown, *links]]
+
+    visitor.open, visitor.click, visitor.controls = open_page, click, controls
+    return visitor, clicked
+
+
+def opener(label, hint="", **values):
+    return control(label) | {"menu": True, "hint": hint, "place": label + hint, **values}
+
+
+def to(path, label=""):
+    return control(label or path, href=f"http://127.0.0.1:1{path}") | {"place": path}
+
+
+def test_the_parts_in_a_closed_main_menu_come_first():
+    apps = opener("Open apps menu"), [to("/apps/files"), to("/apps/calendar")]
+    mine = opener("me"), [to("/settings/look"), to("/users/me", "View profile"), to("/news")]
+    visitor, clicked = with_menus([mine, apps], links=[to("/about")])
+    first = visitor.open_menus()
+    assert clicked == ["Open apps menu", "me"]
+    paths = [link.removeprefix(visitor.base) for link in first]
+    assert paths == ["/apps/files", "/apps/calendar", "/news"]
+    # Settings are for later, but not lost.
+    later = [link.removeprefix(visitor.base) for link in visitor.menu_links]
+    assert later == ["/settings/look", "/users/me"]
+
+
+@pytest.mark.parametrize(
+    ("button", "pressed"),
+    [
+        (opener("Apps"), True),
+        (control("Menu") | {"place": "nav"}, True),
+        (control("", menu=False) | {"hint": "icon hamburger", "place": "nav"}, True),
+        (control("") | {"hint": "three dots", "place": "nav"}, False),  # we don't know this icon
+        (control("Vote") | {"place": "main"}, False),
+        (opener("", "close menu"), False),
+        (opener("Delete all"), False),
+        (opener("", "menu trash"), False),
+        (opener("Log out"), False),
+        (opener("Add"), False),  # `press_add` does that
+        (opener("Menu", visible=False), False),
+        (opener("Menu", submit=True, form=0), False),
+        (opener("Menu", href="http://127.0.0.1:1/menu"), False),  # this is a page
+    ],
+)
+def test_only_a_button_that_opens_a_menu_is_pressed_to_find_pages(button, pressed):
+    visitor, clicked = with_menus([(button, [to("/files")])])
+    assert bool(visitor.open_menus()) is pressed
+    assert bool(clicked) is pressed
+
+
+def test_a_menu_behind_a_welcome_message_is_opened_too():
+    visitor, clicked = with_menus([(opener("Menu"), [to("/files")]), (opener("Mine"), [])])
+    click, controls = visitor.click, visitor.controls
+    visitor.controls = lambda root=None: [
+        (info, SimpleNamespace(evaluate=lambda _, info=info: click(info))) for info, _ in controls()
+    ]
+    visitor.click, visitor.settle = lambda button: False, lambda: None
+    assert visitor.open_menus() == ["http://127.0.0.1:1/files"]
+    assert clicked == ["Menu", "Mine"]
+
+
+def test_a_menu_that_was_open_is_opened_again():
+    visitor, clicked = with_menus([(opener("Menu"), [to("/files")])])
+    visitor.click(visitor.controls()[0][0])  # some pages start with their menu open
+    assert visitor.open_menus() == []
+    assert visitor.links() == ["http://127.0.0.1:1/files"]
+
+
+def test_a_list_with_a_menu_on_every_line_is_not_opened_line_by_line():
+    row = opener("Actions") | {"place": "li"}
+    others = [(opener(f"Menu {n}"), []) for n in "abcdefghijklmnop"]
+    assert with_menus([(row, [])] * 9)[0].open_menus() == []
+    visitor, clicked = with_menus([*[(row, [])] * 9, *others])
+    visitor.open_menus()
+    assert len(clicked) == 8
+    assert clicked.count("Actions") <= 1
+
+
 def test_send_button_and_links_refuse_dangerous_icon_hints():
     visitor = page_with(
         "/notes",
@@ -4874,6 +4979,12 @@ def test_all_pages_of_an_app_with_one_address_are_tested(crowded):
     for word in ("notes", "rooms", "tags"):
         assert f"page={word}" in closed
     assert not crowded.pages_left
+
+
+@pytest.mark.docker
+def test_a_page_that_is_only_in_a_closed_menu_is_tested(crowded):
+    # Its link is only made when you open that menu.
+    assert any("page=plans" in page.path for page in crowded.pages if page.result == "protected")
 
 
 @pytest.mark.docker

@@ -1,8 +1,8 @@
 """A made-up app with all its pages on one address, such as `/?page=tags`.
 
 What makes it hard for an automatic browser: a menu on every page has the same words as the buttons
-of the page itself, the button to log out is only in a menu, the calendar never ends, and you can
-only log in with an email address.
+of the page itself, the button to log out is only in a menu, the link to one page is only made when
+you open another menu, the calendar never ends, and you can only log in with an email address.
 
 It has no bugs, and it can't save files. With OPEN=1 it can, and then it has a few bugs: visitors can
 open the page with the tags, logging out only forgets the cookie, and `admin@example.com` still has
@@ -28,6 +28,8 @@ STYLE = "<style>.menu:not(.open) .items { display: none }</style>"
 # The words of the open menu are inside the thing that you click on, as in many old menus.
 MENU = """<div class=menu tabindex=0 role=menu aria-haspopup=true aria-label="{name}"
   onclick="this.classList.toggle('open')">{name}<div class=items>{items}</div></div>"""
+APPS = """<button aria-haspopup=menu aria-label="Open the main menu"
+  onclick="apps.innerHTML = {links}">::</button><nav id=apps></nav>"""
 ADD = """<button onclick="dialog.innerHTML = {form}">Add</button>"""
 FORM = """<div role=dialog><form method=post action='/save?{query}'><input name=name
   placeholder=Name><button>Save</button></form></div>"""
@@ -60,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(self.page("tags", query))
         elif self.session() not in SESSIONS:
             self.answer(to="/login")
-        elif url.path == "/" and name in WORDS:
+        elif url.path == "/" and name in (*WORDS, "plans"):
             self.answer(self.page(name, query))
         elif url.path.removeprefix("/files/") in CONTENT:
             self.answer(CONTENT[url.path.removeprefix("/files/")], kind="application/octet-stream")
@@ -128,6 +130,7 @@ class Handler(BaseHTTPRequestHandler):
         # This is on every page, and comes before the buttons of the page itself.
         new = MENU.format(name="Add", items=add("notes").replace(">Add<", ">New note<"))
         account = MENU.format(name="Account", items="<a href=/logout>Log out</a>")
+        apps = APPS.format(links=html.escape(json.dumps(link("Plans", page="plans"))))
         body = f"<h1>{name}</h1>"
         if name in ("rooms", "tags"):
             body += add(name)
@@ -143,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
         more = "<p>Everything that you have to remember, in one place.</p>" * 5
         # The app only wants to count a few visits, and that has nothing to do with the login.
         count = "<script>fetch('/visits', {method: 'POST', body: 'one more'})</script>"
-        return f"{pages}{new}{account}{body}{more}<div id=dialog></div>{count}"
+        return f"{pages}{new}{account}{apps}{body}{more}<div id=dialog></div>{count}"
 
     def answer(self, page="", status=200, to=None, cookie=None, kind="text/html; charset=utf-8"):
         data = page if isinstance(page, bytes) else f"<title>Memo</title>{STYLE}{page}".encode()

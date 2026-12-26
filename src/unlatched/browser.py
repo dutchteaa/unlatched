@@ -71,6 +71,8 @@ MENU = re.compile(
     r"|configuraci[óo]n|ajustes|usuario)\W*$",
     re.I,
 )
+# A button for the menu of the whole app.
+MAIN_MENU = re.compile(r"\b(menu|hamburger|navigation|drawer|bars)\b|\bmen[üú]\b", re.I)
 # Losing the account or the test data would end the test. These words surely remove something.
 # Watch words that mean something else in another language: no "leer" (Spanish: read), no "mull"
 # (English), no "wissen" (German: knowledge) and no "Entfernung" (German: distance).
@@ -566,6 +568,16 @@ def is_loose(info: dict) -> bool:
     return (
         info["visible"] and not info["search"] and info["kind"] == "text" and info["form"] is None
     )
+
+
+def opens_menu(info: dict) -> bool:
+    """Tell if this button only opens a menu, so that we may press it to see what is in there."""
+    label = info["label"]
+    if not info["visible"] or info["href"] or (info["submit"] and info.get("form") is not None):
+        return False
+    says_menu = MAIN_MENU.search(label) if label else icon_says(MAIN_MENU, info)
+    other = DANGER.search(name_of(info)) or LOG_OUT.search(name_of(info)) or says_other(info)
+    return bool(info["menu"] or says_menu) and not (other or adds_something(info))
 
 
 def is_dangerous(info: dict) -> bool:
@@ -2086,7 +2098,7 @@ class Visitor:
         self.open(self.home)
         self.clear_the_way()
         self.start = self.page.url
-        seen = self.visit_pages([self.start], create=True, limit=25)
+        seen = self.visit_pages([self.start, *self.open_menus()], create=True, limit=25)
         # Once more, because the lists now show what we made.
         self.visit_pages([self.start, *seen], create=False, limit=60)
         refused = self.uploads - self.accepted  # or never sent
@@ -2101,6 +2113,43 @@ class Visitor:
             found = self.find(GO_AWAY, avoid=NOT_AWAY, icons=False)
             if not found or not self.click(found[1]):
                 return
+
+    def open_menus(self) -> list[str]:
+        """Return the links to the main parts that are only in the page after we open a menu.
+
+        The ones about settings and the account are for later, with the links in small menus.
+        """
+        start, before, main, places = self.page.url, self.links(), {}, {}
+        for info, _ in self.controls():
+            if opens_menu(info):
+                places.setdefault(info.get("place"), info)  # not the menu of every line in a list
+        # The one that says "menu" goes first, because there can be a lot of others.
+        openers = sorted(places.values(), key=lambda i: not MAIN_MENU.search(name_of(i)))
+        for info in openers[:8]:
+            button = self.same_button(info, self.controls())
+            if not button or not self.time_left():
+                continue
+            if not self.click(button):
+                # Often a welcome message is on top of the whole page, and not all of those close.
+                with suppress(Exception):
+                    button.evaluate("e => e.click()")
+                    self.settle()
+            links = self.links()
+            if set(before) - set(links) and self.page.url == start:
+                self.click(button)  # it was open already
+                continue
+            names = {i["href"]: name_of(i) for i, _ in self.controls() if i["href"]}
+            for link in links:
+                if link not in before:
+                    words = f"{names.get(link, '')} {unquote(link.removeprefix(self.base))}"
+                    main.setdefault(link, not MENU.search(words))
+            if self.page.url != start:
+                self.open(start)
+            else:
+                with suppress(Exception):
+                    self.page.keyboard.press("Escape")  # this menu can cover the next one
+        self.menu_links = [*self.menu_links, *(link for link in main if not main[link])]
+        return [link for link in main if main[link]]
 
     def visit_pages(self, queue: list[str], create: bool, limit: int) -> list[str]:
         seen, alike, opened = [], Counter(), Counter()
@@ -2213,11 +2262,14 @@ class Visitor:
         place = self.place(info)
         return len(pages) > 1 and pages == {kind for p, kind in self.add_places if p == place}
 
+    def same_button(self, info: dict, controls: list):
+        same = (c for i, c in controls if i["visible"] and self.place(i) == self.place(info))
+        return next(same, None)
+
     def press_add(self, info: dict) -> bool:
         """Press this button. The page may have changed since we read it, so look it up again."""
         controls = self.controls()
-        same = (c for i, c in controls if i["visible"] and self.place(i) == self.place(info))
-        button = next(same, None)
+        button = self.same_button(info, controls)
         if button is None and info["label"]:
             found = self.find(re.compile(rf"^\W*{re.escape(info['label'])}\W*", re.I))
             button = found and found[1]
