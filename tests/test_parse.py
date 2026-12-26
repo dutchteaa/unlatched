@@ -4,16 +4,18 @@ import contextlib
 import ctypes
 import json
 import os
+import random
 import re
 import socket
 import struct
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from unlatched import sandbox
-from unlatched.compose import ComposeError
+from unlatched.compose import ComposeError, check_files
 from unlatched.sandbox import parse_compose
 
 pytestmark = pytest.mark.docker
@@ -137,6 +139,55 @@ def test_the_env_file_of_another_app_never_comes_out(write, tmp_path, key):
         assert "from-the-real-env" not in str(error)
     else:
         assert "from-the-real-env" not in str(parsed)
+
+
+TAGS = ["", "", "!!str ", "!!merge ", "!y!merge ", "!<tag:yaml.org,2002:merge> ", "!!bool "]
+TAGS += ["!!null ", "!!value ", "!!binary ", "! ", "!x ", "!reset ", "!override ", "&k "]
+
+
+def strange_file(choose):
+    """Write a file that takes something from another app, with each key in a random way."""
+
+    def key(name):
+        forms = [name, name, f'"{name}"', f"'{name}'", f'"\\x{ord(name[0]):02x}{name[1:]}"']
+        return choose.choice(TAGS) + choose.choice(forms)
+
+    def merge(name):
+        return f"{key(choose.choice(['<<', 'x-c']))}: {choose.choice([name, f'[{name}]'])}"
+
+    # The list of `include`, or what `extends` needs, comes in through one or two merges.
+    include = f"{merge('*b')}\nservices: {{web: {{image: a}}}}"
+    extends = f"services: {{web: {{image: a, extends: {{{merge('*b')}, service: live}}}}}}"
+    what, rest = choose.choice([("include: [", include), ("file: ", extends)])
+    name, start = what.split(": ")
+    value = f"{start}../live/c.yml{']' if start else ''}"
+    lines = ["%TAG !y! tag:yaml.org,2002:", "---"]
+    lines += [f"x-a: &a {{{key(name)}: {value}}}", f"x-b: &b {{{merge('*a')}}}", rest]
+    return "\n".join(lines)
+
+
+def test_a_file_in_a_random_strange_form_loads_nothing_of_another_app(write, tmp_path):
+    # The ones above are all ways that we thought of. This looks for more.
+    write("SECRET=from-the-real-env", "../live/.env")
+    live = "services: {live: {image: a, environment: {A: '${SECRET}', B: live-file}}}"
+    write(live, "../live/c.yml")
+    choose = random.Random(51)
+
+    def read(number):
+        path = write(texts[number], f"../{number}/c.yml")
+        with contextlib.suppress(ComposeError):
+            check_files(path)
+            command = ["docker", "compose", "--env-file", "/dev/null", "-f", str(path), "config"]
+            seen = subprocess.run(command, env=env, capture_output=True, text=True)
+            return seen.returncode, "live-file" in seen.stdout or "from-the-real" in seen.stdout
+        return None
+
+    texts = [strange_file(choose) for _ in range(1500)]
+    with sandbox._clean_environment() as env, ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(read, range(len(texts))))
+    assert [text for text, result in zip(texts, results, strict=True) if result == (0, True)] == []
+    # Some have to get through, or this test shows nothing.
+    assert results.count((0, False)) >= 20
 
 
 @pytest.fixture

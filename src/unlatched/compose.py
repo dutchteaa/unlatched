@@ -220,7 +220,9 @@ def check_raw(text: str) -> list[str]:
 
 
 def _refuse_unusual(node: yaml.Node) -> None:
-    if not isinstance(node, yaml.ScalarNode) or node.tag not in PLAIN:
+    # Compose merges every key with the tag of `<<`, whatever its name is. We only follow `<<`.
+    hidden_merge = node.tag == "tag:yaml.org,2002:merge" and node.value != "<<"
+    if not isinstance(node, yaml.ScalarNode) or node.tag not in PLAIN or hidden_merge:
         raise ComposeError(
             f"Line {node.start_mark.line + 1} of this file is written in an unusual way, so we "
             "can't tell how Docker reads it. Write it as normal text."

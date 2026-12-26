@@ -104,11 +104,19 @@ def test_include_is_refused(text):
         "services: {a: {extends: {file: !!binary YmFzZS55bWw=, service: b}}}",
         "!mine services: {}",
         "services: {a: {? [x] : 1}}",
+        # Compose merges each of these, so it sees an `include` in there.
+        "x-a: &a {include: [other.yml]}\n!!merge x: *a\nservices: {}",
+        "x-a: &a {include: [other.yml]}\n!<tag:yaml.org,2002:merge> x: *a\nservices: {}",
+        "x-a: &a {file: ../live/c.yml}\nservices: {a: {extends: {!!merge x: *a, service: b}}}",
     ],
 )
 def test_a_key_that_compose_can_read_in_another_way_is_refused(text):
     with pytest.raises(ComposeError, match="unusual way"):
         check_raw(text)
+
+
+def test_a_normal_merge_is_fine():
+    check_raw("x-a: &a {image: a}\nservices: {a: {<<: *a}, b: {!!merge <<: [*a]}, c: {'<<': *a}}")
 
 
 def test_normal_keys_that_are_not_text_are_fine():
