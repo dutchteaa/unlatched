@@ -6,9 +6,9 @@
 
 unlatched now also finds more:
 
-- Opens all pages of an app that has them on one address, such as `?page=users`. Before, it opened four of those.
-- Presses the "add" button of each kind of page, and the ones in a small menu. Before, it often only used the button in the menu that is on every page.
-- Finds a logout button inside a menu. If the button does nothing, it opens the address of the logout link.
+- Opens many more pages of an app that has them on one address, such as `?page=users`. Before, it opened at most four of each kind. A test can take longer now, because there is more to open.
+- Presses the "add" button on up to four kinds of pages, and the ones in a small menu. Before, it often only used the button in the menu that is on every page.
+- Finds a logout button in more menus. If the button does nothing, it opens the address of the logout link.
 - If an app says that there were too many requests, it waits and sends the login or the sign-up once more.
 
 Fewer false alarms:

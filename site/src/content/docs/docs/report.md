@@ -128,7 +128,7 @@ Does it say **led to the same address again**? The app sent the visitor back to 
 
 Does it say **the app did not show if a well-known login works**? Then the app looked at none of the logins that unlatched tried, or it didn't show that it did. Some apps only accept an email address as a name, and others give the same error for a wrong name and a wrong password. So try a login such as `admin / admin` yourself. If the app said that there were **too many requests**, test again later or try it yourself.
 
-Does it say **every upload failed**? The app has a field for files, but it took none of ours. So unlatched doesn't know who can open uploaded files. Upload one yourself with [`--manual`](../options/#--manual).
+Does it say **every upload failed**? The app has a field for files, but it took none of ours, or it sent them in a way that unlatched can't recognise. So unlatched doesn't know who can open uploaded files. Upload one yourself with [`--manual`](../options/#--manual).
 
 Does it say **we could not log out**? The browser found a button or link for it, but the app never got a request to log out. So unlatched can't tell if the old session still works after a logout.
 
