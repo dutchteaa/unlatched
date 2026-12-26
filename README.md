@@ -191,8 +191,8 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 | | In the sandbox |
 | --- | --- |
 | **Network** | The app can't reach the internet, your network or your computer. You can only open it on your own computer, on `127.0.0.1` |
-| **Your data** | Volumes are new and empty, and your `.env` is not read. Only small files next to the compose file are copied, such as a config file, and you see which ones first |
-| **Extra power** | `privileged`, access to `docker.sock` and similar settings are removed. The report mentions that the app asks for them |
+| **Your data** | Volumes are new and empty, and your `.env` is not read. Only small files next to the compose file are copied, such as a config file, and you see which ones first. Files that are often private, such as `.ssh`, never are |
+| **Extra power** | `privileged`, access to `docker.sock`, some `ulimits` and similar settings are removed. The report mentions that the app asks for them |
 | **Cleaning up** | Only things that unlatched made are removed, also after Ctrl+C |
 
 An app that can't work this way won't start. unlatched then shows the last messages of the app and what probably caused it.

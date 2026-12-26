@@ -47,7 +47,11 @@ unlatched can test apps that only speak HTTPS, even with a self-signed certifica
 
 ## Everything the app contacts
 
-The report shows which names the app looked up during the test. It misses servers with a fixed address, and what an app only does after a while. With [`--manual`](../options/#--manual), it can't see what the pages load from other servers.
+The report shows which names the app looked up during the test. It misses servers with a fixed address, and what an app only does after a while. With [`--manual`](../options/#--manual), it can't see what the pages load from other servers. It writes down up to 999 names, and up to 300 servers for the pages. If there were more, the report says that the list is not complete.
+
+## In your own browser
+
+With [`--manual`](../options/#--manual), if you take over from the automatic browser, and after the test with [`--keep`](../options/#--keep), other programs on the same computer can open the app too. During the test, what they do can change the result. Websites can't open it. That also has a downside: if the app shows something in a closed-off frame, such as an email, that part can stay empty.
 
 ## Weak passwords
 

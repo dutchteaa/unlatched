@@ -9,13 +9,14 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 
 | In your file | In the sandbox |
 | --- | --- |
-| `image` | Shown in the list before starting. An image from an IP address, this computer, or a private name in `/etc/hosts` (such as `localhost:5000/app` or a server on your network) is not downloaded automatically; run `docker pull` yourself first if you trust it. As with every `docker pull`, a registry can send Docker to another address to log in |
+| `image` | Shown in the list before starting. An image from an IP address, this computer, or a private name in `/etc/hosts` (such as `localhost:5000/app` or a server on your network) is not downloaded automatically; run `docker pull` yourself first if you trust it. As with every `docker pull`, a registry can send Docker to another address to log in. If Docker can tell that you built the image yourself, unlatched says so, because your `.env` can be in it |
 | `ports` | Not published. You can only open the app on your own computer, on `127.0.0.1` |
 | Volumes | New and empty |
 | A small file next to the compose file, such as a config file | Mounted from a copy. You see which files first, with a reminder to check that they hold no passwords or keys |
+| Files that are often private, such as `.ssh`, `.git`, `.netrc` and `.docker/config.json`. In a home folder: every hidden file | Never copied. The app gets a new, empty volume there |
 | Any other folder or file of yours | A new, empty volume |
 | `.env`, `env_file` and similar files (`.envrc`, `.env-prod`, `.env_live`, `env`, also with capitals) | Not read and not copied |
-| `docker.sock`, `privileged`, `cap_add`, `devices`, `security_opt` that turns protection off, host network and similar settings | Removed. The report mentions that the app asks for them |
+| `docker.sock`, `privileged`, `cap_add`, `devices`, `security_opt` that turns protection off, host network, `ulimits` that let an app go before your other programs, and similar settings | Removed. The report mentions that the app asks for them |
 | Addresses of your real app, such as `APP_URL` | Replaced with the address of the sandbox |
 | The app's own address on your computer, such as `http://localhost:3000` | Only used by the automatic browser, inside the sandbox. Nothing opens on that port of your computer |
 | Apps that only speak HTTPS | The sandbox speaks HTTPS to the app, even with a self-signed certificate, and you open it with `http://` |
@@ -24,6 +25,8 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 ## What the app can reach
 
 Nothing outside the sandbox. The app can't reach the internet, your network or services on your computer. The automatic browser is locked in too, and its pages can't reach another container by its internal name either (your own browser normally can't do that, and the report names any address a page tried to open that way). And unlatched itself only sends requests to the containers of this test, also if the app stops halfway.
+
+While the automatic browser tests the app, nobody else can open it: other programs and websites get an error. In your own browser, that is [a bit different](../limits/#in-your-own-browser).
 
 unlatched tests this before it starts an app. If your version of Docker can't isolate it, unlatched stops and tells you to update.
 
@@ -35,7 +38,7 @@ echo 'net.ipv4.conf.default.rp_filter = 2' | sudo tee /etc/sysctl.d/60-unlatched
 
 With [`--manual`](../options/#--manual), your own browser can still reach the internet and other servers on your network. unlatched stops redirects out of the sandbox, but a page can still send your browser elsewhere through a script or a link, so use `--manual` only for an app you would also open normally.
 
-Every container also gets wide limits for memory, processes and logs, to limit what one container can use (an app with many parts can still use a lot). Starting the containers stops after 15 minutes, and testing stops after one hour (time waiting for you in your own browser doesn't count).
+Every container also gets wide limits for memory, processes and logs, to limit what one container can use (an app with many parts can still use a lot). If your computer runs out of memory, Linux stops the sandbox first. Starting the containers stops after 15 minutes, and testing stops after one hour (time waiting for you in your own browser doesn't count).
 
 While waiting for the app to start, unlatched waits up to 45 seconds if the app answers with a `500` error (for example while a database is still starting) or with a start page that keeps reloading itself, and tells you while it waits.
 
@@ -59,7 +62,7 @@ Some apps can't work with these limits. unlatched then shows the last messages o
 
 **The app needs power over your computer**, such as `docker.sock`. unlatched never gives that to an app.
 
-**The app needs files of yours.** Folders are empty in the sandbox. Small config files next to the compose file are copied.
+**The app needs files of yours.** Folders are empty in the sandbox. Small config files next to the compose file are copied, but not the ones that are often private. Is your compose file in your home folder? Then no hidden files are copied. Put the app in a folder of its own.
 
 **The compose file uses `build`.** Run `docker compose build` first, and then run unlatched again. unlatched never builds apps itself, because a build runs the app's code with internet access, outside the sandbox. Before starting, unlatched names the local image and the date it was built: check that name, because two folders with the same name produce the same image name. Everything your Dockerfile copied is inside that image, so maybe also a real `.env`; unlatched warns you instead of stopping, and you can put `.env` in `.dockerignore` and build again. If your image has another name than Compose normally gives it (such as `myapp_web` with `COMPOSE_COMPATIBILITY`), add an `image:` line with that name to the compose file. If a service has both `build:` and `image:`, unlatched warns before starting and downloads that image if it is not on this computer yet; run `docker compose build` first if you build it yourself.
 
