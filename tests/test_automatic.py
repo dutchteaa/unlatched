@@ -4872,6 +4872,7 @@ def test_a_sign_up_waits_until_the_app_wants_to_look_at_it():
     visitor.lines = list
     visitor.fill_and_send = lambda root: visitor.fill(root, "guest") or visitor.send(root)
     visitor.is_sign_up, visitor.time_left = (lambda: False), (lambda: True)
+    visitor.starts_setup = lambda: False
     visitor.find = lambda *_, **__: None
     visitor.let_in = lambda **_: visitor.got_in()
     visitor.gets_in = True
@@ -5061,7 +5062,7 @@ class SignUps(LoginPage):
         self.go_to_sign_up = lambda: True
         self.look = lambda _: ("/signup", f"Message {len(self.sent_logins)}")
         self.lines = list
-        self.is_sign_up = lambda: True
+        self.is_sign_up, self.starts_setup = (lambda: True), (lambda: False)
         self.wait_for_restart = lambda: None
         self.find = lambda *_, **__: None
         self.log_in = lambda *_: self.logins_tried.append(1)
@@ -6119,6 +6120,39 @@ result["pressed"] = page.evaluate("pressed")
 """
     found = on_page(f"<title>{title}</title>{COMPONENTS}{page}", steps)
     assert found == {"starts": pressed is not None, "pressed": pressed or []}
+
+
+SIGN_UP_BY_SCRIPT = """<a href='#/join'>Create an account</a>
+<p id=said></p><input name=email><p id=more></p><button type=button id=go>Continue</button><script>
+let step = 0;
+go.onclick = () => {{ step += 1; said.textContent = "Message " + "x".repeat(step); {} }};
+</script>"""
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("script", "pressed"),
+    [
+        # The page refuses it and says so, but it sends nothing.
+        ("", 1),
+        # The next step has the same field, and wants something new in it.
+        ("const at = document.querySelector('input'); at.value = ''; step === 3 && at.remove()", 8),
+        # Or it has no field, and only something to read.
+        ("document.querySelector('input')?.remove(); if (step === 4) go.remove()", 4),
+        # It was sent, and the app can say something else now.
+        ("fetch('/join', {method: 'POST', body: 'x'}); if (step === 3) go.remove()", 3),
+    ],
+)
+def test_a_sign_up_that_only_the_page_refuses_is_not_repeated(script, pressed):
+    steps = """
+visitor.logged_in = lambda landed=None: False
+visitor.sign_up()
+result["pressed"] = page.evaluate("pressed.length")
+visitor.sign_up()  # this opens the page again, so it starts with 0
+result["later"] = page.evaluate("pressed.length")
+"""
+    found = on_page(COMPONENTS + SIGN_UP_BY_SCRIPT.format(script), steps)
+    assert found == {"pressed": pressed, "later": pressed if script else 0}
 
 
 @pytest.mark.docker

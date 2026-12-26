@@ -2195,7 +2195,7 @@ class Visitor:
         return True
 
     tried_sign_up = False
-    answered = frozenset()  # sign-up forms that got an answer, but didn't let us in
+    answered = frozenset()  # sign-up forms that didn't let us in, and would say the same again
 
     def sign_up(self) -> bool:
         if not self.go_to_sign_up():
@@ -2211,6 +2211,9 @@ class Visitor:
             form = self.this_form()
             # The page can say something else now, but we would only send the same once more.
             if form in sent and self.passwords():
+                break
+            if form in sent and not self.wrote and self.is_filled_in():
+                answered.add(form)  # only the page itself looked at it, such as "Not a valid name"
                 break
             secret = secret or bool(self.passwords()) or self.asks_for_our_code()
             if self.has_captcha():
@@ -2275,6 +2278,12 @@ class Visitor:
         """Return the same for a form that we already saw, also if the text around it changed."""
         fields = [info for info, _ in self.fields() if info["visible"] and not info["search"]]
         return self.page.url, *((info["kind"], info["name"]) for info in fields)
+
+    def is_filled_in(self) -> bool:
+        """Tell if there are text fields here, and each of them has something in it."""
+        kinds = ("text", "email", "tel", "url", "number", "textarea")
+        fields = [i for i, _ in self.fields() if i["visible"] and i["kind"] in kinds]
+        return bool(fields) and not any(info["empty"] for info in fields)
 
     def finish_setup(self):
         """Go through the setup that some apps show after the first login."""
