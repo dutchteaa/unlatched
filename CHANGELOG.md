@@ -24,7 +24,7 @@ Some apps got "Nothing found" while something was open. unlatched now also finds
 - Sessions that still work after logging out, if the page changed in between. A page with the time on it was enough to miss them.
 - Lists of files from apps made with Go, and every other list with the name of our file in it.
 - `/.git/config`, `/metrics` and the like if the start page has a link to them.
-- Pages with your name in the address, if the app also keeps that name in a cookie such as `auth_user`.
+- Pages with the name of the test account after a `?`, such as `/notes?owner=<name>`, if the app also keeps that name in a cookie. Not with `--manual`, because then unlatched doesn't know the name.
 
 And the rest:
 
