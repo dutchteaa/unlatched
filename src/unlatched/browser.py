@@ -362,6 +362,9 @@ READ_CONTROLS = (
   // Some menus are around their own links. When they are open, those words are not of the menu.
   const ownText = e => els.filter(other => other !== e && e.contains(other))
     .reduce((text, other) => text.replace(other.innerText, ''), e.innerText || '');
+  // Where it is in the page, without the numbers that an app makes up.
+  const placeOf = e => e && e !== document.body
+    ? `${e.tagName}#${/\\d/.test(e.id) ? '' : e.id}<${placeOf(e.parentElement)}` : '';
   return els.map((e, index) => {
     const use = e.querySelector('use');
     const useHref = use ? (use.getAttribute('href') || use.getAttribute('xlink:href') || '') : '';
@@ -382,7 +385,7 @@ READ_CONTROLS = (
       submit: e.type === 'submit',
       form: formOf(e),
       menu, label, own: menu ? nameOf(e, ownText(e)) : label,
-      hint,
+      hint, place: placeOf(e),
     };
   });
 }"""
@@ -547,6 +550,14 @@ def is_dangerous(info: dict) -> bool:
     return bool(UNSAFE.search(info["label"]) or REMOVES.search(name_of(info)))
 
 
+def adds_something(info: dict) -> bool:
+    """Tell if this is a button to make something, and one that we may press."""
+    label, name = info["label"], name_of(info)
+    # Only click an icon-only button when a safe clue says it adds or creates something.
+    is_add = ADD.search(label) if label else icon_says(ICON_ADD, info)
+    return bool(info["visible"] and is_add) and not (DANGER.search(name) or LOG_OUT.search(name))
+
+
 def says_other(info: dict) -> bool:
     """Tell if this is an icon with a clue that it closes, removes or refuses something."""
     clues = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", info.get("hint", ""))  # such as "closePoll"
@@ -647,6 +658,8 @@ class Visitor:
     accepted = 0  # files that the app took
     chosen = 0  # files that we chose on this page, and that the app didn't take yet
     file = b""  # the last one of those
+    add_places = frozenset()  # each kind of page, with the places of its buttons to add something
+    menu_links = ()  # links in the menus that those opened
     asked_out = False  # True: the page sent a request to log out
     status = 200  # of the last answer to `open`, and 0 if there was none
     app_failed = False  # True: it gave an error instead of a page, or for something that we sent
@@ -2049,7 +2062,7 @@ class Visitor:
                 continue
             if create:
                 self.create_things(address)
-            queue += [link for link in self.links() if link not in seen]
+            queue += [link for link in (*self.links(), *self.menu_links) if link not in seen]
         if not self.time_left() and any(link not in seen for link in queue):
             self.pages_left = True
         return seen
@@ -2091,36 +2104,83 @@ class Visitor:
         self.use_forms(address)
         self.use_loose_files(address)
         self.use_loose_fields(address)
-        for info, _ in self.controls():
-            label, hint = info["label"], info.get("hint", "")
-            # Only click an icon-only button when a safe clue says it adds or creates something.
-            is_add = ADD.search(label) if label else icon_says(ICON_ADD, info)
-            name = name_of(info)
-            key = (name.lower(), "button")
-            if not info["visible"] or not is_add or DANGER.search(name) or LOG_OUT.search(name):
+        kind = shape(address)
+        buttons = [info for info, _ in self.controls() if adds_something(info)]
+        self.add_places |= {(None, kind), *((self.place(info), kind) for info in buttons)}
+        # Another page can have another button with the same words. It comes after the one in the
+        # menu that is on every page, so take that one last.
+        for info in sorted(buttons, key=self.is_everywhere):
+            name, place = name_of(info), self.place(info)
+            if ("page", name.lower(), kind) in self.tried or self.made > 12 or not self.time_left():
                 continue
-            if key in self.tried or self.made > 12 or not self.time_left():
+            pressed = Counter(key[1] for key in self.tried if key[0] == "button")
+            if pressed[place] >= (1 if self.is_everywhere(info) else 4):
                 continue
-            self.tried.add(key)
-            # The page may have changed since we read it, so look the button up again.
-            if label:
-                found = self.find(re.compile(rf"^\W*{re.escape(label)}\W*", re.I))
-            else:
-                found = next(
-                    (
-                        (i, c)
-                        for i, c in self.controls()
-                        if i["visible"] and not i["label"] and i.get("hint", "") == hint
-                    ),
-                    None,
-                )
-            self.old_labels = {info["label"] for info, _ in self.controls() if info["visible"]}
-            if found and self.click(found[1]):
-                self.use_forms(self.page.url, opened_by=name)
+            # Each button once, but only a few of them again, whatever their words are.
+            again = sum(count - 1 for other, count in pressed.items() if other[1] == place[1])
+            if pressed[place] and again >= 8:
+                continue
+            self.tried |= {("page", name.lower(), kind), ("button", place, kind)}
+            if self.press_add(info):
+                if items := self.menu_items():
+                    self.use_menu(address, info, items)
+                else:
+                    self.use_forms(self.page.url, opened_by=name, page=kind)
             self.old_labels = set()
-            if found:
-                if self.page.url != address or self.page.locator("[role=dialog]").count():
-                    self.open(address)
+            if self.page.url != address or self.page.locator("[role=dialog]").count():
+                self.open(address)
+
+    def place(self, info: dict) -> tuple:
+        """Return the same for a button that is on more than one page."""
+        return name_of(info).lower(), info.get("place", ""), info["href"] and shape(info["href"])
+
+    def is_everywhere(self, info: dict) -> bool:
+        """Tell if this button is on every page that we saw, such as in a menu."""
+        pages = {kind for _, kind in self.add_places}
+        place = self.place(info)
+        return len(pages) > 1 and pages == {kind for p, kind in self.add_places if p == place}
+
+    def press_add(self, info: dict) -> bool:
+        """Press this button. The page may have changed since we read it, so look it up again."""
+        controls = self.controls()
+        same = (c for i, c in controls if i["visible"] and self.place(i) == self.place(info))
+        button = next(same, None)
+        if button is None and info["label"]:
+            found = self.find(re.compile(rf"^\W*{re.escape(info['label'])}\W*", re.I))
+            button = found and found[1]
+        self.old_labels = {i["label"] for i, _ in controls if i["visible"]}
+        self.old_fields = self.count_fields()
+        return button is not None and self.click(button)
+
+    old_fields = 0  # that we could fill in before we pressed a button
+
+    def count_fields(self) -> int:
+        return sum(info["visible"] and not info["search"] for info, _ in self.fields())
+
+    def menu_items(self) -> list[dict]:
+        """Return the buttons to add something in the small menu that we just opened, if it is one.
+
+        Its links are for later, like all other links.
+        """
+        dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
+        if dialogs.count() or self.count_fields() > self.old_fields:
+            return []
+        new = [i for i, _ in self.controls() if i["visible"] and i["label"] not in self.old_labels]
+        if new:
+            self.menu_links = list(dict.fromkeys([*self.menu_links, *self.links()]))
+        here = self.page.url.partition("#")[0]
+        # The menu itself can have new words now too: those of what is in it.
+        items = [i for i in new if adds_something(i) and not i["menu"]]
+        return [i for i in items if (i["href"] or here).partition("#")[0] == here]
+
+    def use_menu(self, address: str, opener: dict, items: list[dict]):
+        for number, item in enumerate(items[:3]):
+            if self.made > 12 or not self.time_left():
+                return
+            if number and not (self.open(address) and self.press_add(opener)):
+                return
+            if self.press_add(item):
+                self.use_forms(self.page.url, opened_by=name_of(item))
 
     def use_loose_files(self, address: str):
         """Use a file field that is not in a form. Those often upload as soon as you choose."""
@@ -2151,7 +2211,7 @@ class Visitor:
             self.made += self.wrote or self.page.url != before
         self.open(address)
 
-    def use_forms(self, address: str, opened_by: str = ""):
+    def use_forms(self, address: str, opened_by: str = "", page: str = ""):
         dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
         roots = [dialogs.last] if dialogs.count() else []
         forms = self.page.locator("form")
@@ -2165,7 +2225,7 @@ class Visitor:
             kinds = {i["kind"] for i in usable}
             if "password" in kinds or not (files or kinds & {"text", "textarea", "editor"}):
                 continue
-            key = (tuple(sorted(i["name"] for i in usable + files)), opened_by)
+            key = (tuple(sorted(i["name"] for i in usable + files)), opened_by, page)
             if key in self.tried or not self.time_left():
                 continue
             self.tried.add(key)

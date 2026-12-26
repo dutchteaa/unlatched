@@ -689,6 +689,77 @@ def test_a_loose_button_is_only_clicked_if_it_clearly_adds_something(table, clic
         assert bool(pressed) is clicked, label
 
 
+def adds(label, place, href=None):
+    return control(label, href=href) | {"place": place}
+
+
+def many_pages(pages, opens=None):
+    """Return a visitor of an app with these buttons on its pages, and what they clicked on.
+
+    `opens`: what is there too after a click on the button in this place.
+    """
+    visitor, clicked = sees(control(""))
+    visitor.canary, opens, shown = CANARY, opens or {}, []
+
+    def open_page(address):
+        visitor.page.url = address
+        shown[:] = pages[address.removeprefix(visitor.base)]
+        return True
+
+    def click(info, sends=False):
+        clicked.append((visitor.page.url.removeprefix(visitor.base), info["place"]))
+        shown.extend(opens.get(info["place"], []))
+        return True
+
+    visitor.open, visitor.click = open_page, click
+    visitor.controls = lambda root=None: [(info, info) for info in shown]
+    visitor.fields = lambda root=None: [(i, None) for i in shown if "kind" in i]
+    for path in pages:
+        open_page(visitor.base + path)
+        visitor.create_things(visitor.base + path)
+    return visitor, clicked
+
+
+def test_a_button_of_the_page_itself_goes_before_the_one_on_every_page():
+    menu, own = adds("Create", "nav"), adds("Create", "main")
+    pages = {"/": [menu], "/notes": [menu, own], "/tags": [menu, own], "/help": [menu]}
+    _, clicked = many_pages(pages)
+    assert clicked == [("/", "nav"), ("/notes", "main"), ("/tags", "main")]
+
+
+def test_a_button_that_is_on_a_lot_of_pages_is_not_pressed_on_all_of_them():
+    _, clicked = many_pages({f"/{name}": [adds("New", "main")] for name in "abcdefgh"})
+    assert clicked == [("/a", "main")]
+    # Not on the first page, so it can be another button each time. But there is a limit.
+    pages = {"/": []} | {f"/{name}": [adds("New", "main")] for name in "abcdefgh"}
+    _, clicked = many_pages(pages)
+    assert clicked == [(f"/{name}", "main") for name in "abcd"]
+
+
+def test_buttons_with_other_words_in_the_same_place_have_a_limit_too():
+    row = [adds(f"Add a page to {one}{two}", "li") for one in "abcdefgh" for two in "abcde"]
+    _, clicked = many_pages({"/": []} | {f"/{name}": row for name in "abcdefghijkl"})
+    # Each of them once, as before, and then only a few on the other pages.
+    assert len(clicked) == 40 + 8
+
+
+def test_the_harmless_things_in_a_small_menu_are_used():
+    link = adds("Import", "link", href="http://127.0.0.1:1/import")
+    danger = [adds("New password, log out", "out"), adds("Create and delete old ones", "bad")]
+    other = [adds("Help", "help"), adds("Add everything again: reset", "reset")]
+    opens = {"nav": [adds("New note", "first"), adds("New list", "second"), link, *danger, *other]}
+    visitor, clicked = many_pages({"/": [adds("Create", "nav")]}, opens)
+    assert [place for _, place in clicked] == ["nav", "first", "nav", "second"]
+    assert visitor.menu_links == ["http://127.0.0.1:1/import"]
+
+
+def test_a_form_that_opens_is_no_menu():
+    title = field("title") | {"label": "", "href": None, "menu": False, "submit": False}
+    opens = {"nav": [title, adds("Add", "send")]}
+    _, clicked = many_pages({"/": [adds("Create", "nav")]}, opens)
+    assert [place for _, place in clicked] == ["nav"]
+
+
 @pytest.mark.parametrize(
     ("table", "clicked"),
     [
