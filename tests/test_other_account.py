@@ -80,6 +80,52 @@ def test_we_know_which_other_headers_the_second_account_needs(web):
     assert not any("alice-5" in str(headers) for headers in web.headers_for("/api/7")[1:])
 
 
+TOKENS = ("X-Csrf-Token", "alice-5"), ("X-Csrf-Token", "bob-5")
+
+
+def needs_token(web, *paths, text=f"note {CANARY}"):
+    """Make pages that need a header too. Without it, the error repeats the address."""
+    web.default = lambda request: (404, {}, f"Cannot GET {request.path}")
+
+    def answer(request):
+        token = request.headers.get("X-Csrf-Token")
+        return page(text, text)(request) if token else web.default(request)
+
+    web.pages |= dict.fromkeys(paths, answer)
+
+
+def run_with_token(web, *paths):
+    own = get("/other", BOB_COOKIE, TOKENS[1], started=22)
+    return run(web, *paths, bob=[own], headers=(ALICE_COOKIE, TOKENS[0]))
+
+
+@pytest.mark.parametrize("needed", [True, False])
+def test_an_error_that_repeats_the_address_is_not_the_page(web, needed):
+    # Otherwise the command gives this error, and it looks as if we were wrong.
+    path = f"/files/{CANARY}.txt"
+    needs_token(web, path)
+    if not needed:
+        web.pages[path] = page(f"note {CANARY}", f"note {CANARY}")
+    [found] = run_with_token(web, path).results
+    assert found.verdict == Verdict.CONFIRMED
+    assert found.needs == ((("X-Csrf-Token", COPY_THIS),) if needed else ())
+
+
+def test_a_page_that_changes_every_time_also_gets_the_right_headers(web):
+    count = iter(range(1000))
+    path = f"/files/{CANARY}.txt"
+    needs_token(web, path)
+    closed = web.pages[path]
+
+    def answer(request):
+        found = closed(request)
+        return f"{found} {next(count)}" if isinstance(found, str) else found
+
+    web.pages[path] = answer
+    [found] = run_with_token(web, path).results
+    assert found.needs == (("X-Csrf-Token", COPY_THIS),)
+
+
 @pytest.mark.parametrize("refusal", [(404, {}, "not found"), (403, {}, "no"), "your own page"])
 def test_a_private_page_that_stays_private_is_fine(web, refusal):
     web.pages["/notes/7"] = page(f"note {CANARY}", refusal)

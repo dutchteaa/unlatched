@@ -64,6 +64,17 @@ def test_we_know_which_other_headers_the_old_session_needs(web):
     assert result.needs == (("X-Csrf-Token", COPY_THIS), ("X-Requested-With", "fetch"))
 
 
+def test_an_error_that_repeats_the_address_does_not_open_the_old_page(web):
+    path = f"/files/{CANARY}.txt"
+    web.default = lambda request: (404, {}, f"Cannot GET {request.path}")
+    page = with_headers(f"note {CANARY}", "X-Csrf-Token")
+    web.pages = {path: lambda r: page(r) if r.headers.get("X-Csrf-Token") else web.default(r)}
+    first = check(web, [get(path, COOKIE, ("X-Csrf-Token", "c5"))])
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert result.still_open == [path]
+    assert result.needs == (("X-Csrf-Token", COPY_THIS),)
+
+
 def test_a_token_can_need_the_cookie_too(web):
     def both(request):
         token = request.headers.get("Authorization") == "Bearer t1"
