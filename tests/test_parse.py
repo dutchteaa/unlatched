@@ -13,6 +13,7 @@ import struct
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -454,6 +455,17 @@ def test_a_small_file_can_not_fill_the_memory(write):
     # Everything after this can use what it needs again, such as Docker while it starts the app.
     assert resource.getrlimit(resource.RLIMIT_DATA) == before[0]
     assert resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss < 2.2 * 1024**2
+
+
+def test_a_crash_of_compose_without_memory_gives_the_same_message(write, monkeypatch):
+    # Not always the same error: this one came about once in ten times.
+    crash = "SIGSEGV: segmentation violation\nPC=0x48c6c8 m=0 sigcode=1 addr=0x0\n\ngoroutine 1"
+    answer = SimpleNamespace(returncode=2, stdout="", stderr=crash)
+    monkeypatch.setattr(sandbox, "check_docker", lambda: None)
+    monkeypatch.setattr(sandbox, "_run", lambda *_, **__: answer)
+    with pytest.raises(ComposeError, match="more than 2 GB of memory") as error:
+        parse_compose(write("services: {web: {image: a}}"))
+    assert "SIGSEGV" not in str(error.value)
 
 
 def test_a_lot_of_text_from_compose_can_not_fill_our_own_memory(write, monkeypatch):

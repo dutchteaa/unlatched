@@ -409,7 +409,8 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
             if result.returncode:
                 if _compose_missing(result.stderr):
                     raise SandboxError(NO_COMPOSE)
-                if re.search(r"(?m)^(fatal error|runtime.*): .*(memory|pthread)", result.stderr):
+                no_memory = r"(?m)^(SIGSEGV: |(fatal error|runtime.*): .*(memory|pthread))"
+                if re.search(no_memory, result.stderr):
                     raise ComposeError(TOO_MUCH_MEMORY)
                 error = result.stderr.strip().replace(str(ours), "")
                 raise ComposeError(f"Compose can't read this file:\n{error}")
