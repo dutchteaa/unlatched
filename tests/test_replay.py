@@ -2,7 +2,9 @@
 
 import base64
 import gzip
+import html
 import re
+import secrets
 import socket
 import sys
 import threading
@@ -11,6 +13,7 @@ import tracemalloc
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -856,6 +859,64 @@ def test_a_page_that_only_sends_us_on_with_a_login_is_not_followed(web):
     check(web, [get(f"/login?for={CANARY}", COOKIE)])
     made_up = [path for path, _ in web.seen if path.startswith("/login?for=unlatched-")]
     assert len(made_up) == 4  # with a login, without one, and two made-up names
+
+
+def looks_for_the_note_first(web, place, body):
+    """Only for a note that exists, a visitor is sent to the login."""
+    web.default = 404, {}, "no such note"
+    web.pages["/login"] = "log in"
+    mine = private(f"mine {CANARY}")
+    visitor = 302, {"Location": place.replace("http://app", web.url)}, body
+    web.pages[NOTE] = lambda r: mine(r) if "Cookie" in r.headers else visitor
+    before = [get("/", started=1.0), get("/login", started=1.0)]
+    return verdicts(check(web, [get(NOTE, COOKIE)], before))[NOTE]
+
+
+NOTE = f"/notes/{CANARY}"
+NEXT = f"/login?a=1&next={NOTE}"
+
+
+@pytest.mark.parametrize(
+    ("place", "body"),
+    [
+        (NEXT, ""),
+        (NEXT, f"Found. Redirecting to {NEXT}"),
+        (NEXT, f'<a href="{html.escape(NEXT)}">Found</a>.'),
+        (f"http://app{NEXT}", f'<a href="{html.escape(NEXT)}">log in</a>'),
+        (f"/login?next={quote(NOTE, safe='')}", f"<p>You wanted {NOTE}</p>"),
+        (f"/login?a=1&note={CANARY}", f'<a href="/login?a=1&amp;note={CANARY}">Found</a>.'),
+        ("/login", f'<a href="/login?next={quote(NOTE, safe="")}">log in</a>'),
+        ("/", f"<p>You wanted {NOTE}</p>"),
+    ],
+)
+def test_a_redirect_that_only_repeats_the_address_is_not_a_leak(web, place, body):
+    assert looks_for_the_note_first(web, place, body) == Verdict.PROTECTED
+
+
+@pytest.mark.parametrize("name", [f"/{CANARY}.txt", f"?file={CANARY}.txt"])
+def test_an_open_link_with_a_new_code_every_time_is_a_leak(web, name):
+    # We don't follow it, but it is no page for visitors, and the app has no such link for others.
+    web.pages[FILE] = lambda r: (302, {"Location": f"/dl/{secrets.token_hex(8)}{name}"}, "")
+    web.default = lambda r: f"mine {CANARY}" if r.path.startswith("/dl/") else (404, {}, "")
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.CONFIRMED}
+
+
+@pytest.mark.parametrize(
+    ("path", "status"),
+    [("/notes/1", 302), (NOTE, 201)],  # another address, and a page that is no redirect
+)
+def test_our_text_next_to_a_login_page_can_still_be_a_leak(web, path, status):
+    web.pages |= {path: (status, {"Location": NEXT}, ""), "/login": "log in"}
+    web.default = 404, {}, "no such note"
+    report = check(web, [get(path, COOKIE)], [get("/login", started=1.0)])
+    assert verdicts(report)[path] == Verdict.CONFIRMED
+
+
+@pytest.mark.parametrize("place", ["/login", NEXT])
+@pytest.mark.parametrize("body", [f"<li>{CANARY}</li>", f"<a href={NOTE}>{CANARY}</a>"])
+def test_a_private_page_that_comes_with_the_redirect_is_a_leak(web, place, body):
+    # Such as in PHP, if the app forgets to stop after `header("Location: ...")`.
+    assert looks_for_the_note_first(web, place, body) == Verdict.CONFIRMED
 
 
 LOST = (502, {"Server": "mitmproxy 1.0"}, "server closed connection")  # the proxy got no answer

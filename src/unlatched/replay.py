@@ -4,6 +4,7 @@ Only GET, and only to the sandbox of this run.
 """
 
 import base64
+import html
 import json
 import re
 import secrets
@@ -609,6 +610,7 @@ class LoggedOutCheck:
     refused: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
     # Pages for visitors, such as the login page: two samples, and the headers.
     for_visitors: list[tuple[list[Answer], list[tuple[str, str]]]] = field(default_factory=list)
+    visitor_paths: set[str] = field(default_factory=set)  # all that was opened before the login
     skipped: Counter = field(default_factory=Counter)
     session_ended: bool = False
 
@@ -631,7 +633,7 @@ def check_logged_out(
     before = before_login(recorded)
     public = {e.path for e in _opened(before)}
     for_visitors = {e.path.partition("?")[0] for e in before}
-    report = LoggedOutCheck(canary=canary)
+    report = LoggedOutCheck(canary=canary, visitor_paths=for_visitors)
 
     with replayer.limit.keep_results():
         pages = _KnownPages(replayer, before)
@@ -682,8 +684,11 @@ def check_logged_out(
                             anonymous = {True: end, False: anonymous, None: None}[shown]
                             redirected = bool(shown)
                     if anonymous and contains(anonymous, canary):
-                        if canary in unquote(path):
-                            echoes = _echoes(replayer, path, headers, anonymous, canary)
+                        asked = replayer, path, headers, anonymous, canary
+                        if _only_asks_for_login(*asked, for_visitors):
+                            echoes = [anonymous, anonymous]
+                        elif canary in unquote(path):
+                            echoes = _echoes(*asked)
                         elif start := starts.get(exchange.path):
                             # This address can have our text in code, and then the page can read it.
                             # Go past the pages for visitors too, because this can be one of them.
@@ -894,6 +899,34 @@ def _echoes(
             return None
     # Every name can lead to the same list.
     return [] if leave and any(contains(echo, canary) for echo in echoes) else echoes
+
+
+def _only_asks_for_login(
+    replayer: Replayer,
+    path: str,
+    headers: list[tuple[str, str]],
+    answer: Answer | None,
+    canary: str,
+    for_visitors: set[str],
+) -> bool:
+    """Tell if this is a redirect to a page for visitors, that only repeats the address of `path`.
+
+    Such as `/login?next=/notes/...`. A made-up name can't show that, if the app first looks if the
+    note exists. Many apps write the address on the page too. But an app can also send the private
+    page along, and then our text is left if we take these addresses out.
+    """
+    if answer is None or canary not in unquote(path):
+        return False
+    place = split_address(_next_address(replayer, answer, headers) or "")[1]
+    if place.partition("?")[0] not in for_visitors:
+        return False
+    forms = set()
+    for address in (answer.header("Location"), split_address(path)[1]):
+        forms |= {address, html.escape(address), quote(address, safe="")}
+    text = answer.text
+    for form in sorted(forms, key=len, reverse=True):
+        text = text.replace(form, "")
+    return canary not in text.lower()
 
 
 def _next_address(replayer: Replayer, answer: Answer, headers: list[tuple[str, str]]) -> str | None:
@@ -1306,7 +1339,9 @@ def check_other_account(
             answer = replayer.get(page.path, headers)
             if answer:
                 session.learn(answer.headers)
-            shown = _shows_canary(replayer, page.path, headers, answer, canary)
+            asked = replayer, page.path, headers, answer, canary
+            closed = _only_asks_for_login(*asked, first.visitor_paths)
+            shown = False if closed else _shows_canary(*asked)
             if shown is None:
                 silent = True
                 continue
@@ -1493,7 +1528,10 @@ def check_login_headers(
             return False
         headers = [*page.headers, *extra]
         answer = replayer.get(page.path, headers)
-        shown = _shows_canary(replayer, page.path, headers, answer, canary)
+        asked = replayer, page.path, headers, answer, canary
+        if _only_asks_for_login(*asked, first.visitor_paths):
+            return False
+        shown = _shows_canary(*asked)
         if shown is None:
             no_answer.add(page.path)
         return bool(shown)
