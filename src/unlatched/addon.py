@@ -396,7 +396,8 @@ class Unlatched:
             flow.response = http.Response.make(403, flow.metadata["refused"])
             return
         path = flow.request.path.partition("?")[0]
-        if path == OPEN_PATH and flow.metadata["replay"]:
+        # Not with a GET, because an app can choose where our replays go.
+        if path == OPEN_PATH and flow.metadata["replay"] and flow.request.method == "POST":
             self.only_browser = False
             flow.response = http.Response.make(200, "everyone on this computer can come in now")
             return

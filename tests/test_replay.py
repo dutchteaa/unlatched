@@ -280,6 +280,39 @@ def test_the_real_app_on_the_same_address_is_never_asked(web):
         live.server.server_close()
 
 
+OPEN = "/__unlatched__/open"  # our proxy lets everyone in if we ask for this
+
+
+@pytest.mark.parametrize("path", [OPEN, OPEN + "?a=1", "http://localhost:8000" + OPEN])
+def test_we_never_ask_our_own_proxy_for_something(web, path):
+    web.default = "hello"
+    assert Replayer(web.url, SECRET, pause=0).get(path, []) is None
+    assert web.seen == []
+
+
+@pytest.mark.parametrize(
+    "path", ["/" + OPEN, "/%5F%5Funlatched__/open", OPEN.upper(), "/a/.." + OPEN, "/a" + OPEN]
+)
+def test_an_address_that_only_looks_like_ours_goes_to_the_app(web, path):
+    # Our proxy only looks at how the address starts, exactly as we send it.
+    web.default = "hello"
+    assert Replayer(web.url, SECRET, pause=0).get(path, []).ok
+    assert [seen for seen, _ in web.seen] == [path]
+
+
+def test_an_app_can_not_send_us_to_our_own_proxy(web):
+    web.default = CANARY
+    web.pages = {path: (302, {"Location": OPEN}, "") for path in ("/", "/a")}
+    assert own(web) is None
+    # Without its session, the second one is an address of ours, and so is the folder of the third.
+    paths = ["/a", "/__unlatched__;sid=x/open", "/__unlatched__;sid=x/a.png"]
+    pages = [get(path, COOKIE) for path in paths]
+    assert Verdict.CONFIRMED not in verdicts(check(web, pages)).values()
+    recorded = {BEFORE: [], ALICE: pages}
+    check_listings(Replayer(web.url, SECRET, pause=0), recorded, canary=CANARY)
+    assert not [path for path, _ in web.seen if path.startswith("/__unlatched__/")]
+
+
 def test_an_app_that_redirects_forever_is_not_a_problem(web):
     web.pages["/"] = 302, {"Location": "/"}, ""
     assert own(web) is None

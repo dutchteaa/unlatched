@@ -728,9 +728,12 @@ def test_our_own_requests_and_our_browser_still_get_an_answer_during_the_test(bu
 
 def test_only_we_can_let_people_in(busy):
     # A page of the app can know the value of the browser, but that one is not enough.
-    assert ask(busy, HOST, path=OPEN_PATH, client=IN_THE_SANDBOX, **BROWSER)[0].response
+    who = {"client": IN_THE_SANDBOX, **BROWSER}
+    assert ask(busy, HOST, "POST", OPEN_PATH, **who)[0].response.status_code == 404
+    # An app can send us to this address, and then we ask for it with a GET.
+    assert ask(busy, HOST, path=OPEN_PATH, **REAL)[0].response.status_code == 404
     assert ask(busy, HOST)[0].response.status_code == 403
-    flow, _ = ask(busy, HOST, path=OPEN_PATH, **REAL)
+    flow, _ = ask(busy, HOST, "POST", OPEN_PATH, **REAL)
     asyncio.run(busy.responseheaders(flow))
     assert flow.response.status_code == 200
     assert flow.response.headers["X-Unlatched-Answer"] == SECRET

@@ -17,7 +17,13 @@ from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit
 
 import httpx
 
-from unlatched.addon import ANSWER_HEADER, HTTPS_HEADER, REPLAY_HEADER, request_value
+from unlatched.addon import (
+    ANSWER_HEADER,
+    HTTPS_HEADER,
+    OUR_PATH,
+    REPLAY_HEADER,
+    request_value,
+)
 from unlatched.classify import (
     REDIRECTS,
     Answer,
@@ -207,6 +213,10 @@ class Replayer:
         """Return the answer, or None if there was none."""
         if self.limit.error:
             raise self.limit.error
+        # The app chose this address, for example with a redirect. Our own proxy does what we ask, so
+        # the app could open the sandbox for others, or get our own text as an answer.
+        if split_address(path)[1].startswith(OUR_PATH):
+            return None
         answer = self._ask(path, headers)
         if answer and answer.status == 429:
             wait = re.fullmatch("[0-9]{1,6}", answer.header("Retry-After"))

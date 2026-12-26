@@ -920,7 +920,7 @@ def let_people_in(run_id: str, port: int) -> bool:
     headers = {REPLAY_HEADER: request_value(ours)}
     with contextlib.suppress(httpx.HTTPError):  # the proxy can just have stopped
         url = f"http://127.0.0.1:{port}{OPEN_PATH}"
-        answer = httpx.get(url, headers=headers, timeout=5, trust_env=False)
+        answer = httpx.post(url, headers=headers, timeout=5, trust_env=False)
         return answer.headers.get(ANSWER_HEADER) == ours
     return False
 
