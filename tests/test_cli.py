@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from conftest import TINY, FakePerson, address, docker_objects, eventually
+from conftest import TINY, FakePerson, address, docker, docker_objects, eventually
 from test_report import FINE, LEAK, report, result
 from typer.testing import CliRunner
 
@@ -693,6 +693,89 @@ def test_a_part_that_stops_is_in_the_report_with_its_logs(compose_file):
     assert "Likely cause" not in explained
 
 
+def python(code):
+    return {"image": "python:3-alpine", "command": ["python3", "-u", "-c", code]}
+
+
+SERVE = "import http.server as h; h.test(h.SimpleHTTPRequestHandler, port=80)"
+NEEDS_DB = "import socket; socket.create_connection(('db', 80), 2); "
+
+
+@pytest.mark.docker
+def test_an_app_that_stops_until_its_database_is_ready_is_tested(compose_file):
+    web = {**python(NEEDS_DB + SERVE), "restart": "always", "expose": ["80"]}
+    # This part takes longer than the one that we open, and it is fine too.
+    worker = python("import time; time.sleep(2); " + NEEDS_DB + "time.sleep(600)")
+    services = {
+        "web": web,
+        "worker": {**worker, "restart": "unless-stopped"},
+        "db": python("import time; time.sleep(3); " + SERVE),
+    }
+    person = FakePerson()
+    report = run_app(compose_file(services), person, Options(manual=True, service="web"))
+    assert "Service `web` stopped, and Docker starts it again." in person.screen
+    assert report.crashed == []
+
+
+@pytest.mark.docker
+def test_an_app_that_keeps_stopping_is_broken(compose_file, state_dir):
+    web = {**python("raise SystemExit('/data/a: not found')"), "restart": "on-failure:2"}
+    web |= {"volumes": ["./data:/data"], "expose": ["80"]}
+    person = FakePerson()
+    with pytest.raises(sandbox.SandboxError, match="`web` stopped 3 times"):
+        run_app(compose_file({"web": web}), person, MANUAL)
+    assert "Likely cause: web  volumes" in person.screen
+    assert list(state_dir.iterdir()) == []
+
+
+@pytest.mark.docker
+def test_a_part_that_stops_during_the_test_does_not_start_again(compose_file, state_dir):
+    # It would run again, and then nobody knows that the pages missed it for a moment.
+    stops = "import os, time\nwhile not os.path.exists('/stop'): time.sleep(0.1)\n"
+    worker = python(stops + "os.remove('/stop'); raise SystemExit('the disk is full')")
+    services = {
+        "web": {**python(SERVE), "restart": "always", "expose": ["80"]},
+        "worker": {**worker, "restart": "always"},
+    }
+
+    def stop_the_worker(url):
+        [run_id] = [p.name for p in state_dir.iterdir()]
+        name = f"unlatched-{run_id}-worker-1"
+        states.append(docker("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", name))
+        docker("exec", name, "touch", "/stop")
+        time.sleep(2)
+
+    states = []
+    person = FakePerson(steps=[stop_the_worker])
+    report = run_app(compose_file(services), person, Options(manual=True, service="web"))
+    assert states == ["no"]
+    assert report.crashed == ["worker"]
+    assert "the disk is full" in person.screen
+
+
+@pytest.mark.docker
+def test_a_database_that_stops_and_that_others_wait_for_is_named(compose_file):
+    # Compose doesn't wait for the next try then, so we can only say what happened.
+    services = {
+        "web": {
+            **python(SERVE),
+            "restart": "always",
+            "expose": ["80"],
+            "depends_on": {"db": {"condition": "service_healthy"}},
+        },
+        "db": {
+            **python("raise SystemExit('no password')"),
+            "restart": "always",
+            "healthcheck": {"test": ["CMD", "true"], "interval": "1s"},
+        },
+    }
+    person = FakePerson()
+    with pytest.raises(sandbox.SandboxError, match="did not start"):
+        run_app(compose_file(services), person, Options(manual=True, service="web"))
+    said = " ".join(person.screen.split())
+    assert "Service `db` stopped. Another part only starts if that one is healthy" in said
+
+
 @pytest.mark.docker
 def test_the_user_chooses_when_the_entry_is_unclear(compose_file):
     path = compose_file({"a": {"image": "x", "ports": ["1:80", "2:81"]}, "b": {"image": "y"}})
@@ -706,10 +789,10 @@ def test_the_user_chooses_when_the_entry_is_unclear(compose_file):
 # --- Cut short --------------------------------------------------------------
 
 
-def launch(state_dir):
+def launch(state_dir, path=TINY):
     """Start the real command, with answers for its questions, and wait for the run folder."""
     process = subprocess.Popen(
-        [*UNLATCHED, str(TINY)],
+        [*UNLATCHED, str(path)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -757,6 +840,22 @@ def test_ctrl_c_while_starting_cleans_up(state_dir):
         process.send_signal(signal.SIGINT)
         assert process.wait(30) == 2
         time.sleep(1)  # Docker could still finish something in the background
+        assert docker_objects(run) == []
+        assert list(state_dir.iterdir()) == []
+    finally:
+        process.kill()
+        sandbox.cleanup(run)
+
+
+@pytest.mark.docker
+def test_ctrl_c_while_the_app_starts_again_cleans_up(state_dir, compose_file):
+    web = {**python("raise SystemExit('no database')"), "restart": "always", "expose": ["80"]}
+    process, run = launch(state_dir, compose_file({"web": web}))
+    try:
+        read_until(process, "starts it again")
+        process.send_signal(signal.SIGINT)
+        assert process.wait(30) == 2
+        time.sleep(2)  # longer than Docker waits before the next try
         assert docker_objects(run) == []
         assert list(state_dir.iterdir()) == []
     finally:

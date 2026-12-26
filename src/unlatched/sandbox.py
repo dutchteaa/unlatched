@@ -888,6 +888,7 @@ def wait_until_ready(
     headers = {REPLAY_HEADER: request_value(ours), **({"Host": host} if host else {})}
     first_error = None
     first_reloading = None
+    told = False
     last_answered = False
     while time.monotonic() < deadline:
         with contextlib.suppress(httpx.TransportError):
@@ -929,12 +930,49 @@ def wait_until_ready(
                         "The proxy of the sandbox stopped, and another program has its port now."
                     )
         for name in (service, PROXY_SERVICE):
-            if any(state in ("exited", "dead") for state in _states(run_id, name)):
-                raise SandboxError(f"Service `{name}` stopped, so the app can't be used.")
+            states = _states(run_id, name)
+            if any(state in ("exited", "dead") for state in states):
+                times = f" {again + 1} times" if (again := _restarts(run_id, name)) else ""
+                raise SandboxError(f"Service `{name}` stopped{times}, so the app can't be used.")
+            if "restarting" in states and not told:
+                told = True
+                say(
+                    f"Service `{name}` stopped, and Docker starts it again. "
+                    "Waiting to see if that helps..."
+                )
         time.sleep(0.5)
     if last_answered:
         return
-    raise SandboxError(f"The app did not answer within {timeout:.0f} seconds.")
+    again = _restarts(run_id, service)
+    stops = f", and service `{service}` stopped and started again" if again else ""
+    raise SandboxError(f"The app did not answer within {timeout:.0f} seconds{stops}.")
+
+
+def stop_restarts(run_id: str, timeout: float = 45) -> bool:
+    """From now on, a part that stops stays stopped. Otherwise nobody would know that it did.
+
+    First give parts that are starting again a little more time. Return True if one of them did
+    that while we waited.
+    """
+    names = [name for name, _ in app_containers(run_id)]
+    if not names:
+        return False
+    first = seen = None
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        now = [(c["RestartCount"], c["State"]["Status"]) for c in _inspect(*names)]
+        first = first or now
+        if now != seen:
+            seen, since = now, time.monotonic()
+        # Between two tries it runs for a moment, so look a bit longer.
+        steady = time.monotonic() - since >= 3 or not any(count for count, _ in now)
+        if steady and "restarting" not in [status for _, status in now]:
+            break
+        time.sleep(0.5)
+    docker("update", "--restart=no", *names)
+    if {c["HostConfig"]["RestartPolicy"]["Name"] for c in _inspect(*names)} != {"no"}:
+        raise SandboxError("Docker keeps starting the app again if it stops, so we can't test it.")
+    return seen != first
 
 
 def proxy_runs(run_id: str) -> bool:
@@ -964,26 +1002,33 @@ def _states(run_id: str, service: str) -> list[str]:
     ).split()
 
 
+def _inspect(*containers: str) -> list[dict]:
+    return json.loads(docker("inspect", *containers)) if containers else []
+
+
+def _restarts(run_id: str, service: str) -> int:
+    """Return how many times Docker started this part again."""
+    names = [name for name, s in app_containers(run_id) if s == service]
+    return max((container["RestartCount"] for container in _inspect(*names)), default=0)
+
+
 def crashed_services(run_id: str, main: str = "") -> list[str]:
     """List the parts of the app that stopped with an error.
 
-    Without an error it is normal: some parts only prepare something, such as the database. Only the
-    `main` part, that we open, may never stop.
+    Without an error it is normal: some parts only prepare something, such as the database. If the
+    app did not start, give the `main` part, that we open. That one may never stop, not even if
+    Docker started it again.
     """
-    containers = docker(
-        *("ps", "--all", "--quiet", "--filter", f"label={LABEL}={run_id}"),
-        *("--filter", "label=com.docker.compose.service"),  # so not the automatic browser
-        *("--filter", "status=exited", "--filter", "status=dead"),
-    ).split()
-    if not containers:
-        return []
-    services = {
-        name
-        for container in json.loads(docker("inspect", *containers))
-        if (name := container["Config"]["Labels"]["com.docker.compose.service"]) == main
-        or container["State"]["ExitCode"] != 0
-    }
-    return sorted(services - {PROXY_SERVICE, DNS_SERVICE})
+    crashed = set()
+    for container in _inspect(*(name for name, _ in app_containers(run_id))):
+        service = container["Config"]["Labels"]["com.docker.compose.service"]
+        state = container["State"]
+        stopped = state["Status"] in ("exited", "dead", "restarting")
+        if (stopped and state["ExitCode"] != 0) or (
+            service == main and (stopped or container["RestartCount"])
+        ):
+            crashed.add(service)
+    return sorted(crashed)
 
 
 def printable(text: str) -> str:

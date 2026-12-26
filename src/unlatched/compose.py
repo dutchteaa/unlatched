@@ -70,6 +70,7 @@ COPIED_KEYS = (
     "tmpfs",
     "shm_size",
 )
+MAX_RESTARTS = 8  # Docker waits longer each time, so this takes about 25 seconds
 COPIED_ULIMITS = ("nofile", "nproc", "memlock", "core", "stack")
 # With one of these, a program can go before all others on this computer.
 HOST_POWER_ULIMITS = ("rtprio", "rttime", "nice")
@@ -368,6 +369,9 @@ def build_sandbox(
             service["volumes"] = volumes
         service["networks"] = {APP_NETWORK: {"aliases": _aliases(original)}}
         service["cap_drop"] = DROPPED_CAPABILITIES
+        if restarts := _restarts(original.get("restart")):
+            # Some apps stop until their database is ready. `stop_restarts` turns this off again.
+            service["restart"] = f"on-failure:{restarts}"
         # Docker copies the host's search domain into containers, which can name the user's network.
         service["dns_search"] = ["."]
         service["labels"] = labels
@@ -444,6 +448,14 @@ def _aliases(service: dict) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def _restarts(policy) -> int:
+    """Return how many times this service may start again if it stops with an error."""
+    name, _, most = policy.partition(":") if isinstance(policy, str) else ("", "", "")
+    if name not in ("always", "unless-stopped", "on-failure") or not re.fullmatch("[0-9]*", most):
+        return 0
+    return min(int(most or 0) or MAX_RESTARTS, MAX_RESTARTS)  # 0 means "without an end"
+
+
 def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> list[Change]:
     changes = []
     if built is None:
@@ -489,7 +501,10 @@ def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> 
     for key, value in service.items():
         if key in COPIED_KEYS or key in HANDLED_KEYS or not value:
             continue
-        changes.append(Change(name, key, "removed", host_power=_gives_power(key, value)))
+        what = "removed"
+        if key == "restart" and (restarts := _restarts(value)):
+            what = f"only while the app starts, and at most {restarts} times"
+        changes.append(Change(name, key, what, host_power=_gives_power(key, value)))
     return changes
 
 

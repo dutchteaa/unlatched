@@ -499,7 +499,35 @@ def test_only_limits_that_apps_need_are_copied(build):
     assert "ulimits" not in web(build({"ulimits": {"rtprio": 99}}))
 
 
-@pytest.mark.parametrize("key", ["restart", "extra_hosts", "sysctls", "some_new_key"])
+@pytest.mark.parametrize(
+    ("policy", "ours"),
+    [
+        ("always", 8),
+        ("unless-stopped", 8),
+        ("on-failure", 8),
+        ("on-failure:3", 3),
+        ("on-failure:20", 8),
+        ("on-failure:0", 8),  # to Docker, this means "without an end"
+    ],
+)
+def test_an_app_may_start_again_a_few_times(build, policy, ours):
+    # Many apps stop if their database is not ready yet. But never without an end.
+    sandbox = build({"restart": policy})
+    assert web(sandbox)["restart"] == f"on-failure:{ours}"
+    found = change(sandbox, "restart")
+    assert found.what == f"only while the app starts, and at most {ours} times"
+    assert not found.warning and not found.host_power
+
+
+@pytest.mark.parametrize("policy", ["no", "something-new", "on-failure:x", {"a": "b"}])
+def test_an_app_that_may_not_start_again_does_not(build, policy):
+    sandbox = build({"restart": policy})
+    assert "restart" not in web(sandbox)
+    assert change(sandbox, "restart").what == "removed"
+    assert "restart" not in web(build({}))
+
+
+@pytest.mark.parametrize("key", ["extra_hosts", "sysctls", "some_new_key"])
 def test_any_other_key_is_dropped_and_listed(build, key):
     sandbox = build({key: {"a": "b"}})
     assert key not in web(sandbox)
