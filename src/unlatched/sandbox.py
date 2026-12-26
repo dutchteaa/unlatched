@@ -752,6 +752,8 @@ def _peek_html(response: httpx.Response) -> str | None:
 
 def _reloads_itself(value: str) -> bool:
     """Tell if a Refresh value reloads `/` instead of sending the browser somewhere else."""
+    if len(value) > 200:  # the app decides what is in it, and this pattern is slow for a long text
+        return False
     match = re.fullmatch(
         r"\s*\d+(?:\.\d+)?\s*(?:;\s*(?:url\s*=\s*)?['\"]?([^'\";\s]*)['\"]?)?\s*", value, re.I
     )

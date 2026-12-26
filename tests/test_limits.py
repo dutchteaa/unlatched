@@ -81,6 +81,15 @@ def test_text_that_is_made_to_be_slow_is_not_slow(name):
         assert time.perf_counter() - started < 2, piece
 
 
+@pytest.mark.parametrize("value", ["0" + " " * 60_000 + "x", "0;" + " " * 60_000 + "x"])
+def test_a_long_refresh_header_is_not_slow(value):
+    started = time.process_time()
+    assert not sandbox._is_reloading_page("", value)
+    assert not sandbox._is_reloading_page(f'<meta http-equiv=refresh content="{value}">')
+    assert time.process_time() - started < 1
+    assert sandbox._is_reloading_page("", "5" + " " * 100 + "; url=/")
+
+
 def test_an_address_with_thousands_of_values_is_not_slow():
     path = "/x?" + "&".join(f"a=value{number}" for number in range(20_000))
     text = "<p>hello</p>" * 10_000
