@@ -2733,7 +2733,8 @@ class Visitor:
         self.finish_setup()  # some apps show nothing until this is done
         self.open(self.home)
         self.clear_the_way()
-        self.visit_pages([self.page.url], create=False, limit=20)
+        # The same parts as the first account, or what the app shares there looks like a leak.
+        self.visit_pages([self.page.url, *self.open_menus()], create=False, limit=20)
 
     def stranger(self) -> dict:
         """Try to get in with a login that many apps start with."""

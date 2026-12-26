@@ -1,0 +1,8 @@
+# You can open the plan of someone else, but only by its number.
+services:
+  memo:
+    image: python:3-alpine
+    command: ["python3", "-u", "/app/server.py"]
+    volumes: ["./server.py:/app/server.py:ro"]
+    environment: {PLANS: leaky}
+    ports: ["8000:8000"]

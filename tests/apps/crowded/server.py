@@ -7,6 +7,10 @@ you open another menu, the calendar never ends, and you can only log in with an 
 It has no bugs, and it can't save files. With OPEN=1 it can, and then it has a few bugs: visitors can
 open the page with the tags, logging out only forgets the cookie, and `admin@example.com` still has
 its first password.
+
+With PLANS=shared or PLANS=leaky, everyone can make an account and has their own things. The plans are
+only behind the closed menu. If they are shared, everyone sees all of them, on purpose. If they are
+leaky, you only see your own ones, but you can open the plan of someone else by its number.
 """
 
 import html
@@ -17,12 +21,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 OPEN = os.environ.get("OPEN") == "1"
+PLANS = os.environ.get("PLANS")
 USERS = {"admin@example.com": "changeme" if OPEN else secrets.token_hex(16)}
 SESSIONS = {}  # session -> email address
-SAVED = {"notes": [], "tags": [], "rooms": [], "files": []}
+SAVED = {"notes": [], "tags": [], "rooms": [], "files": [], "plans": []}  # (who made it, name)
 CONTENT = {}
 WORDS = ("home", "files", "news", "help", "people", "calendar", "notes", "rooms", "tags")
-SIGN_UP = len(USERS)  # only the first visitor can make an account
+FIRST = len(USERS)  # only the first visitor can make an account, unless there are plans
 
 STYLE = "<style>.menu:not(.open) .items { display: none }</style>"
 # The words of the open menu are inside the thing that you click on, as in many old menus.
@@ -41,6 +46,10 @@ def link(text, **query):
     return f"<a href='/?{html.escape(urlencode(query))}'>{html.escape(text)}</a> "
 
 
+def can_sign_up():
+    return bool(PLANS) or len(USERS) == FIRST
+
+
 def add(kind):
     return ADD.format(form=html.escape(json.dumps(FORM.format(query=f"kind={kind}"))))
 
@@ -54,7 +63,7 @@ class Handler(BaseHTTPRequestHandler):
             if not OPEN:
                 SESSIONS.pop(self.session(), None)
             self.answer(to="/", cookie="session=; Max-Age=0")
-        elif url.path == "/signup" and len(USERS) == SIGN_UP:
+        elif url.path == "/signup" and can_sign_up():
             self.answer(self.account("Sign up"))
         elif url.path == "/login":
             self.answer(self.account("Log in"))
@@ -64,6 +73,8 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(to="/login")
         elif url.path == "/" and name in (*WORDS, "plans"):
             self.answer(self.page(name, query))
+        elif PLANS and url.path == "/" and name == "plan":
+            self.answer(self.page(name, query))  # bug, unless they are shared: whose is it?
         elif url.path.removeprefix("/files/") in CONTENT:
             self.answer(CONTENT[url.path.removeprefix("/files/")], kind="application/octet-stream")
         else:
@@ -83,13 +94,14 @@ class Handler(BaseHTTPRequestHandler):
             self.upload(body)
         else:
             kind = parse_qs(url.query)["kind"][0]
-            SAVED[kind] += parse_qs(body.decode()).get("name", [])
+            names = parse_qs(body.decode()).get("name", [])
+            SAVED[kind] += [(SESSIONS[self.session()], name) for name in names]
             self.answer(to=f"/?page={kind}")
 
     def enter(self, path, email, password):
         if "@" not in email:
             self.answer(to=path)  # never looks at the password
-        elif path == "/signup" and len(USERS) == SIGN_UP and email not in USERS:
+        elif path == "/signup" and can_sign_up() and email not in USERS:
             USERS[email] = password
             self.let_in(email)
         elif path == "/login" and password and USERS.get(email) == password:
@@ -108,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
         name = body.partition(b'filename="')[2].partition(b'"')[0].decode()
         content = body.partition(b"\r\n\r\n")[2].rpartition(b"\r\n--")[0]
         if name:
-            SAVED["files"].append(name)
+            SAVED["files"].append((SESSIONS[self.session()], name))
             CONTENT[name] = content
         self.answer(to="/?page=files")
 
@@ -117,11 +129,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def account(self, what, message=""):
         path = "/signup" if what == "Sign up" else "/login"
-        other = "<a href=/signup>Sign up</a>" if len(USERS) == SIGN_UP and path == "/login" else ""
+        other = "<a href=/signup>Sign up</a>" if can_sign_up() and path == "/login" else ""
         # `novalidate`: the app itself has to say that this is no email address.
         return f"""<h1>{what}</h1><p>{message}</p><form method=post action={path} novalidate>
           <input type=email name=email placeholder=Email><input type=password name=password>
           <button>{what}</button></form>{other}"""
+
+    def shown(self, kind):
+        """Return the number and the name of the things that this person may see in a list."""
+        me = SESSIONS.get(self.session())
+        everyone = not PLANS or (PLANS == "shared" and kind == "plans")
+        return [(n, text) for n, (who, text) in enumerate(SAVED[kind]) if everyone or who == me]
 
     def page(self, name, query):
         # Every link has a new code in it, as in an app that wants to stop the browser from
@@ -132,13 +150,18 @@ class Handler(BaseHTTPRequestHandler):
         account = MENU.format(name="Account", items="<a href=/logout>Log out</a>")
         apps = APPS.format(links=html.escape(json.dumps(link("Plans", page="plans"))))
         body = f"<h1>{name}</h1>"
-        if name in ("rooms", "tags"):
+        if name in ("rooms", "tags") or (PLANS and name == "plans"):
             body += add(name)
         if name == "files":
             body += UPLOAD
-            body += "".join(f"<a href='/files/{html.escape(n)}'>{n}</a> " for n in SAVED["files"])
+            names = [html.escape(name) for _, name in self.shown("files")]
+            body += "".join(f"<a href='/files/{name}'>{name}</a> " for name in names)
+        elif name == "plans":
+            body += "".join(link(text, page="plan", id=n) for n, text in self.shown(name))
+        elif name == "plan":
+            body += html.escape(SAVED["plans"][int(query["id"])][1])
         elif name in SAVED:
-            body += "".join(f"<li>{html.escape(text)}</li>" for text in SAVED[name])
+            body += "".join(f"<li>{html.escape(text)}</li>" for _, text in self.shown(name))
         if name == "calendar":
             month = int(query.get("month", "1")) + 1
             body += link("Next month", page=name, month=month)

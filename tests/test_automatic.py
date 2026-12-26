@@ -4459,10 +4459,24 @@ def test_the_second_account_only_opens_pages():
     visitor.page = SimpleNamespace(url="http://127.0.0.1:1/home")
     visitor.open = lambda address: True
     visitor.finish_setup = visitor.clear_the_way = lambda: None
+    visitor.open_menus = list
     visits = []
     visitor.visit_pages = lambda queue, create, limit: visits.append((queue, create))
     visitor.look_around()
     assert visits == [(["http://127.0.0.1:1/home"], False)]
+
+
+def test_the_second_account_opens_what_is_in_the_menus_too():
+    visitor, clicked = with_menus([(opener("Apps"), [to("/plans"), to("/settings/look")])])
+    visitor.home = visitor.page.url
+    visitor.finish_setup = visitor.clear_the_way = lambda: None
+    visits = []
+    visitor.visit_pages = lambda queue, create, limit: visits.append((queue, create))
+    visitor.look_around()
+    assert clicked == ["Apps"]
+    assert visits == [([visitor.home, "http://127.0.0.1:1/plans"], False)]
+    # The settings come later, as for the first account.
+    assert visitor.menu_links == ["http://127.0.0.1:1/settings/look"]
 
 
 def test_a_stranger_who_gets_nowhere():
@@ -5271,6 +5285,27 @@ def test_an_app_that_believes_who_you_say_you_are_is_found(state_dir):
     finally:
         for run in state_dir.iterdir():
             sandbox.cleanup(run.name)
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("plans", "title", "verdict"),
+    [
+        ("shared", "Every account can see what the others make", "REVIEW"),
+        ("leaky", "Other accounts can open your private pages", "CONFIRMED"),
+    ],
+)
+def test_the_second_account_looks_in_closed_menus_too(plans, title, verdict):
+    # Both accounts have to see the same parts. Or something that the app shares on purpose looks
+    # like something that you can only open if you know its address.
+    report = run_app(APPS / "crowded" / f"{plans}-plans.yml", FakePerson(interactive=False))
+    found = {finding.title: finding for finding in report.findings}
+    assert {title: finding.verdict.name for title, finding in found.items()} == {
+        "Strangers can create an account": "REVIEW",
+        title: verdict,
+    }
+    pages = {re.search(r"page=(\w+)", path)[1] for path in found[title].paths}
+    assert pages == ({"plan", "plans"} if plans == "shared" else {"plan"})
 
 
 @pytest.mark.docker
