@@ -3,6 +3,7 @@
 import contextlib
 import gzip
 import ipaddress
+import json
 import sys
 import time
 from dataclasses import replace
@@ -340,6 +341,53 @@ def test_a_strange_first_answer_is_a_browser_that_did_not_start(tmp_path, monkey
         slow_browser(tmp_path, monkeypatch, script=script),
     ):
         pass
+
+
+AT = {"at": "http://localhost/"}
+GOOD_STEPS = [
+    {**AT, "tries": "signing up"},
+    {**AT, "filled": [["email", "Mail", "a made-up one"], ["text", "Code", ""]]},
+    {**AT, "fields": [["password", "Password"]]},
+    {**AT, "opened": "http://localhost/a", "status": 200, "error": ""},
+    {**AT, "opened": "http://localhost/a", "error": "net::ERR_FAILED", "blocked": "https://a.b/"},
+    {**AT, "pressed": "Log in", "sent": [["http://localhost/in", 401]], "says": ["Wrong"]},
+    {**AT, "pressed": "", "failed": True},
+]
+
+
+def test_every_step_of_the_browser_is_kept(tmp_path, monkeypatch):
+    lines = "".join(json.dumps({"step": step}) + "\n" for step in GOOD_STEPS)
+    script = says(f'{lines}{{"ok": true}}'.encode())
+    with slow_browser(tmp_path, monkeypatch, script=script) as (browser, _):
+        assert browser.do("enter") == {"ok": True}
+        assert browser.steps == GOOD_STEPS
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        *(5, [5], None, "tries", {**AT, "tries": "a", "more": 1}),
+        *({**step, "at": 5} for step in GOOD_STEPS[:1]),
+        *({**AT, name: 5} for name in ("tries", "filled", "fields", "opened", "pressed")),
+        *({**AT, "filled": value} for value in ([5], [["a"]], [["a", 5, "b"]], [["a", "b", {}]])),
+        *({**AT, "fields": value} for value in ([5], ["ab"], [["a", 5]])),
+        *({**AT, "opened": "/", name: []} for name in ("status", "error", "blocked")),
+        *({**AT, "pressed": "a", "says": value} for value in ("a", [5])),
+        *({**AT, "pressed": "a", "sent": value} for value in (5, [5], [["/"]], [[5, 200]])),
+    ],
+)
+def test_a_strange_step_is_a_browser_that_stopped(tmp_path, monkeypatch, step):
+    text = json.dumps({"step": step}).encode() + b'\n{"ok": true}'
+    with slow_browser(tmp_path, monkeypatch, script=says(text)) as (browser, removed):
+        assert browser.do("enter")["why"] == "the automatic browser stopped."
+        assert removed and not browser.steps
+
+
+def test_a_step_with_text_that_nobody_can_save_does_not_stop_the_help_file(tmp_path, monkeypatch):
+    text = b'{"step": {"at": "/", "pressed": "a\\ud800"}}\n{"ok": true}'
+    with slow_browser(tmp_path, monkeypatch, script=says(text)) as (browser, _):
+        assert browser.do("enter")["ok"]
+        assert browser.steps == [{"at": "/", "pressed": "a?"}]
 
 
 def test_text_that_nobody_can_save_does_not_stop_the_report(tmp_path, monkeypatch):
