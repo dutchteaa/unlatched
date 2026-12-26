@@ -620,7 +620,7 @@ def _conclusion(report: Report) -> str:
     but = []
     # Without it, we can't recognise a leak. Often a form was too unusual for the browser.
     if not report.canary_seen:
-        but.append("our test text could not be saved in the app")
+        but.append("our test text did not come back on any page that we opened")
     if report.well_known_only_ports:
         but.append(f"we only took a quick look at {_first(report.well_known_only_ports)}")
     # Someone who only reads this line would miss that a login may work.
@@ -750,8 +750,8 @@ def _details(report: Report) -> list[str]:
             else ""
         )
         lines.append(
-            "Careful: our test text could not be saved in the app, so a leak can only show up as "
-            f"something to review.{advice}"
+            "Careful: our test text did not come back on any page that we opened, so a leak can "
+            f"only show up as something to review.{advice}"
         )
     if report.host_power:
         lines.append(

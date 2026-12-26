@@ -921,25 +921,26 @@ def test_other_ports_are_named_in_the_result_line(write):
 @pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_a_canary_that_was_never_saved_is_mentioned(write):
     text = " ".join(write(report([FINE], canary_seen=False)).split())
-    assert "test text could not be saved" in text
+    assert "our test text did not come back on any page that we opened, so a leak can" in text
     assert "With --manual, you can save it yourself" in text
     # Someone who already used --manual is not told to try --manual.
     manual = " ".join(
         write(report([FINE], canary_seen=False, opened_by="you, in your own browser")).split()
     )
-    assert "test text could not be saved" in manual
+    assert "test text did not come back on any page" in manual
     assert "--manual" not in manual
     assert "test text" not in write(report([FINE]))
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
 def test_a_canary_that_was_never_saved_is_in_the_result_line(write):
-    not_saved = "Nothing found in the 1 requests we tested, but our test text could not be saved"
+    not_seen = "Nothing found in the 1 requests we tested, but our test text did not come back"
     built = report([FINE], canary_seen=False)
-    assert f"{not_saved} in the app." in " ".join(write(built).split())
+    assert f"{not_seen} on any page that we opened." in " ".join(write(built).split())
     assert not built.incomplete and not built.found
     both = report([FINE], canary_seen=False, well_known_only_ports=["monitor on port 9090"])
-    line = f"{not_saved} in the app, and we only took a quick look at monitor on port 9090."
+    look = "we only took a quick look at monitor on port 9090."
+    line = f"{not_seen} on any page that we opened, and {look}"
     assert line in " ".join(write(both).split())
     # With a finding, the first line has something more important to say.
     found = json.loads(to_json(report([LEAK], canary_seen=False)))["conclusion"]
