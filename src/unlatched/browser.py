@@ -776,8 +776,10 @@ class Visitor:
             self.sent.append((response.url, response.status))
         if self.chosen and wrote and response.status < 400:
             if self.sends_file(request):
-                self.accepted += self.chosen
-                self.chosen = 0
+                # In a body that we can read, we only know this of the last file that we chose.
+                sent = self.chosen if request.post_data_buffer is None else 1
+                self.accepted += sent
+                self.chosen -= sent
             elif self.has_our_text(request.post_data_buffer or b""):
                 self.forget_files()
         is_login = bool(self.login) and has_login(request, *self.login)

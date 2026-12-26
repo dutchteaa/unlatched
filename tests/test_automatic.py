@@ -1690,6 +1690,29 @@ def test_a_file_with_only_our_text_is_not_proven_by_that_text():
     assert visitor.has_file(b"\x22" + visitor.file + b"\x28\x01")
 
 
+@pytest.mark.parametrize(
+    ("body", "accepted"),
+    [
+        # Some apps send a picture right away, and a text file only when you save.
+        (b"\x0a\x05a.png" + FILE, 1),
+        # The browser tool can't show a body with files in it. Then the form has all of them.
+        (None, 2),
+    ],
+)
+def test_a_file_that_the_app_keeps_back_is_not_uploaded(monkeypatch, body, accepted):
+    visitor = uploading(monkeypatch, works=True)
+    files = {False: CANARY.encode(), True: FILE}
+    monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, p: {"buffer": files[p]})
+    for accept in ("", "image/png"):
+        element = SimpleNamespace(get_attribute=lambda name, accept=accept: accept)
+        visitor.choose_files(SimpleNamespace(set_files=lambda file: None, element=element))
+    answer = answer_to("POST", 200)
+    answer.request.headers = {"content-type": FORM_DATA}
+    answer.request.post_data_buffer = body
+    visitor.on_response(answer)
+    assert (visitor.uploads, visitor.accepted) == (2, accepted)
+
+
 def test_base64_in_a_form_is_our_file_too():
     visitor = object.__new__(browser.Visitor)
     visitor.file = b"\xfb\xff"
