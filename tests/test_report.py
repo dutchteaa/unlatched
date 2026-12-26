@@ -720,6 +720,55 @@ def test_a_command_means_the_same_in_every_shell():
         assert not [part for part in re.findall(r"'([^']*)'|\"[^\"]*\"", command) if "\\" in part]
 
 
+def with_header(value, path="/a/1", **changes):
+    needed = result(path, Verdict.CONFIRMED, "the answer contains it")
+    return replace(needed, needs=(("Next-Url", value),), **changes)
+
+
+def test_a_header_that_a_finding_needs_is_in_its_command():
+    built = report([with_header("/notes?tag=a%20b"), CHECK])
+    command = f"curl {URL}/a/1 -H 'Next-Url: /notes?tag=a%20b'"
+    assert f"\n  Try it: {command}\n" in to_text(built)
+    assert f"```bash\n{command}\n```" in to_markdown(built)
+    commands = [finding["curl"] for finding in json.loads(to_json(built))["findings"]]
+    assert commands == [command, f"curl {URL}/settings"]
+
+
+def test_pages_that_need_another_header_have_their_own_command():
+    found = report([with_header("/x"), with_header("/y", "/a/2"), with_header("/x", "/a/3")])
+    assert [(f.paths, shlex.split(f.curl)[-1]) for f in found.findings] == [
+        (["/a/1", "/a/3"], "Next-Url: /x"),
+        (["/a/2"], "Next-Url: /y"),
+    ]
+
+
+def test_a_header_goes_with_a_redirect_but_not_past_the_address_of_the_app():
+    behind = with_header("/x", redirected=True)
+    [finding] = report([behind]).findings
+    assert finding.curl == f"curl -L {URL}/a/1 -H 'Next-Url: /x'"
+    # With a `Host`, a redirect can lead to the live app.
+    [finding] = report([behind], own="localhost:3000").findings
+    assert finding.curl == f"curl {URL}/a/1 -H 'Host: localhost:3000' -H 'Next-Url: /x'"
+
+
+@pytest.mark.parametrize("secret", ["", "\"'\"'xy", "'Next-Url:", "Next-Url", "'; echo"])
+def test_a_strange_header_never_changes_its_command(secret):
+    value = "/a'xyz\\'\"; echo pasted; $(echo) `echo` #\\"
+    [finding] = report([with_header(value)], passwords=[secret] if secret else []).findings
+    name, _, sent = shlex.split(finding.curl)[-1].partition(": ")
+    assert len(shlex.split(finding.curl)) == 4
+    assert name == "Next-Url"
+    assert sent == (value.replace(secret, "<your-password>") if secret else value)
+    quoted = re.findall(r"'([^']*)'|\"[^\"]*\"", finding.curl)
+    assert not [part for part in quoted if "\\" in part]  # fish reads those in another way
+
+
+def test_a_secret_in_a_needed_header_is_hidden():
+    # In an address, also a code that is a normal word.
+    found = report([with_header("/s3cret-9/without")], passwords=["s3cret-9"], setup_code="without")
+    assert shlex.split(found.findings[0].curl)[-1] == "Next-Url: /<your-password>/<setup-code>"
+
+
 def test_a_secret_never_changes_the_steps():
     stranger = StrangerCheck(login="admin / admin", login_page="/log-in/s3cret-9", tried=1)
     for secret in ("127.0.0.1", "admin", "http"):

@@ -155,7 +155,7 @@ class Finding:
     paths: list[str]
     check: Check
     url: str
-    login: str = ""  # the headers that the curl command needs to get in
+    login: str = ""  # the headers that the curl command needs, for example to get in
     steps: str = ""  # what to do in a browser, for what one curl command can't show
     own: str = ""  # the address that the app needs, if it doesn't work on every address
     redirected: bool = False  # it is behind a redirect
@@ -285,8 +285,13 @@ def build_report(
     login = _other_login(others.credential)
     by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
     shared = [r for r in others.results if r.verdict == Verdict.REVIEW]
+    # Take out the secrets before we quote these, because nothing changes them later.
+    results = [
+        replace(r, needs=tuple((n, _hide(v, codes, field="path")) for n, v in r.needs))
+        for r in logged_out.results
+    ]
     findings = [
-        *_group(Check.LOGGED_OUT, logged_out.results, url, LEAK, OPEN_PAGE),
+        *_group(Check.LOGGED_OUT, results, url, LEAK, OPEN_PAGE),
         *_group(Check.LISTING, listings.results, url, OUR_LISTING, LISTING),
         *_group(Check.OTHER_ACCOUNT, by_address, url, OTHER_ACCOUNT, OTHER_ACCOUNT, login),
         *_group(Check.SHARING, shared, url, SHARED, SHARED, login),
@@ -378,7 +383,7 @@ ALWAYS_OURS = {"title", "why"}
 FINISHED = {"login", "steps", "url", "own"}
 
 
-def _hide(value, secrets: dict[str, str], finished: Iterable[str] = ()):
+def _hide(value, secrets: dict[str, str], finished: Iterable[str] = (), field: str = ""):
     """Take out the secrets, which can be anywhere in an address.
 
     An app can choose a code such as `without`. Other texts have sentences of ours in them, so there
@@ -394,7 +399,7 @@ def _hide(value, secrets: dict[str, str], finished: Iterable[str] = ()):
         wanted = secrets if field in ADDRESSES else clear
         return _without_secrets(text, [patterns[s] for s in wanted] + ours)
 
-    return _change_texts(value, change)
+    return _change_texts(value, change, field)
 
 
 def _change_texts(value, change: Callable[[str, str], str], field: str = ""):
@@ -566,7 +571,7 @@ def _group(
     check: Check, results: list[Result], url: str, confirmed: tuple, review: tuple, login: str = ""
 ) -> list[Finding]:
     """Put pages with the same problem together, so ten pages don't look like ten problems."""
-    groups: dict[tuple[Verdict, tuple, str, bool], list[str]] = {}
+    groups: dict[tuple[Verdict, tuple, str, bool, str], list[str]] = {}
     for result in results:
         if result.verdict == Verdict.CONFIRMED:
             with_link = WITH_LINK.get(confirmed)
@@ -575,14 +580,16 @@ def _group(
             text = review
         else:
             continue
-        group = (result.verdict, text, result.reason, result.redirected)
+        headers = [f"-H {_quote(f'{name}: {value}')}" for name, value in result.needs]
+        needed = " ".join(filter(None, [*headers, login]))
+        group = (result.verdict, text, result.reason, result.redirected, needed)
         groups.setdefault(group, []).append(result.path)
     return [
         Finding(
-            *(verdict, *text, reason, list(dict.fromkeys(paths)), check, url, login),
+            *(verdict, *text, reason, list(dict.fromkeys(paths)), check, url, needed),
             redirected=redirected,
         )
-        for (verdict, text, reason, redirected), paths in groups.items()
+        for (verdict, text, reason, redirected, needed), paths in groups.items()
     ]
 
 
