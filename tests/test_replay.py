@@ -385,9 +385,34 @@ def test_a_token_is_removed_from_every_place_in_an_address(path, clean):
 def test_only_a_sure_token_is_removed_from_the_path(web):
     # Without the name in it, this address would be closed, and then the leak would stay hidden.
     web.pages["/users/jane-austen/notes"] = f"mine {CANARY}"
-    for name in ("user", "author", "theme"):
+    names = ("user", "author", "theme", "auth_user", "session_user", "sess_name", "auth_email")
+    for name in (*names, "authenticated_user"):
         page = get("/users/jane-austen/notes", ("Cookie", f"{name}=jane-austen"))
         assert verdicts(check(web, [page])) == {page.path: Verdict.CONFIRMED}
+
+
+@pytest.mark.parametrize(
+    ("value", "path"),
+    [
+        ("unlatched", f"/n/unlatched/{CANARY}"),  # the name of our account is in our text too
+        ("unlatched", "/notes?owner=unlatched"),
+        ("Robin-Tester", "/n/robin-tester/Robin-Tester"),
+        ("robin%40example.com", "/n/robin@example.com/1"),
+    ],
+)
+@pytest.mark.parametrize("header", ["Cookie", "Authorization"])
+def test_our_own_name_in_a_login_does_not_hide_a_leak(web, header, value, path):
+    login = f"auth={value}" if header == "Cookie" else f"Bearer {value}"
+    web.pages[path] = f"mine {CANARY}"
+    names = ["robin-tester", "robin@example.com"]
+    report = check(web, [get(path, (header, login))], names=names)
+    assert verdicts(report) == {path: Verdict.CONFIRMED}
+    # The same for the folder of a file.
+    web.pages["/up/unlatched/"] = listing(f"{CANARY}.txt")
+    recorded = {BEFORE: [], ALICE: [get(f"/up/unlatched/{CANARY}.txt", (header, "auth=unlatched"))]}
+    replayer = Replayer(web.url, SECRET, pause=0)
+    folders = check_listings(replayer, recorded, canary=CANARY, names=names)
+    assert [result.path for result in folders.results] == ["/up/unlatched/"]
 
 
 @pytest.mark.parametrize(

@@ -82,8 +82,11 @@ CREDENTIAL_PARAMETERS = re.compile(
     r"|auth(orization)?|(j|php)?sess(ion)?[_-]?(id)?|sid|password|passwd|passphrase|pass|pwd|pw|secret",
     re.IGNORECASE,
 )
-# The names of cookies that say who is logged in, such as `connect.sid`. Not `author`.
-SESSION_COOKIE = re.compile(r"sess|(?<![a-z])sid(?![a-z])|jwt|auth(?!or(?!i))", re.IGNORECASE)
+# The names of cookies with a session, such as `connect.sid`. Not `author`, and not `auth_user`,
+# because that one has a name in it.
+SESSION_COOKIE = re.compile(
+    r"^(?!.*(user|name|mail)).*(sess|(?<![a-z])sid(?![a-z])|jwt|auth(?!or(?!i)))", re.IGNORECASE
+)
 SIGNATURE = re.compile(r"(x[_-]?)?sig(nature)?", re.IGNORECASE)
 # The ones that the automatic browser makes up, also for the second account.
 OUR_PASSWORD = re.compile(r"Unlatched-[0-9a-f]{12}-\d")
@@ -480,9 +483,14 @@ def without_login(exchange: Exchange, before: list[Exchange]) -> list[tuple[str,
 
 
 class Session:
-    """The newest cookies and token of one account. Many apps replace them all the time."""
+    """The newest cookies and token of one account. Many apps replace them all the time.
 
-    def __init__(self, exchanges: list[Exchange]):
+    `ours` has our test text and the names of the account. Those are never a secret, and without
+    them in an address it would be another page.
+    """
+
+    def __init__(self, exchanges: list[Exchange], ours: Iterable[str] = ()):
+        self.ours = [text.lower() for text in ours]
         self.cookies: dict[str, str] = {}
         self.authorization: str | None = None
         for exchange in exchanges:
@@ -518,7 +526,8 @@ class Session:
     def secrets(self) -> set[str]:
         token = (self.authorization or "").rpartition(" ")[2]
         # Short values, such as `theme=1`, are not secrets and could be in any address.
-        return {unquote(v) for v in [*self.cookies.values(), token] if len(v) > 7}
+        values = {unquote(v) for v in [*self.cookies.values(), token] if len(v) > 7}
+        return {v for v in values if not any(v.lower() in text for text in self.ours)}
 
     @property
     def tokens(self) -> set[str]:
@@ -608,10 +617,12 @@ def check_logged_out(
     started: float,
     setup_code: str = "",
     passwords: Iterable[str] = (),
+    names: Iterable[str] = (),
 ) -> LoggedOutCheck:
     """Request every page that was opened while logged in once more, with and without a login.
 
-    A stranger doesn't know the setup code or the passwords, so those count as credentials.
+    A stranger doesn't know the setup code or the passwords, so those count as credentials. But the
+    `names` of our account in the app are no secret.
     """
     before = before_login(recorded)
     public = {e.path for e in _opened(before)}
@@ -624,7 +635,7 @@ def check_logged_out(
         for phase, exchanges in recorded.items():
             if phase.account is None:
                 continue
-            session = Session(exchanges)
+            session = Session(exchanges, [canary, *names])
             leads_to = {_page(e.path): _leads_to(e) for e in exchanges}
             private = []
             for exchange in replayer.limit.each(_unique_pages(exchanges, report.skipped)):
@@ -980,7 +991,9 @@ class ListingCheck:
     closed: list[str] = field(default_factory=list)
 
 
-def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> ListingCheck:
+def check_listings(
+    replayer: Replayer, recorded: Recorded, *, canary: str, names: Iterable[str] = ()
+) -> ListingCheck:
     """Request the folders above every recorded file, without a login."""
     before = before_login(recorded)
     check = ListingCheck()
@@ -994,15 +1007,15 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
                 if e.method == "GET" and "." in e.path.partition("?")[0].rpartition("/")[2]
             ]
             # The app may have given our file another name. It is still ours if it has the canary.
-            names, uploads = [canary], []
+            shown, uploads = [canary], []
             for file in files:
                 name = unquote(file.path.partition("?")[0].rpartition("/")[2])
                 if file.canary_received:
-                    names.append(name)
+                    shown.append(name)
                 if canary in name:
                     uploads.append(name)
             opened = {e.path.partition("?")[0] for e in exchanges}
-            session = Session(exchanges)
+            session = Session(exchanges, [canary, *names])
             folders = {
                 folder: file
                 for file in files
@@ -1025,7 +1038,7 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
                 if not is_listing(answer) and (skip or not has_upload):
                     check.closed.append(folder)
                     continue
-                ours = next((name for name in names if contains(answer, name)), None)
+                ours = next((name for name in shown if contains(answer, name)), None)
                 verdict = Verdict.CONFIRMED if ours else Verdict.REVIEW
                 # Without spaces and new lines, a name can't look like a sentence of ours.
                 reason = "shows a list of files"

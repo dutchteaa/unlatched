@@ -460,11 +460,12 @@ class _Test:
                 started=started,
                 setup_code=code,
                 passwords=passwords,
+                names=visitor.names,
             )
             limit = replayer.limit
             if limit.error and not logged_out.results:
                 raise limit.error
-            listings = check_listings(replayer, recorded, canary=self.canary)
+            listings = check_listings(replayer, recorded, canary=self.canary, names=visitor.names)
             well_known = check_well_known(replayer, recorded, self.parts.others)
             # Now and at the end, because some apps forget it after a few minutes.
             check_not_banned(replayer, logged_out)
