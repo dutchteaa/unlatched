@@ -323,7 +323,7 @@ def build_sandbox(
         }
     )
     env_files = {Path(p).resolve() for paths in env_file_paths(project).values() for p in paths}
-    mounts = _Mounts(sandbox, compose_dir.resolve(), run_dir, env_files, labels)
+    mounts = _Mounts(sandbox, compose_dir, run_dir, env_files, labels)
 
     built_images = built or {}
     for name, original in project["services"].items():
@@ -485,7 +485,8 @@ class _Mounts:
 
     def __init__(self, sandbox, compose_dir, run_dir, env_files, labels):
         self.sandbox = sandbox
-        self.compose_dir = compose_dir
+        self.given_dir = compose_dir  # as Compose writes it, so it can have a link in it
+        self.compose_dir = compose_dir.resolve()
         self.run_dir = run_dir
         self.env_files = env_files
         self.labels = labels
@@ -531,6 +532,12 @@ class _Mounts:
             return "it is not a regular file"
         if real.stat().st_size > MAX_FILE_SIZE:
             return "it is larger than 1 MB"
+        # Such as a key in `.ssh`, if the compose file is in the home folder of the user.
+        parts = real.relative_to(self.compose_dir).parts
+        if source.is_relative_to(self.given_dir):
+            parts += source.relative_to(self.given_dir).parts
+        if any(part.startswith(".") for part in parts):
+            return "a name that starts with a dot is often private"
         return None
 
     def _copy(self, service: str, source: Path, mount: dict) -> dict:

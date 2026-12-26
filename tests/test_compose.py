@@ -767,6 +767,39 @@ def test_a_file_that_only_looks_like_an_env_file_is_copied(build, folder, name):
     assert len(build({"volumes": [bind(folder / name)]}).copies) == 1
 
 
+@pytest.mark.parametrize("name", [".ssh/id_ed25519", ".netrc", "conf/.docker/config.json"])
+def test_a_hidden_file_is_never_copied(build, folder, name):
+    # People also keep a compose file in their home folder, next to their keys.
+    (folder / name).parent.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text("private")
+    sandbox = build({"volumes": [bind(folder / name)]})
+    assert_replaced_by_an_empty_volume(sandbox)
+    assert "starts with a dot" in change(sandbox, "volumes").what
+    # A link from or to it doesn't help.
+    (folder / "app.conf").symlink_to(name)
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "app.conf")]}))
+
+
+def test_a_hidden_link_to_a_folder_is_hidden_too(build, folder):
+    (folder / "vault").mkdir()
+    (folder / "vault" / "key").write_text("private")
+    (folder / ".keys").symlink_to("vault")
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / ".keys" / "key")]}))
+
+
+def test_a_dot_above_the_compose_folder_does_not_count(tmp_path):
+    # Such as an app in ~/.apps/wiki.
+    folder = tmp_path / ".apps" / "wiki"
+    (folder / "conf.d").mkdir(parents=True)
+    (folder / "conf.d" / "app.v1.conf").write_text("x")
+    (tmp_path / "link").symlink_to(".apps/wiki")
+    for place in (folder, tmp_path / "link"):
+        mount = bind(place / "conf.d" / "app.v1.conf")
+        project = {"services": {"web": {"image": "a", "volumes": [mount]}}}
+        found = build_sandbox(project, compose_dir=place, run_id=RUN, run_dir=tmp_path / "run")
+        assert len(found.copies) == 1
+
+
 def test_an_env_file_behind_a_harmless_name_is_never_copied(build, folder):
     (folder / ".env").write_text("SECRET=1")
     (folder / "settings.conf").symlink_to(".env")
