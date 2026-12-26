@@ -3688,6 +3688,8 @@ def other(
         login_page=login_page,
         create_account=lambda: how,
         app_failed=False,
+        too_many=False,
+        judged=True,
         unclear=False,
         saw_captcha=saw_captcha,
         go_to_login=lambda: bool(login_page),
@@ -3893,6 +3895,219 @@ def test_an_app_that_fails_did_not_refuse_a_second_account():
     assert answer["no_sign_up"] == "not tested: the app answered with an error"
     answer = visitor_with(failing(other(), False)).second_account()
     assert answer["no_sign_up"] == "could not create a second account"
+
+
+def test_an_app_with_too_many_requests_is_not_an_app_with_an_error():
+    guest = failing(other(), True, True)
+    guest.too_many = True
+    answer = visitor_with(guest).stranger()
+    assert answer["no_login"] == "not tested: the app said that there were too many requests"
+    guest = failing(other(), True)
+    guest.too_many = True
+    answer = visitor_with(guest).second_account()
+    assert answer["no_sign_up"] == "not tested: the app said that there were too many requests"
+
+
+def test_only_logins_that_the_app_judged_count():
+    guest = other()
+
+    def log_in(user, password):
+        guest.judged = password == "changeme"
+
+    guest.log_in = log_in
+    answer = visitor_with(guest).stranger()
+    assert (answer["tried"], answer["no_login"]) == (1, "")
+    # It looked at none of them, and that is not the same as refusing them.
+    guest = other()
+    guest.log_in = lambda *_: setattr(guest, "judged", False)
+    answer = visitor_with(guest).stranger()
+    assert answer["tried"] == 0
+    assert answer["no_login"] == f"not tested: {UNCLEAR} a well-known login works"
+
+
+class LoginPage(FakePages):
+    """A login page. `answers`: the status and the headers for each time that we send the form."""
+
+    def __init__(self, *answers, field=None):
+        super().__init__()
+        self.answers, self.waits, self.sent_logins = list(answers), [], []
+        self.user_field = field or {"kind": "text", "name": "username"}
+        self.page.wait_for_timeout = lambda milliseconds: self.waits.append(milliseconds / 1000)
+        self.places, self.asked, self.patience = {self.base}, set(), 60
+        self.taken, self.deadline = set(), float("inf")
+
+    def fields(self, root=None):
+        info = {"visible": True, "value": "", "empty": True, "search": False}
+        yield info | self.user_field, None
+        yield info | {"kind": "password", "name": "password"}, None
+
+    def fill(self, root, text, user=None, password=None):
+        self.typed.append((user, password))
+
+    def send(self, root, sign_up=False):
+        status, after = self.answers.pop(0)
+        self.sent_logins.append(self.typed[-1])
+        if status:
+            self.wrote = True
+            self.gets("/login", status, after, self.body.format(*self.typed[-1]))
+        for path, other in self.also:
+            self.gets(path, other, "2", '{"page":"/admin","role":"admin"}')
+        return True
+
+    def gets(self, path, status, after, body):
+        answer = answer_to("POST", status, {"retry-after": after} if after else {})
+        answer.request.url, answer.request.headers = self.base + path, {}
+        answer.request.post_data_buffer = body.encode()
+        self.on_response(answer)
+
+    def got_in(self):
+        return bool(self.sent_logins) and not self.answers and self.gets_in
+
+    gets_in = False
+    body = "username={}&password={}"  # how the page sends the login
+    also = ()  # other things that the page sends right after it
+
+
+EMAIL = {"kind": "email", "name": "email"}
+
+
+@pytest.mark.parametrize(
+    ("status", "field", "user", "judged"),
+    [
+        (401, None, "admin", True),
+        (403, None, "admin", True),
+        (200, None, "admin", True),  # a page that says "wrong password"
+        (303, None, "admin", True),
+        (0, None, "admin", False),  # the browser itself did not want to send it
+        (400, None, "admin", False),  # this can be about its shape
+        (422, None, "admin", False),
+        # Only for email addresses, so the app may never have looked at the password.
+        (303, EMAIL, "admin", False),
+        (200, {"kind": "text", "name": "loginEmail E-mail"}, "admin", False),
+        (303, EMAIL, "admin@example.com", True),
+        (200, {"kind": "text", "name": "login Username or email"}, "admin", True),
+        (401, EMAIL, "admin", True),  # but this one clearly did
+    ],
+)
+def test_a_login_is_judged_by_what_the_app_did_with_it(status, field, user, judged):
+    visitor = LoginPage((status, ""), field=field)
+    assert not visitor.log_in(user, "admin")
+    assert visitor.judged is judged
+
+
+@pytest.mark.parametrize(
+    ("answers", "waits", "too_many"),
+    [
+        ([(429, "27"), (401, "")], [27], False),
+        ([(429, ""), (401, "")], [1], False),
+        ([(429, "27"), (429, "27")], [27], True),  # only once more
+        ([(429, "3600")], [], True),  # waiting for a part of the time is of no use
+        ([(401, "")], [], False),
+        ([(500, "")], [], False),
+    ],
+)
+def test_a_login_waits_until_the_app_wants_to_look_at_it(answers, waits, too_many):
+    failed = answers[-1][0] in (429, 500)
+    visitor = LoginPage(*answers)
+    assert not visitor.log_in("admin", "admin")
+    assert visitor.waits == waits
+    assert visitor.sent_logins == [("admin", "admin")] * len(answers)
+    assert (visitor.app_failed, visitor.app_failed and visitor.too_many) == (failed, too_many)
+    assert visitor.judged is (not failed)
+
+
+def test_a_login_that_works_after_waiting_is_found():
+    visitor = LoginPage((429, "5"), (303, ""))
+    visitor.gets_in = True
+    assert visitor.log_in("admin", "admin")
+
+
+HASHED = "login=21232f297a57a5a743894a0e4a801fc3"  # then we can't see that it has our login
+
+
+@pytest.mark.parametrize("body", [LoginPage.body, HASHED])
+def test_a_login_that_works_is_found_if_something_else_is_too_busy(body):
+    # Such as a start page that sends statistics.
+    visitor = LoginPage((303, ""))
+    visitor.gets_in, visitor.also, visitor.body = True, [("/api/stats", 429)], body
+    # Whoever is in finds no login page anymore.
+    visitor.go_to_login = lambda: not visitor.sent_logins
+    assert visitor.log_in("admin", "admin")
+    assert visitor.waits == []
+
+
+def test_a_login_that_we_can_not_see_is_tried_again_only_if_we_are_out():
+    visitor = LoginPage((429, "5"), (401, ""))
+    visitor.body = HASHED
+    assert not visitor.log_in("admin", "admin")
+    assert visitor.waits == [5]
+    assert visitor.judged
+
+
+@pytest.mark.parametrize(
+    ("status", "also", "body", "judged"),
+    [
+        # Many pages ask for a new token first, and that says nothing about our login.
+        (422, 401, LoginPage.body, False),
+        (422, 401, '{{"user":"{}","password":"{}"}}', False),
+        (422, 401, '{{"variables":{{"input":["{}","{}"]}}}}', False),
+        (422, 401, HASHED, False),
+        (401, 422, LoginPage.body, True),
+        (401, 429, LoginPage.body, True),
+        (401, 500, LoginPage.body, True),
+        # Without the login itself, we don't know which one this was about.
+        (200, 500, HASHED, False),
+        (401, 401, HASHED, True),
+    ],
+)
+def test_only_the_answer_to_the_login_itself_judges_it(status, also, body, judged):
+    visitor = LoginPage((status, ""))
+    visitor.also, visitor.body = [("/api/token/refresh", also)], body
+    assert not visitor.log_in("admin", "admin")
+    assert visitor.judged is judged
+    assert visitor.app_failed is (not judged and also == 500)
+    assert visitor.waits == []
+
+
+@pytest.mark.parametrize(
+    ("address", "body", "headers", "found"),
+    [
+        ("/login", b"username=me&password=a+b%26c", {}, True),
+        ("/login", b'{"a":{"b":["me","a b&c"]}}', {}, True),
+        ("/login", b"--x\r\n\r\nme\r\n--x\r\n\r\na b&c\r\n--x--", {}, True),
+        ("/login?u=me&p=a%20b%26c", None, {}, True),
+        ("/session", None, {"authorization": "Basic bWU6YSBiJmM="}, True),
+        ("/login", b"username=me&password=other", {}, False),
+        ("/login", b"username=you&password=a+b%26c", {}, False),
+        ("/login", None, {"authorization": "Basic ?"}, False),
+        ("/login", b"[" * 50_000, {}, False),
+    ],
+)
+def test_the_request_with_the_login_is_recognised(address, body, headers, found):
+    request = SimpleNamespace(url=f"http://a{address}", post_data_buffer=body, headers=headers)
+    assert browser.has_login(request, "me", "a b&c") is found
+    assert not browser.has_login(request, "a b&c", "a b&c")
+
+
+def test_a_sign_up_waits_until_the_app_wants_to_look_at_it():
+    visitor = LoginPage((429, "5"), (303, ""))
+    opened = []
+    visitor.go_to_sign_up = lambda: opened.append(1) or True
+    visitor.has_captcha = lambda: False
+    visitor.setup_code, visitor.user = "", "guest"
+    visitor.look = lambda _: (visitor.page.url, len(visitor.sent_logins))
+    visitor.lines = list
+    visitor.fill_and_send = lambda root: visitor.fill(root, "guest") or visitor.send(root)
+    visitor.is_sign_up, visitor.time_left = (lambda: False), (lambda: True)
+    visitor.find = lambda *_, **__: None
+    visitor.let_in = lambda **_: visitor.got_in()
+    visitor.gets_in = True
+    assert visitor.sign_up()
+    assert (visitor.waits, len(opened), visitor.app_failed) == ([5], 2, False)
+    # It worked, and only something else is too busy. Then a second time could end our session.
+    visitor.answers, visitor.also, opened[:] = [(303, "")], [("/api/stats", 429)], []
+    assert visitor.sign_up()
+    assert (visitor.waits, len(opened)) == ([5], 1)
 
 
 @pytest.mark.parametrize(
@@ -4295,6 +4510,12 @@ def test_files_that_the_app_refused_were_not_uploaded(crowded):
 @pytest.mark.docker
 def test_a_logout_that_is_only_in_a_menu_is_found(crowded):
     assert "the old session stopped working" in crowded.logout
+
+
+@pytest.mark.docker
+def test_logins_that_are_no_email_address_were_not_judged(crowded):
+    # It only looked at the password of `admin@example.com`.
+    assert crowded.logins == "none of the 1 we tried works"
 
 
 @pytest.mark.docker

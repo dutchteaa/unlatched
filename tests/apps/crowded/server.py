@@ -75,6 +75,8 @@ class Handler(BaseHTTPRequestHandler):
             self.enter(url.path, form.get("email", ""), form.get("password", ""))
         elif self.session() not in SESSIONS:
             self.answer("<h1>Log in first</h1>", status=401)
+        elif url.path == "/visits":
+            self.answer("Not so fast", status=429)
         elif url.path == "/upload":
             self.upload(body)
         else:
@@ -139,7 +141,9 @@ class Handler(BaseHTTPRequestHandler):
             body += link("Next month", page=name, month=month)
             body += "".join(link(f"By {sort}", page=name, sort=sort) for sort in ("name", "date"))
         more = "<p>Everything that you have to remember, in one place.</p>" * 5
-        return f"{pages}{new}{account}{body}{more}<div id=dialog></div>"
+        # The app only wants to count a few visits, and that has nothing to do with the login.
+        count = "<script>fetch('/visits', {method: 'POST', body: 'one more'})</script>"
+        return f"{pages}{new}{account}{body}{more}<div id=dialog></div>{count}"
 
     def answer(self, page="", status=200, to=None, cookie=None, kind="text/html; charset=utf-8"):
         data = page if isinstance(page, bytes) else f"<title>Memo</title>{STYLE}{page}".encode()

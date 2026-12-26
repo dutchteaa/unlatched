@@ -14,8 +14,9 @@ import socket
 import sys
 import threading
 import time
+from collections import Counter
 from contextlib import suppress
-from urllib.parse import quote, unquote, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 MAX_PLACES = 300  # that we remember of each kind, because a page can ask for endless ones
@@ -285,6 +286,7 @@ FIELDS = "input, textarea, select, [contenteditable=true], [contenteditable='']"
 
 REFUSED = "could not create a second account"
 APP_FAILED = "not tested: the app answered with an error"
+TOO_MANY = "not tested: the app said that there were too many requests"
 UNCLEAR = "the app did not show if"  # and then what we tried
 VERIFY_EMAIL = "the app wants to verify your email address, and no email can arrive in the sandbox"
 CAPTCHA = "the sign-up page has a captcha"
@@ -461,6 +463,47 @@ ARGUMENTS = [
 ]
 
 
+def seconds_to_wait(headers: dict) -> int:
+    """Return how long an app that is too busy wants us to wait."""
+    after = headers.get("retry-after", "")
+    return max(int(after), 1) if after.isdecimal() else 1
+
+
+def only_takes_email(info: dict) -> bool:
+    """Tell if this field is for an email address, and not for a name either."""
+    name = re.sub("login", "", info["name"], flags=re.I)
+    return info["kind"] == "email" or ("mail" in name.lower() and not USER_NAME.search(name))
+
+
+def values_in(request) -> list[str]:
+    """Return every value in a request: in its address, or sent as a form, JSON or a header."""
+    values = [value for _, value in parse_qsl(urlsplit(request.url).query)]
+    kind, _, login = request.headers.get("authorization", "").partition(" ")
+    if kind.lower() == "basic":
+        with suppress(ValueError):
+            values += base64.b64decode(login).decode().split(":", 1)
+    body = (request.post_data_buffer or b"")[:100_000].decode(errors="replace")
+    try:
+        parts = [json.loads(body)]
+    except (ValueError, RecursionError):
+        # Without a name before it, each value is on its own line, as in a form with files.
+        return [*values, *(value for _, value in parse_qsl(body)), *body.splitlines()]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, str):
+            values.append(part)
+        elif isinstance(part, dict | list):
+            parts += part.values() if isinstance(part, dict) else part
+    return values
+
+
+def has_login(request, user: str | None, password: str) -> bool:
+    """Tell if this name and password are in here. Without a name, only look for the password."""
+    values = values_in(request)
+    # With `admin` / `admin`, one of them can be something else, such as a role.
+    return not Counter(filter(None, [user, password])) - Counter(values)
+
+
 def on_http(address: str) -> str:
     """Return the same address without HTTPS."""
     return re.sub(r"^(http|ws)s:", r"\1:", address, flags=re.I)
@@ -556,6 +599,10 @@ def forward_all(address: str, places: list[str], proxy: tuple[str, int]) -> None
             forward(other, proxy)
 
 
+def why_failed(guest) -> str:
+    return TOO_MANY if guest.too_many else APP_FAILED
+
+
 class Visitor:
     def __init__(self, browser, config: dict):
         self.browser = browser
@@ -603,6 +650,14 @@ class Visitor:
     asked_out = False  # True: the page sent a request to log out
     status = 200  # of the last answer to `open`, and 0 if there was none
     app_failed = False  # True: it gave an error instead of a page, or for something that we sent
+    too_many = False  # True: that error was "too many requests"
+    busy = 0  # seconds to wait before we may send the last form again
+    judged = False  # True: the app really looked at the last login
+    password = ""  # of our own account
+    login = None  # the name and password that we are sending now
+    login_statuses = ()  # the answers to the requests with those in it
+    statuses = ()  # the status of everything that the page sent since the last form
+    other_failure = 0  # the status of something else that failed, while we were sending a login
     got_error = False  # True: at least one open() got 0, 429 or 5xx
     got_page = False  # True: at least one open() got a real answer (< 500 and != 429)
     wants_email_verification = False  # True: after submitting, it asked to verify an email
@@ -684,8 +739,18 @@ class Visitor:
                 self.chosen = 0
             elif self.has_our_text(request.post_data_buffer or b""):
                 self.forget_files()
+        is_login = bool(self.login) and has_login(request, *self.login)
+        if is_login:
+            self.login_statuses = (*self.login_statuses, response.status)
+        if wrote:
+            self.statuses = (*self.statuses, response.status)
+            if response.status == 429:
+                self.busy = seconds_to_wait(response.headers)
         if response.status == 429 or response.status >= 500:
-            self.app_failed |= wrote or request.is_navigation_request()
+            if is_login or request.is_navigation_request() or (wrote and not self.login):
+                self.app_failed, self.too_many = True, response.status == 429
+            elif wrote:
+                self.other_failure = response.status
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
             self.on_answer(request)
@@ -785,15 +850,14 @@ class Visitor:
         page = page or self.page
         if page == self.page:
             self.chosen = 0  # a file that was not sent yet is lost now
-        answer, error, failed_before = None, "", self.app_failed
+        answer, error, failed_before = None, "", (self.app_failed, self.too_many)
         try:
             address = urljoin(self.base, address)
             answer = page.goto(address, wait_until="domcontentloaded")
             # Some apps restart after their setup. The proxy answers 502 until they are back. And
             # some allow only so many requests per minute, and can say how long to wait.
             while answer and answer.status in (429, 502, 503):
-                after = answer.headers.get("retry-after", "")
-                seconds = max(int(after), 1) if after.isdecimal() else 1
+                seconds = seconds_to_wait(answer.headers)
                 if seconds > self.patience:
                     break
                 self.patience -= seconds
@@ -805,7 +869,7 @@ class Visitor:
         # Without an error or an answer, this page was already open.
         self.status = 0 if error else answer.status if answer else 200
         if not self.is_down():
-            self.app_failed = failed_before  # it only failed for a moment
+            self.app_failed, self.too_many = failed_before  # it only failed for a moment
         if page == self.page:
             if self.is_down():
                 self.got_error = True
@@ -1617,7 +1681,47 @@ class Visitor:
         """Return the names that our account can have in the app, the most likely one first."""
         return [name for name in dict.fromkeys([self.account, *self.names]) if name]
 
-    def log_in(self, user: str, password: str) -> bool:
+    def send_login(self, root, user: str | None, password: str, sign_up: bool = False):
+        """Send a login or a sign-up, and remember what the app says about that request.
+
+        The page can send other things at the same time, such as statistics. Those say nothing about
+        our login, but we can't always see which request is which: some pages hide the password.
+        """
+        self.wrote, self.busy, self.other_failure = False, 0, 0
+        self.statuses = self.login_statuses = ()
+        self.login = user, password
+        try:
+            self.fill_and_send(root) if sign_up else self.send(root)
+        finally:
+            self.login = None
+        if self.login_statuses:
+            if self.login_statuses[-1] != 429:
+                self.busy = 0
+        elif self.other_failure:
+            self.app_failed, self.too_many = True, self.other_failure == 429
+
+    def may_send_again(self) -> bool:
+        """Wait if the app was too busy to look at the form that we just sent, and said so."""
+        seconds, self.busy = self.busy, 0
+        if not seconds or seconds > self.patience:
+            return False
+        self.patience -= seconds
+        self.page.wait_for_timeout(seconds * 1000)
+        return True
+
+    def was_judged(self, names: list[dict], user: str) -> bool:
+        """Tell if the app compared this login with its accounts, by what happened to the form."""
+        answers = {*(self.login_statuses[-1:] or self.statuses)}
+        if not answers and not self.wrote:
+            return False  # the page did not even send it
+        if {400, 422} & answers:
+            return False  # some apps say this for a wrong password too, but we can't tell
+        if answers and answers <= {401, 403}:
+            return True
+        return "@" in user or not any(only_takes_email(info) for info in names)
+
+    def log_in(self, user: str, password: str, again: bool = False) -> bool:
+        failed_before, self.judged = (self.app_failed, self.too_many), False
         if not self.go_to_login():
             return False
         self.login_page = self.here()
@@ -1626,8 +1730,11 @@ class Visitor:
             # Some apps ask for the name first and the password on the next page.
             before_url, before_lines = self.page.url, self.lines()
             self.fill(root, user, user=user)
-            self.send(root)
+            self.send_login(root, None, user)
             self.wait_for_password()
+            if not self.passwords() and not again and self.may_send_again():
+                self.app_failed, self.too_many = failed_before
+                return self.log_in(user, password, again=True)
             if not self.passwords():
                 self.check_verify_email(before_url, before_lines, login=True)
                 before, self.account = self.account, user
@@ -1638,18 +1745,28 @@ class Visitor:
             root = self.form_with_password()
         asked = self.asks_new_password()
         before_url, before_lines = self.page.url, self.lines()
+        names = [i for i, _ in self.fields(root) if i["visible"] and i["kind"] in ("text", "email")]
         self.fill(root, user, user=user, password=password)
-        self.send(root)
+        self.send_login(root, user, password)
+        # Without JavaScript, a form can also send with GET.
+        self.wrote |= self.page.url != before_url
+        self.judged = not self.app_failed and self.was_judged(names, user)
         # Check before got_in() navigates back to "/".
         self.check_verify_email(before_url, before_lines, login=True)
         # With our own password, this account doesn't need a new one.
         if self.asks_new_password() and not asked and password != self.password:
             return self.change_password(user, password)
         before, self.account = self.account, user  # a menu can have this name
-        if not self.got_in():
-            self.account = before
-            return False
-        return True
+        # Whoever is in can't log in again, so look at that first. Then a login that works is never
+        # lost, also if something else on the page was too busy.
+        busy = self.busy
+        if self.got_in():
+            return True
+        self.account, self.busy = before, busy
+        if not again and self.may_send_again():
+            self.app_failed, self.too_many = failed_before
+            return self.log_in(user, password, again=True)
+        return False
 
     def wait_for_password(self):
         """Some pages take a moment to show this field, for example because it slides in."""
@@ -1796,6 +1913,7 @@ class Visitor:
         self.tried_sign_up = True
         self.sign_up_page = self.here()
         secret = False  # True: the app wanted a password from us, or the code for its setup
+        waited, failed_before = False, (self.app_failed, self.too_many)
         for _ in range(8):  # some apps have a setup with several pages
             secret = secret or bool(self.passwords()) or self.asks_for_our_code()
             if self.has_captcha():
@@ -1805,7 +1923,16 @@ class Visitor:
             before = self.look(self.page), self.page.url
             before_lines = self.lines()
             root = self.form_with_password() if self.passwords() else self.page.locator("body")
-            self.fill_and_send(root)
+            self.send_login(root, None, self.password, sign_up=True)
+            busy = self.busy
+            if busy and not self.login_statuses and self.got_in():
+                break
+            self.busy = busy
+            if not waited and self.may_send_again():
+                waited, (self.app_failed, self.too_many) = True, failed_before
+                if self.go_to_sign_up():
+                    continue
+                break
             self.check_verify_email(before[1], before_lines)
             now = self.look(self.page), self.page.url
             if now == before or not self.time_left():
@@ -2225,7 +2352,7 @@ class Visitor:
             guest.look_around()
         elif guest.sign_up_page:
             # An app that fails did not refuse anything, and "can't tell" is not a "no".
-            answer["no_sign_up"] = APP_FAILED if guest.app_failed else REFUSED
+            answer["no_sign_up"] = why_failed(guest) if guest.app_failed else REFUSED
             if guest.saw_captcha:
                 answer["no_sign_up"] = f"not tested: {CAPTCHA}"
             elif guest.unclear:
@@ -2263,12 +2390,15 @@ class Visitor:
                 if guest.unclear:
                     unclear = unclear or f"not tested: {UNCLEAR} {user} / {password} works"
                 else:
-                    answer["tried"] += not guest.app_failed
+                    answer["tried"] += guest.judged and not guest.app_failed
             if unclear and not answer["login"]:
                 answer["no_login"] = unclear
             elif not answer["tried"]:
-                late = "not tested: it took too long"
-                answer["no_login"] = APP_FAILED if guest.app_failed else late
+                answer["no_login"] = "not tested: it took too long"
+                if guest.app_failed:
+                    answer["no_login"] = why_failed(guest)
+                elif guest.time_left():
+                    answer["no_login"] = f"not tested: {UNCLEAR} a well-known login works"
         answer["login_page"] = guest.login_page or "/"
         guest.context.close()
 
