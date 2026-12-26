@@ -1235,6 +1235,7 @@ def _explain_failure(
     logs = sandbox.app_logs(run_id, only=only)
     person.show(f"\nThe last messages from the app:\n{logs}")
     fits, cause = sandbox.causes_in_log(logs, changes), sandbox.likely_cause(logs, changes)
+    refused = re.findall(r"Error response from daemon: (.+)", error)
     if stopped := only or list(stopped):
         # Another part can have a harmless "not found" in its log. And if this log doesn't say what
         # is wrong, only the power that we took away is still a good guess.
@@ -1242,6 +1243,8 @@ def _explain_failure(
         own = [c for c in changes if c.service in stopped]
         fits = sandbox.causes_in_log(logs, own)
         cause = next(iter([*fits, *(c for c in own if c.host_power)]), None)
+    elif refused:
+        cause = next(iter(fits), None)  # that part never ran, so the first change is no hint
     blank = list(blank_variables)
     # Names such as DEBUG and HOST are normal words in a log, so the line has to say what is wrong.
     wrong = re.compile(
@@ -1261,7 +1264,10 @@ def _explain_failure(
         person.show(f"\nLikely cause: {mount.service}  {mount.key}: {mount.what}")
         person.show("The app has a file there, and Docker can't put our empty folder in its place.")
         person.show("Try it with a copy of your compose file without this mount.")
-    elif named and not fits:
+        return
+    if refused:
+        person.show(f"\nDocker refused to start it: {one_line(refused[-1])}")
+    if named and not fits:
         person.show(
             f"\nLikely cause: variables without a value ({', '.join(named)}). "
             "Pass test values with --env-file."

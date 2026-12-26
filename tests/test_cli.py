@@ -790,6 +790,16 @@ def test_the_user_chooses_when_the_entry_is_unclear(compose_file):
 
 
 @pytest.mark.docker
+def test_a_user_that_does_not_exist_is_the_only_cause(compose_file):
+    web = {**python(SERVE), "user": "nobody-here", "volumes": ["./data:/data"], "expose": ["80"]}
+    person = FakePerson()
+    with pytest.raises(sandbox.SandboxError, match="did not start"):
+        run_app(compose_file({"web": web}), person, MANUAL)
+    assert "Docker refused to start it: unable to find user nobody-here" in person.screen
+    assert "Likely cause" not in person.screen
+
+
+@pytest.mark.docker
 def test_a_folder_in_the_home_folder_is_shown_as_the_user_wrote_it(compose_file):
     # Compose gets a home folder of ours, and nobody knows that one.
     volumes = ["~/.app:/data", "${HOME}/other:/other", "/srv/app:/srv"]

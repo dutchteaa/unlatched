@@ -707,6 +707,27 @@ def test_a_power_that_we_took_from_the_part_that_stopped_is_still_named(monkeypa
     assert "Likely cause" not in stopped_with(monkeypatch, logs, [WEB_SOCKET], ["db"])
 
 
+def test_what_docker_itself_refuses_is_shown_without_a_guess(monkeypatch):
+    # The app never ran, so none of our changes is more likely than another.
+    error = (
+        "The app did not start:\n Container unlatched-0123456789ab-web-1 Starting\n"
+        "Error response from daemon: unable to find user uid: no matching entries in passwd file"
+    )
+    logs, env_file = {"web": "", "db": "ready"}, ("web", "env_file", "not read: .env")
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME, WEB_SOCKET], [], error=error)
+    assert "Docker refused to start it: unable to find user uid: no matching entries" in screen
+    assert "Likely cause" not in screen
+    # A user such as `${UID}` can be one of these.
+    screen = stopped_with(
+        monkeypatch, logs, [WEB_VOLUME, env_file], [], error=error, blank_variables=["UID"]
+    )
+    assert "These variables have no value: UID." in screen
+    assert "did not get the values of its env_file" in screen
+    # Without such an error, the app ran. Then the first warning is still a hint.
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME], [], error="The app did not answer.")
+    assert "Likely cause: web  volumes" in screen and "refused" not in screen
+
+
 def test_missing_values_are_still_named_if_the_log_does_not_say_why(monkeypatch):
     logs, env_file = {"web": "stopping"}, ("db", "env_file", "not read: .env")
     screen = stopped_with(monkeypatch, logs, [WEB_VOLUME, env_file], ["web"])
