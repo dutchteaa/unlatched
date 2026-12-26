@@ -69,6 +69,19 @@ def test_a_page_that_is_the_same_for_everyone_is_fine(web):
     assert result.tested == 1
 
 
+def test_an_error_page_with_the_name_from_the_address_is_fine(web):
+    path = f"/me/{CANARY}/settings"
+    web.pages[path] = page(f"settings of {CANARY}", (404, {}, f"<h1>me / {CANARY}</h1> not found"))
+    result = run(web, path)
+    assert (result.results, result.closed, result.tested) == ([], [path], 1)
+
+
+def test_the_page_itself_with_the_status_of_an_error_is_found(web):
+    path = f"/me/{CANARY}/settings"
+    web.pages[path] = page(f"settings of {CANARY}", (403, {}, f"settings of {CANARY}"))
+    assert verdicts(run(web, path)) == {path: Verdict.CONFIRMED}
+
+
 def test_a_file_that_opens_under_every_name_is_found(web):
     file = page(f"my notes {CANARY}", f"my notes {CANARY}")
     web.default = lambda request: file(request) if "/12/" in request.path else (404, {}, "gone")

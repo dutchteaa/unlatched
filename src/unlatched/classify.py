@@ -2,7 +2,7 @@
 
 import html
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.utils import parsedate_to_datetime
 from enum import Enum
 from urllib.parse import quote, unquote
@@ -10,7 +10,7 @@ from urllib.parse import quote, unquote
 from unlatched.record import split_address
 
 REDIRECTS = (301, 302, 303, 307, 308)
-REFUSALS = (401, 403, 404)
+REFUSALS = (401, 403, 404, 410)
 
 
 class Verdict(Enum):
@@ -77,7 +77,7 @@ def classify(
     if anonymous.status == 429:
         return Classified(Verdict.SKIPPED, "the app said there were too many requests")
     if contains(anonymous, canary) and echoes is not None:
-        if not (echoes and same_page(anonymous, echoes, also_ignore=[canary])):
+        if not (echoes and only_repeats(anonymous, echoes, canary, control)):
             return Classified(Verdict.CONFIRMED, f"the answer contains {canary}")
     refused = anonymous.status in REFUSALS or anonymous.status in REDIRECTS
     not_sure = echoes is None and contains(anonymous, canary)
@@ -115,6 +115,23 @@ def says_nothing(answer: Answer | None) -> bool:
 
 def contains(answer: Answer, canary: str) -> bool:
     return canary.lower() in answer.text.lower()
+
+
+def only_repeats(
+    answer: Answer, echoes: list[Answer], canary: str, control: Answer | None = None
+) -> bool:
+    """Tell if our text is in this answer only because it is in the address.
+
+    `echoes` has the answers for made-up names, and our real text is not in those. `control` is the
+    page with a login.
+    """
+    if same_page(answer, echoes, also_ignore=[canary]):
+        return True
+    # "Not found" can have the name of a project at the top, but only if that project exists. An app
+    # can also give the wrong status to the page itself or to a file, and then it is a leak.
+    is_page = control and same_page(replace(answer, status=control.status), [control])
+    is_file = answer.header("Content-Disposition")
+    return answer.status in REFUSALS and not is_page and not is_file
 
 
 # --- The same page ----------------------------------------------------------

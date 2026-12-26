@@ -35,6 +35,7 @@ from unlatched.classify import (
     classify,
     contains,
     is_listing,
+    only_repeats,
     same_page,
     says_nothing,
 )
@@ -1032,11 +1033,13 @@ def _shows_canary(
     canary: str,
     for_visitors: list[list[Answer]],
     leave: tuple | None = None,
+    control: Answer | None = None,
 ) -> bool | None:
     """Tell if our text is in this answer, and not only because it repeats the address.
 
-    With `leave`, this is the page behind a redirect of `path`, see `_echoes`. Return None if this
-    answer says nothing. That is not the same as a page that is closed.
+    With `leave`, this is the page behind a redirect of `path`, see `_echoes`. `control` is the same
+    page as its owner sees it. Return None if this answer says nothing. That is not the same as a
+    page that is closed.
     """
     if answer is None or answer.status == 429:
         return None
@@ -1046,7 +1049,7 @@ def _shows_canary(
         echoes = _echoes(replayer, path, headers, answer, canary, for_visitors, leave)
         if echoes is None:
             return None
-        if not (echoes and same_page(answer, echoes, also_ignore=[canary])):
+        if not (echoes and only_repeats(answer, echoes, canary, control)):
             return True
     if answer.unreadable:
         replayer.limit.missed(UNREADABLE)
@@ -1380,7 +1383,7 @@ def check_other_account(
                 session.learn(answer.headers)
             asked = replayer, page.path, headers, answer, canary
             closed = _only_asks_for_login(*asked, first.visitor_paths)
-            shown = False if closed else _shows_canary(*asked, first.login_pages)
+            shown = False if closed else _shows_canary(*asked, first.login_pages, control=control)
             if shown is None:
                 silent = True
                 continue

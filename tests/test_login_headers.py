@@ -148,6 +148,19 @@ def test_a_page_that_only_repeats_the_address_is_nothing(web):
     assert run(web, path).user is None
 
 
+def test_an_error_page_with_the_name_from_the_address_is_nothing(web):
+    path = f"/me/{CANARY}/settings"
+
+    def settings(request):
+        if "Remote-User" in request.headers:
+            return 404, {}, f"<h1>me / {CANARY}</h1> not found"
+        return private(NOTE)(request)
+
+    web.pages[path] = settings
+    result = run(web, path)
+    assert (result.user, result.place, result.tried) == (None, None, 1)
+
+
 def test_a_redirect_that_only_repeats_the_address_is_a_closed_page(web):
     path = f"/notes/{CANARY}"  # with another name, the answer is 404
     page = private(NOTE, sent("Remote-User", "owner"))

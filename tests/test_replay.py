@@ -645,6 +645,59 @@ def test_an_error_page_that_repeats_the_canary_is_not_a_leak(web):
     assert verdicts(report) == {f"/files/{CANARY}.txt": Verdict.PROTECTED}
 
 
+# --- An error page with the name of our project on it -------------------------
+
+SETTINGS = f"/me/{CANARY}/settings"
+SAYS_NO = [401, 403, 404, 410]
+
+
+def project(answer, other=None):
+    """Settings that only we can open. A stranger gets `answer`, and `other` for another name."""
+
+    def app(request):
+        if "Cookie" in request.headers:
+            return f"settings of {CANARY}"
+        real = f"/{CANARY}" in request.path or not other
+        return answer if real else other
+
+    return app
+
+
+@pytest.mark.parametrize("status", SAYS_NO)
+def test_an_error_page_with_the_name_from_the_address_is_not_a_leak(web, status):
+    # The name is only there if the project exists, so a made-up name gets another page.
+    named = status, {}, f"<h1>me / {CANARY}</h1><p>No such page</p>"
+    web.default = project(named, other=(status, {}, "<p>No such page</p>"))
+    assert verdicts(check(web, [get(SETTINGS, COOKIE)])) == {SETTINGS: Verdict.PROTECTED}
+
+
+@pytest.mark.parametrize("status", SAYS_NO)
+@pytest.mark.parametrize(
+    ("path", "headers", "body"),
+    [
+        ("/me/7/settings", {}, f"<h1>me / {CANARY}</h1><p>No such page</p>"),
+        (SETTINGS, {}, f"settings of {CANARY}"),
+        (SETTINGS, {"Content-Disposition": "attachment"}, f"all my notes: {CANARY}"),
+    ],
+    ids=["not in the address", "the page itself", "a download"],
+)
+def test_our_text_on_an_error_page_can_still_be_a_leak(web, path, headers, body, status):
+    web.pages[path] = project((status, headers, body))
+    assert verdicts(check(web, [get(path, COOKIE)])) == {path: Verdict.CONFIRMED}
+
+
+def test_a_broken_page_with_our_text_is_still_a_leak(web):
+    web.pages[SETTINGS] = project((500, {}, f"error while reading {CANARY}"))
+    assert verdicts(check(web, [get(SETTINGS, COOKIE)])) == {SETTINGS: Verdict.CONFIRMED}
+
+
+def test_an_error_page_that_shows_our_text_for_every_name_is_a_leak(web):
+    # Such as a list of the newest notes below "not found". Nobody repeated a name here.
+    listed = project((404, {}, f"<p>No such page</p><li>{CANARY}</li>"))
+    web.default = lambda r: listed(r) if r.path.startswith("/me/") else (404, {}, "")
+    assert verdicts(check(web, [get(SETTINGS, COOKIE)])) == {SETTINGS: Verdict.CONFIRMED}
+
+
 # --- A file that is open under every name ------------------------------------
 
 EVERY_NAME = f"/files/12/{CANARY}.txt"
