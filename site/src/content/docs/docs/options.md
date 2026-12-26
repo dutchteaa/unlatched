@@ -29,6 +29,8 @@ Use the app yourself, in your own browser. unlatched tells you what to do in thr
 
 Unlike the automatic browser, your own browser can still reach the internet and other servers on your network. unlatched blocks redirects that lead out of the sandbox, but a page can still send your browser elsewhere through a script or a link, so use `--manual` only for an app you would also open normally.
 
+Type the address in yourself, because unlatched refuses a link from another website. Other programs on the same computer can open the app too, and [that can change the result](../limits/#in-your-own-browser).
+
 ```bash
 unlatched docker-compose.yml --manual
 ```
@@ -55,7 +57,7 @@ A file with test values, if the compose file needs variables or an `env_file`. u
 unlatched docker-compose.yml --env-file test.env
 ```
 
-**Never use your real `.env`.** Make up new values.
+**Never use your real `.env`.** Make up new values. unlatched refuses the `.env` next to your compose file, and one in a folder above it.
 
 ## Before and after
 
@@ -69,7 +71,7 @@ unlatched docker-compose.yml --yes
 
 ### `--keep`
 
-Leave the app running after the report, so you can try the `curl` commands. Remove it with `unlatched clean`. If the proxy of the sandbox stopped during the test, the app can't be opened anymore and is still removed.
+Leave the app running after the report, so you can try the `curl` commands. Remove it with `unlatched clean`. Until then, every program on your computer can open the app. If the proxy of the sandbox stopped during the test, the app can't be opened anymore and is still removed.
 
 ```bash
 unlatched docker-compose.yml --keep

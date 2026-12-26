@@ -115,6 +115,8 @@ Does it say **the test is not complete**? Something stopped part of the test fro
 - **The time was up, or the browser stopped:** the app was too slow or too big, or the browser ran into a problem. Use [`--manual`](../options/#--manual) and open the pages you care about yourself.
 - **The proxy stopped, or the recording grew too large:** open fewer pages with [`--manual`](../options/#--manual), or test again.
 - **The app stopped answering, or started to refuse everything:** the app quit, kept answering with errors, or blocked the test (for example after the wrong logins). Try again, or use [`--manual`](../options/#--manual).
+- **There was not enough memory:** the answers of the app were too large. Close other programs, or test on a computer with more memory.
+- **The notes of our own proxy or DNS server were changed:** a normal app doesn't do that. Be careful with this app, and don't trust the result.
 - **Some pages are packed in a way that unlatched can't open:** unlatched can't read those answers to see what is in them.
 - **Pages tried to load a full `https://` address of the app, or the address of a container:** the report names up to three addresses. Look in the app's settings to see if it should use another address (pages normally can't reach a container by its internal name in your own browser either).
 
@@ -122,7 +124,9 @@ Does it say **the automatic browser stopped clicking around**? It ran out of tim
 
 If more was skipped than tested, the report warns you. It also warns you if the app uses live connections and at most 2 private pages were found. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses (right in the result line when nothing was found), which other web ports were not tested, and which ports are not a web page (such as databases or UDP ports). To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
-Does it say **the app did not show if admin / admin works**? After that login, the app showed nothing that proves if it worked or not. So it isn't a finding, but you can't rule it out either: try that login yourself. The report can say the same about a second account. When nothing was found, this is right in the result line too, and it doesn't change the exit code. The result line also says when our test text could not be saved in the app (without it, a leak can only show up as something to review).
+Does it say **the app did not show if admin / admin works**? After that login, the app showed nothing that proves if it worked or not. So it isn't a finding, but you can't rule it out either: try that login yourself. The report can say the same about a second account. When nothing was found, this is right in the result line too, and it doesn't change the exit code. The result line also says when our test text did not come back on any page that unlatched opened. Without it, a leak can only show up as something to review. Maybe the app didn't save it, or it only shows it in a way that unlatched can't repeat, such as with `POST`.
+
+Does it say **not tested: the private pages look different now**? Those pages changed in between, so unlatched can't tell if the old session still works after the logout. That says nothing about the app, and it doesn't change the exit code.
 
 ## Compare with an earlier report
 
