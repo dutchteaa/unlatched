@@ -775,6 +775,30 @@ def test_a_redirect_to_a_login_page_is_protected(web):
     assert not web.headers_for("/login?next=1")
 
 
+def log_in_first(request):
+    """A login page that says where you go after it. Its own address only has that in code."""
+    wanted = base64.urlsafe_b64decode(request.path.partition("=")[2]).decode()
+    return f"<p>Log in to open {wanted}</p>"
+
+
+def ask_for_a_login(request):
+    code = base64.urlsafe_b64encode(request.path.encode()).decode()
+    return 302, {"Location": f"/sso?state={code}"}, ""
+
+
+def test_a_login_page_that_says_where_you_go_next_is_not_a_leak(web):
+    def everywhere(request):
+        if request.path.startswith("/sso"):
+            return log_in_first(request)
+        with_login = "session=s1" in request.headers.get("Cookie", "")
+        return moved("/blob/1")(request) if with_login else ask_for_a_login(request)
+
+    web.default = everywhere
+    # Only someone with a login goes to the file. A visitor is sent to another place.
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.PROTECTED}
+    assert not [path for path, _ in web.seen if path.startswith("/sso")]
+
+
 def test_a_page_that_only_sends_us_on_with_a_login_is_not_followed(web):
     # Such as a login page. A visitor gets no redirect there, so there is nothing to follow.
     with_login = moved("/")

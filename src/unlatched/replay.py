@@ -213,8 +213,8 @@ class Replayer:
         """Return the answer, or None if there was none."""
         if self.limit.error:
             raise self.limit.error
-        # The app chose this address, for example with a redirect. Our own proxy does what we ask, so
-        # the app could open the sandbox for others, or get our own text as an answer.
+        # The app chose this address, for example with a redirect. And our own proxy does what we
+        # ask: it could open the sandbox for others, or give our own text as an answer.
         if split_address(path)[1].startswith(OUR_PATH):
             return None
         answer = self._ask(path, headers)
@@ -645,8 +645,13 @@ def check_logged_out(
                         control = replayer.get(exchange.path, session.headers(exchange))
                         if control:
                             session.learn(control.headers)
-                    both = {answer.status for answer in (control, anonymous) if answer}
-                    if anonymous and both <= {*REDIRECTS}:
+                    # An app that asks for a login sends a visitor to another place.
+                    if (
+                        control
+                        and anonymous
+                        and anonymous.status in REDIRECTS
+                        and _leads_to(control) == _leads_to(anonymous)
+                    ):
                         leave = for_visitors, known_secrets
                         end = _follow(replayer, anonymous, headers, *leave)
                         if end and end.ok:
