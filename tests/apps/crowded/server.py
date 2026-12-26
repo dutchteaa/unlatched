@@ -1,0 +1,156 @@
+"""A made-up app with all its pages on one address, such as `/?page=tags`.
+
+What makes it hard for an automatic browser: a menu on every page has the same words as the buttons
+of the page itself, the button to log out is only in a menu, the calendar never ends, and you can
+only log in with an email address.
+
+It has no bugs, and it can't save files. With OPEN=1 it can, and then it has a few bugs: visitors can
+open the page with the tags, logging out only forgets the cookie, and `admin@example.com` still has
+its first password.
+"""
+
+import html
+import json
+import os
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+OPEN = os.environ.get("OPEN") == "1"
+USERS = {"admin@example.com": "changeme" if OPEN else secrets.token_hex(16)}
+SESSIONS = {}  # session -> email address
+SAVED = {"notes": [], "tags": [], "rooms": [], "files": []}
+CONTENT = {}
+WORDS = ("home", "files", "news", "help", "people", "calendar", "notes", "rooms", "tags")
+SIGN_UP = len(USERS)  # only the first visitor can make an account
+
+STYLE = "<style>.menu:not(.open) .items { display: none }</style>"
+# The words of the open menu are inside the thing that you click on, as in many old menus.
+MENU = """<div class=menu tabindex=0 role=menu aria-haspopup=true aria-label="{name}"
+  onclick="this.classList.toggle('open')">{name}<div class=items>{items}</div></div>"""
+ADD = """<button onclick="dialog.innerHTML = {form}">Add</button>"""
+FORM = """<div role=dialog><form method=post action='/save?{query}'><input name=name
+  placeholder=Name><button>Save</button></form></div>"""
+UPLOAD = """<form method=post action='/upload' enctype='multipart/form-data'>
+  <input type=file name=file><button>Upload</button></form>"""
+
+
+def link(text, **query):
+    return f"<a href='/?{html.escape(urlencode(query))}'>{html.escape(text)}</a> "
+
+
+def add(kind):
+    return ADD.format(form=html.escape(json.dumps(FORM.format(query=f"kind={kind}"))))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        url = urlsplit(self.path)
+        query = {name: values[0] for name, values in parse_qs(url.query).items()}
+        name = query.get("page", "home")
+        if url.path == "/logout":
+            if not OPEN:
+                SESSIONS.pop(self.session(), None)
+            self.answer(to="/", cookie="session=; Max-Age=0")
+        elif url.path == "/signup" and len(USERS) == SIGN_UP:
+            self.answer(self.account("Sign up"))
+        elif url.path == "/login":
+            self.answer(self.account("Log in"))
+        elif OPEN and url.path == "/" and name == "tags":
+            self.answer(self.page("tags", query))
+        elif self.session() not in SESSIONS:
+            self.answer(to="/login")
+        elif url.path == "/" and name in WORDS:
+            self.answer(self.page(name, query))
+        elif url.path.removeprefix("/files/") in CONTENT:
+            self.answer(CONTENT[url.path.removeprefix("/files/")], kind="application/octet-stream")
+        else:
+            self.answer("<h1>Not found</h1>", status=404)
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        url = urlsplit(self.path)
+        if url.path in ("/login", "/signup"):
+            form = {name: values[0] for name, values in parse_qs(body.decode()).items()}
+            self.enter(url.path, form.get("email", ""), form.get("password", ""))
+        elif self.session() not in SESSIONS:
+            self.answer("<h1>Log in first</h1>", status=401)
+        elif url.path == "/upload":
+            self.upload(body)
+        else:
+            kind = parse_qs(url.query)["kind"][0]
+            SAVED[kind] += parse_qs(body.decode()).get("name", [])
+            self.answer(to=f"/?page={kind}")
+
+    def enter(self, path, email, password):
+        if "@" not in email:
+            self.answer(to=path)  # never looks at the password
+        elif path == "/signup" and len(USERS) == SIGN_UP and email not in USERS:
+            USERS[email] = password
+            self.let_in(email)
+        elif path == "/login" and password and USERS.get(email) == password:
+            self.let_in(email)
+        else:
+            self.answer(self.account("Log in", "Wrong email address or password"), status=401)
+
+    def let_in(self, email):
+        SESSIONS[new := secrets.token_hex(16)] = email
+        self.answer(to="/", cookie=f"session={new}; HttpOnly")
+
+    def upload(self, body):
+        if not OPEN:
+            self.answer("<h1>The disk is full</h1>", status=500)
+            return
+        name = body.partition(b'filename="')[2].partition(b'"')[0].decode()
+        content = body.partition(b"\r\n\r\n")[2].rpartition(b"\r\n--")[0]
+        if name:
+            SAVED["files"].append(name)
+            CONTENT[name] = content
+        self.answer(to="/?page=files")
+
+    def session(self):
+        return self.headers.get("Cookie", "").partition("session=")[2].partition(";")[0]
+
+    def account(self, what, message=""):
+        path = "/signup" if what == "Sign up" else "/login"
+        other = "<a href=/signup>Sign up</a>" if len(USERS) == SIGN_UP and path == "/login" else ""
+        # `novalidate`: the app itself has to say that this is no email address.
+        return f"""<h1>{what}</h1><p>{message}</p><form method=post action={path} novalidate>
+          <input type=email name=email placeholder=Email><input type=password name=password>
+          <button>{what}</button></form>{other}"""
+
+    def page(self, name, query):
+        # Every link has a new code in it, as in an app that wants to stop the browser from
+        # remembering pages.
+        pages = "".join(link(word, page=word, rid=secrets.token_hex(4)) for word in WORDS)
+        # This is on every page, and comes before the buttons of the page itself.
+        new = MENU.format(name="Add", items=add("notes").replace(">Add<", ">New note<"))
+        account = MENU.format(name="Account", items="<a href=/logout>Log out</a>")
+        body = f"<h1>{name}</h1>"
+        if name in ("rooms", "tags"):
+            body += add(name)
+        if name == "files":
+            body += UPLOAD
+            body += "".join(f"<a href='/files/{html.escape(n)}'>{n}</a> " for n in SAVED["files"])
+        elif name in SAVED:
+            body += "".join(f"<li>{html.escape(text)}</li>" for text in SAVED[name])
+        if name == "calendar":
+            month = int(query.get("month", "1")) + 1
+            body += link("Next month", page=name, month=month)
+            body += "".join(link(f"By {sort}", page=name, sort=sort) for sort in ("name", "date"))
+        more = "<p>Everything that you have to remember, in one place.</p>" * 5
+        return f"{pages}{new}{account}{body}{more}<div id=dialog></div>"
+
+    def answer(self, page="", status=200, to=None, cookie=None, kind="text/html; charset=utf-8"):
+        data = page if isinstance(page, bytes) else f"<title>Memo</title>{STYLE}{page}".encode()
+        self.send_response(303 if to else status)
+        for name, value in {"Location": to, "Set-Cookie": cookie}.items():
+            if value:
+                self.send_header(name, value)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+ThreadingHTTPServer(("", 8000), Handler).serve_forever()

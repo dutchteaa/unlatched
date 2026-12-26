@@ -5,6 +5,7 @@ JSON. It has never seen the app before, so everything here is a guess based on w
 most apps share. It only ever talks to the sandbox.
 """
 
+import base64
 import ipaddress
 import json
 import re
@@ -14,7 +15,7 @@ import sys
 import threading
 import time
 from contextlib import suppress
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 MAX_PLACES = 300  # that we remember of each kind, because a page can ask for endless ones
@@ -583,7 +584,7 @@ class Visitor:
         self.page = self.context.new_page()
         self.old_labels = set()  # buttons that were there before we opened a dialog
         self.names = []  # account names that we may have signed up with
-        self.uploads = self.failed_uploads = 0
+        self.uploads = self.failed_uploads = 0  # files that we chose, and that we could not choose
         self.made = 0
         self.tried = set()
         self.deadline = 0.0
@@ -592,6 +593,9 @@ class Visitor:
     container_ports: dict[str, int] = {}
     sent = ()  # the addresses that got the last form, and their status
     wrote = False  # True: the page sent something, and not only a question
+    accepted = 0  # files that the app took
+    chosen = 0  # files that we chose on this page, and that the app didn't take yet
+    file = b""  # the last one of those
     status = 200  # of the last answer to `open`, and 0 if there was none
     app_failed = False  # True: it gave an error instead of a page, or for something that we sent
     got_error = False  # True: at least one open() got 0, 429 or 5xx
@@ -639,8 +643,11 @@ class Visitor:
         self.remember_server(socket.url)
         socket.on("framesent", self.on_frame)
 
-    def on_frame(self, _):
+    def on_frame(self, payload):
         self.wrote = True  # some apps save everything through such a connection
+        body = payload.encode() if type(payload) is str else payload
+        if self.chosen and (self.has_file(body) or self.has_our_text(body)):
+            self.forget_files()  # we never see the answer
 
     def on_request(self, request):
         self.wrote |= request.method not in ("GET", "HEAD", "OPTIONS")
@@ -660,6 +667,12 @@ class Visitor:
         wrote = request.method not in ("GET", "HEAD", "OPTIONS")
         if self.noting and wrote:
             self.sent.append((response.url, response.status))
+        if self.chosen and wrote and response.status < 400:
+            if self.sends_file(request):
+                self.accepted += self.chosen
+                self.chosen = 0
+            elif self.has_our_text(request.post_data_buffer or b""):
+                self.forget_files()
         if response.status == 429 or response.status >= 500:
             self.app_failed |= wrote or request.is_navigation_request()
         # Live updates stay open for as long as the page does, so don't wait for the end.
@@ -759,6 +772,8 @@ class Visitor:
 
     def open(self, address: str, page=None) -> bool:
         page = page or self.page
+        if page == self.page:
+            self.chosen = 0  # a file that was not sent yet is lost now
         answer, error, failed_before = None, "", self.app_failed
         try:
             address = urljoin(self.base, address)
@@ -1862,7 +1877,8 @@ class Visitor:
         seen = self.visit_pages([self.start], create=True, limit=25)
         # Once more, because the lists now show what we made.
         self.visit_pages([self.start, *seen], create=False, limit=60)
-        counts = {"uploads": self.uploads, "failed_uploads": self.failed_uploads}
+        refused = self.uploads - self.accepted  # or never sent
+        counts = {"uploads": self.accepted, "failed_uploads": self.failed_uploads + refused}
         counts["pages_left"] = self.pages_left
         return {"ok": True, "pages": len(seen), "made": self.made, **counts}
 
@@ -2040,6 +2056,7 @@ class Visitor:
         return {"name": f"{self.canary}.{kind}", "mimeType": mime, "buffer": content}
 
     def set_files(self, root, picture: bool):
+        self.chosen = 0
         for info, field in self.fields(root):
             if info["kind"] == "file":
                 only_pictures = "image" in info["accept"] or "png" in info["accept"]
@@ -2055,13 +2072,44 @@ class Visitor:
 
     def upload(self, choose, picture: bool) -> bool:
         """Choose our file. Count what fails, because without any upload a leak can stay hidden."""
+        self.chosen += 1  # before we choose it, because many pages send it right away
+        self.uploads += 1
         try:
-            choose(self.canary_file(picture))
+            file = self.canary_file(picture)
+            self.file = file.get("buffer", b"")
+            choose(file)
         except Exception:
+            self.chosen = max(self.chosen - 1, 0)
+            self.uploads -= 1
             self.failed_uploads += 1
             return False
-        self.uploads += 1
         return True
+
+    def has_file(self, body: bytes) -> bool:
+        """Tell if this is our file, or has it in it as base64."""
+        encoded = base64.b64encode(self.file)
+        return body == self.file or encoded in body or quote(encoded, safe="").encode() in body
+
+    def has_our_text(self, body: bytes) -> bool:
+        """Tell if our text is in here, but not only as the name of our file.
+
+        Some pages read a text file and send what is in it. But we also type that text everywhere.
+        """
+        return bool(re.search(rb"%s(?!\.(txt|png)\b)" % re.escape(self.canary.encode()), body))
+
+    def forget_files(self):
+        """Count the files that we just chose as nothing: no upload that worked, and no failure."""
+        self.uploads -= self.chosen
+        self.chosen = 0
+
+    def sends_file(self, request) -> bool:
+        """Tell if our file is in this request, and not only its name."""
+        body = request.post_data_buffer
+        if body is not None:
+            return self.has_file(body)
+        # Playwright shows no body if there is a file in it, and then there is a type.
+        kind = request.headers.get("content-type", "")
+        return bool(kind) and not re.search(r"json|urlencoded", kind)
 
     # --- Getting out --------------------------------------------------------
 

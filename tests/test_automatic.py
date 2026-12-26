@@ -1418,6 +1418,7 @@ def uploading(monkeypatch, works):
 
     monkeypatch.setattr(browser.Visitor, "canary_file", canary_file)
     visitor = object.__new__(browser.Visitor)
+    visitor.canary = CANARY
     visitor.uploads = visitor.failed_uploads = 0
     choose = SimpleNamespace(set_input_files=lambda file: None)
     visitor.fields = lambda root: [({"kind": "file", "accept": ""}, choose)]
@@ -1432,6 +1433,97 @@ def test_uploads_that_fail_are_counted(monkeypatch, works):
     window = SimpleNamespace(set_files=lambda file: None, element=None)
     visitor.choose_files(window)
     assert (visitor.uploads, visitor.failed_uploads) == ((2, 0) if works else (0, 2))
+
+
+FILE = b"a picture"
+FORM_DATA = "multipart/form-data; boundary=x"
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "status", "accepted"),
+    [
+        # The browser tool can't show a body that has a file in it.
+        (FORM_DATA, None, 200, 1),
+        (FORM_DATA, None, 303, 1),
+        ("image/png", None, 201, 1),
+        ("", FILE, 200, 1),
+        ("application/json", b'{"file":"data:;base64,YSBwaWN0dXJl"}', 200, 1),
+        # The app did not want it.
+        (FORM_DATA, None, 500, 0),
+        (FORM_DATA, None, 413, 0),
+        # In a form, some characters of base64 look different.
+        ("", b"file=YSBwaWN0dXJl&name=x", 200, 1),
+        # Something else that the page sent.
+        (FORM_DATA, b"--x name=title", 200, 0),
+        ("application/json", b'{"name":"unlatched.png"}', 200, 0),
+        ("application/json", None, 200, 0),
+        ("", None, 204, 0),
+        (None, None, 0, 0),  # nothing was sent
+    ],
+)
+def test_a_file_only_counts_if_the_app_took_it(monkeypatch, kind, body, status, accepted):
+    visitor = uploading(monkeypatch, works=True)
+    monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, picture: {"buffer": FILE})
+    visitor.visit_pages = lambda queue, **_: queue
+    visitor.open = visitor.finish_setup = visitor.clear_the_way = lambda *_: True
+    visitor.made = 0
+    visitor.page = SimpleNamespace(url="http://127.0.0.1:1/")
+    visitor.set_files(None, picture=True)
+    if status:
+        answer = answer_to("POST", status)
+        answer.request.headers = {"content-type": kind} if kind else {}
+        answer.request.post_data_buffer = body
+        visitor.on_response(answer)
+        visitor.on_response(answer)  # one file can go in a few parts
+    counts = visitor.use()
+    assert (counts["uploads"], counts["failed_uploads"]) == (accepted, 1 - accepted)
+
+
+def test_base64_in_a_form_is_our_file_too():
+    visitor = object.__new__(browser.Visitor)
+    visitor.file = b"\xfb\xff"
+    assert visitor.has_file(b"icon=%2B%2F8%3D")
+    assert visitor.has_file(b'{"icon":"+/8="}')
+    assert not visitor.has_file(b"icon=8")
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "counts"),
+    [
+        # Our text can be from the file, or something that we typed. So we can't tell.
+        (f'{{"name":"a.txt","content":"{CANARY}"}}', 201, (0, 0)),
+        (f"title={CANARY}&more=1", 201, (0, 0)),
+        (f'{{"name":"a.txt","content":"{CANARY}"}}', 500, (0, 1)),
+        # Only the name of the file is not the file.
+        (f'{{"name":"{CANARY}.txt"}}', 201, (0, 1)),
+        ("title=something", 201, (0, 1)),
+    ],
+)
+def test_a_file_that_is_sent_as_text(monkeypatch, body, status, counts):
+    visitor = uploading(monkeypatch, works=True)
+    visitor.canary = CANARY
+    text = f"A file with {CANARY}".encode()
+    monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, picture: {"buffer": text})
+    visitor.set_files(None, picture=False)
+    answer = answer_to("POST", status)
+    answer.request.headers, answer.request.post_data_buffer = {}, body.encode()
+    visitor.on_response(answer)
+    visitor.visit_pages = lambda queue, **_: queue
+    visitor.open = visitor.finish_setup = visitor.clear_the_way = lambda *_: True
+    visitor.made, visitor.page = 0, SimpleNamespace(url="http://127.0.0.1:1/")
+    answer = visitor.use()
+    assert (answer["uploads"], answer["failed_uploads"]) == counts
+
+
+def test_a_file_over_a_live_connection_is_not_a_failure(monkeypatch):
+    # We don't see the answer, so we can't tell.
+    visitor = uploading(monkeypatch, works=True)
+    monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, picture: {"buffer": FILE})
+    visitor.set_files(None, picture=True)
+    visitor.on_frame("still here")
+    assert visitor.uploads == 1
+    visitor.on_frame('{"icon":"data:;base64,YSBwaWN0dXJl"}')
+    assert (visitor.uploads, visitor.accepted, visitor.failed_uploads) == (0, 0, 0)
 
 
 @pytest.mark.parametrize(
@@ -4107,6 +4199,18 @@ def test_an_app_that_is_hard_to_use_is_tested_completely():
     assert report.canary_seen
     assert "the old session stopped working" in report.logout
     assert report.findings == []
+
+
+@pytest.fixture(scope="module")
+def crowded():
+    """The app with all its pages on one address. It has no bugs, and it can't save files."""
+    return run_app(APPS / "crowded" / "docker-compose.yml", FakePerson(interactive=False))
+
+
+@pytest.mark.docker
+def test_files_that_the_app_refused_were_not_uploaded(crowded):
+    assert crowded.uploads_failed
+    assert crowded.findings == []
 
 
 @pytest.mark.docker
