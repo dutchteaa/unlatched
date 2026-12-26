@@ -572,6 +572,93 @@ def test_a_session_that_ends_during_the_check_is_noticed(web):
     assert not check(web, [get("/private", COOKIE)]).session_ended
 
 
+# --- A page behind a redirect -----------------------------------------------
+
+FILE = f"/files/{CANARY}.txt"
+
+
+def moved(to, stranger=None):
+    """A page that sends everyone on, and a visitor to another place if there is a `stranger`."""
+
+    def page(request):
+        with_login = "session=s1" in request.headers.get("Cookie", "")
+        return 302, {"Location": to if with_login or stranger is None else stranger}, ""
+
+    return page
+
+
+@pytest.mark.parametrize("path", ["/attachments/1", FILE])
+@pytest.mark.parametrize("signed", ["/blob/1?signature=a1", f"/blob/{CANARY}.txt?signature=a1"])
+def test_a_private_file_behind_a_redirect_is_a_leak(web, path, signed):
+    web.pages = {path: moved("/step"), "/step": moved(f"..{signed}"), signed: f"mine {CANARY}"}
+    assert verdicts(check(web, [get(path, COOKIE)])) == {path: Verdict.CONFIRMED}
+    # Nothing of the session goes along.
+    [_, alone] = web.headers_for(path)
+    assert "cookie" not in alone
+    assert not any("cookie" in headers for headers in web.headers_for(signed))
+
+
+def test_a_redirect_on_the_own_address_of_the_app_is_followed_too(web):
+    web.pages = {"/a/1": moved("http://localhost:3000/blob/1"), "/blob/1": CANARY}
+    host = ("Host", "localhost:3000")
+    assert verdicts(check(web, [get("/a/1", COOKIE, host)])) == {"/a/1": Verdict.CONFIRMED}
+    assert web.headers_for("/blob/1")[0]["host"] == "localhost:3000"
+    part = "http://localhost:8000/a/1"
+    assert verdicts(check(web, [get(part, COOKIE)])) == {part: Verdict.PROTECTED}
+
+
+@pytest.mark.parametrize(
+    "to",
+    [
+        "/logout?next=/blob/1",
+        "/account/sign-out",
+        "/go?to=%2Flogout",
+        "http://localhost:9000/blob/1",  # another part of the app
+        "https://cloud.example.com/blob/1",
+        "//cloud.example.com/blob/1",
+        "http://[/blob/1",
+        "/blob/1?s=s3ss10n-0f-al1ce",  # something of the session
+        "/blob/1/s3ss10n%2D0f-al1ce",
+    ],
+)
+def test_some_redirects_are_never_followed(web, to):
+    web.default = f"mine {CANARY}"
+    web.pages = {"/attachments/1": moved(to)}
+    cookie = ("Cookie", "session=s1; key=s3ss10n-0f-al1ce")
+    report = check(web, [get("/attachments/1", cookie)])
+    assert verdicts(report) == {"/attachments/1": Verdict.PROTECTED}
+    assert not [path for path, _ in web.seen if "blob" in path or "out" in path]
+
+
+def test_a_redirect_to_a_login_page_is_protected(web):
+    def everywhere(request):
+        if request.path.startswith("/files/"):
+            return moved("/blob/1", f"/sign-in?next={request.path}")(request)
+        return f"<p>Log in to see {request.path}</p>"  # it also repeats the name of the file
+
+    web.default = everywhere
+    web.pages = {"/notes/1": moved("/notes/1/read", "/login?next=1")}
+    before = [get("/login", started=1.0)]
+    report = check(web, [get("/notes/1", COOKIE), get(FILE, COOKIE)], before)
+    assert set(verdicts(report).values()) == {Verdict.PROTECTED}
+    # What visitors opened before the login is a page for visitors, so there is nothing to see.
+    assert not web.headers_for("/login?next=1")
+
+
+def test_a_redirect_that_never_ends_is_protected(web):
+    web.pages = {"/a": moved("/b"), "/b": moved("/a")}
+    assert verdicts(check(web, [get("/a", COOKIE)])) == {"/a": Verdict.PROTECTED}
+    assert len(web.seen) < 12
+
+
+def test_a_page_behind_a_redirect_that_we_can_not_judge_is_not_called_protected(web):
+    # The made-up names get no answer, so our text can be just the address again.
+    where = f"/blob/{CANARY}.txt"
+    web.default = lambda r: (404, {}, "") if CANARY in r.path else (429, {}, "")
+    web.pages = {"/a/1": moved("/step"), "/step": moved(where), where: f"mine {CANARY}"}
+    assert verdicts(check(web, [get("/a/1", COOKIE)])) == {"/a/1": Verdict.SKIPPED}
+
+
 # --- Check 2 ----------------------------------------------------------------
 
 

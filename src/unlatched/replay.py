@@ -350,15 +350,25 @@ def _start_page(replayer: Replayer, host: str) -> tuple[int, str, bool]:
             break
         status, text = answer.status, text + answer.text
         https = bool(answer.header(HTTPS_HEADER))
-        # Only follow a redirect inside the app. Another address can be the user's live app.
-        try:
-            target = urlsplit(urljoin(f"http://{host}{path}", answer.header("Location")))
-        except ValueError:
+        target = _next_path(answer, host, path)
+        if target is None:
             break
-        if status not in REDIRECTS or target.netloc != host:
-            break
-        path = (target.path or "/") + (f"?{target.query}" if target.query else "")
+        path = target
     return status, text, https
+
+
+def _next_path(answer: Answer, host: str, path: str) -> str | None:
+    """Return where this answer sends us, if that is on the same host.
+
+    Only follow a redirect inside the app. Another address can be the user's live app.
+    """
+    try:
+        target = urlsplit(urljoin(f"http://{host}{path}", answer.header("Location")))
+    except ValueError:
+        return None
+    if answer.status not in REDIRECTS or target.netloc != host:
+        return None
+    return (target.path or "/") + (f"?{target.query}" if target.query else "")
 
 
 # --- Which requests, and with what ------------------------------------------
@@ -547,6 +557,7 @@ def check_logged_out(
     """
     before = before_login(recorded)
     public = {e.path for e in before if e.method == "GET" and (e.status or 500) < 300}
+    for_visitors = {e.path.partition("?")[0] for e in before}
     report = LoggedOutCheck()
 
     with replayer.limit.keep_results():
@@ -574,6 +585,12 @@ def check_logged_out(
                         control = replayer.get(exchange.path, session.headers(exchange))
                         if control:
                             session.learn(control.headers)
+                    if control and control.status in REDIRECTS:
+                        leave = for_visitors, known_secrets
+                        end = _follow(replayer, anonymous, headers, *leave)
+                        if end and end.ok:
+                            shown = _shows_canary(replayer, end.path, headers, end, canary)
+                            anonymous = {True: end, False: anonymous, None: None}[shown]
                     if anonymous and contains(anonymous, canary) and canary in unquote(path):
                         echoes = _echoes(replayer, path, headers, anonymous, canary)
                 result = classify(
@@ -748,6 +765,34 @@ def _echoes(
         if last is None or last.status < 500:
             return None
     return echoes
+
+
+def _follow(
+    replayer: Replayer,
+    answer: Answer | None,
+    headers: list[tuple[str, str]],
+    for_visitors: set[str],
+    known_secrets: set[str],
+) -> Answer | None:
+    """Return the page that a visitor ends up on after a redirect, if we may go there.
+
+    Many apps keep files in another place, and send you there with a link that works for everyone.
+    Stay inside this part of the app. A page that was opened before the login, such as the login
+    page, is for visitors, so we don't have to look there.
+    """
+    for _ in range(5):
+        if answer is None or answer.status not in REDIRECTS:
+            return answer
+        part, path = split_address(answer.path)
+        sent = {name.lower(): value for name, value in headers}
+        host = part or sent.get("host") or replayer.url.netloc.decode()
+        path = _next_path(answer, host, path)
+        if path is None or is_logout(path) or path.partition("?")[0] in for_visitors:
+            return None
+        if any(secret in unquote(path) for secret in known_secrets):
+            return None
+        answer = replayer.get((f"http://{part}" if part else "") + path, headers)
+    return None
 
 
 def _shows_canary(
