@@ -1172,8 +1172,12 @@ class Visitor:
         texts = []
         with suppress(Exception):
             texts = self.page.evaluate(READ_ERRORS, bool(self.sent))
-        # Without anything that looks like an error, it can be in whatever is new on the page.
-        texts = texts or [line for line in self.lines() if line.strip() and line not in before]
+        # Some pages call every field that is still empty "invalid", and then its label looks like
+        # an error. So what is new goes first, also if it doesn't look like one.
+        new = [line for line in self.lines() if line.strip() and line not in before]
+        known = {line.strip() for line in before}
+        errors = [t for t in texts if {line.strip() for line in t.splitlines()} - known - {""}]
+        texts = errors or new or texts
         self.note(pressed=pressed, sent=self.sent, says=[t[:200] for t in texts[:3]], **step)
 
     def label(self, control) -> str:

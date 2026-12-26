@@ -6122,6 +6122,39 @@ result["pressed"] = page.evaluate("pressed")
     assert found == {"starts": pressed is not None, "pressed": pressed or []}
 
 
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("page", "after", "says"),
+    [
+        # A message without any sign that it is an error, next to labels that do have one.
+        (
+            "<label class=is-invalid>Email <b>(required)</b><input></label><p id=said></p>",
+            "said.textContent = 'Your address is not allowed'",
+            ["Your address is not allowed"],
+        ),
+        # A real error goes before other new texts.
+        (
+            "<p id=said></p><p id=other></p>",
+            "other.textContent = 'Version 2'; said.role = 'alert'; said.textContent = 'Too short'",
+            ["Too short"],
+        ),
+        # The second time, the same error is not new. But it is still the reason.
+        ("<p role=alert>Too short</p>", "", ["Too short"]),
+        ("<form><input required></form>", "", ["Please fill out this field."]),
+    ],
+)
+def test_the_help_file_gets_the_message_and_not_the_labels(page, after, says):
+    steps = f"""
+notes = []
+visitor.note, visitor.noting = lambda **step: notes.append(step), True
+before, visitor.sent = visitor.lines(), []
+page.evaluate({after!r})
+visitor.note_answer("Send", before)
+result["says"] = notes[0]["says"]
+"""
+    assert on_page(page, steps) == {"says": says}
+
+
 SIGN_UP_BY_SCRIPT = """<a href='#/join'>Create an account</a>
 <p id=said></p><input name=email><p id=more></p><button type=button id=go>Continue</button><script>
 let step = 0;
