@@ -117,6 +117,12 @@ def from_another_website(headers) -> bool:
     return site == "cross-site" or (site == "none" and "Sec-Purpose" in headers)
 
 
+def may_have_body(request) -> bool:
+    """Tell if something comes after the headers. Only with HTTP/2, they don't have to say so."""
+    size = request.headers.get("Content-Length", "0")
+    return size != "0" or "Transfer-Encoding" in request.headers or request.is_http2
+
+
 class Scanner:
     """Look for the canary in a response that comes in pieces, and count its size."""
 
@@ -343,8 +349,12 @@ class Unlatched:
             flow.request.scheme = "https"
         # Compressed responses would hide the canary from us.
         flow.request.headers["Accept-Encoding"] = "identity"
-        if ours:
-            return  # `request` answers these, so they never go to the app
+        if ours:  # these never go to the app
+            if may_have_body(flow.request):
+                # We never need it, and mitmproxy would keep all of it in its memory first. So this
+                # visitor gets no message.
+                flow.kill()
+            return  # `request` answers the others
         # Not in `request`, because an upload is already on its way to the app by then.
         self.record(
             flow,

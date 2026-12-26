@@ -24,7 +24,16 @@ from urllib.parse import urljoin
 
 import httpx
 import pytest
-from conftest import CANARY, FakePerson, address, docker, docker_objects, eventually, start
+from conftest import (
+    CANARY,
+    FakePerson,
+    address,
+    container,
+    docker,
+    docker_objects,
+    eventually,
+    start,
+)
 from test_replay import ALICE, SECRET, App, get
 
 from unlatched import automatic, browser, sandbox
@@ -3991,6 +4000,35 @@ def test_nobody_else_can_use_the_app_until_the_test_is_done(state_dir, monkeypat
         done.set()
         for run in state_dir.iterdir():
             sandbox.cleanup(run.name)
+
+
+def send_endless(port, head):
+    """Send this and then up to 400 MB. Return how much went out before we were stopped."""
+    sent = 0
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        client.sendall(head.replace("\n", "\r\n").encode())
+        with contextlib.suppress(OSError):
+            while sent < 400_000_000:
+                client.sendall(b"186a0\r\n" + b"x" * 100_000 + b"\r\n")  # 100,000 in hexadecimal
+                sent += 100_000
+    return sent
+
+
+@pytest.mark.docker
+def test_an_endless_upload_that_we_refuse_does_not_stop_the_proxy(tiny):
+    run_id, url = tiny
+    port = int(url.rpartition(":")[2])
+    chunked = "Transfer-Encoding: chunked\n\n"
+    for head in (
+        f"POST / HTTP/1.1\nHost: evil.example\n{chunked}",
+        f"POST / HTTP/1.1\nHost: localhost\nOrigin: https://evil.example\n{chunked}",
+        f"POST /__unlatched__/canary.txt HTTP/1.1\nHost: localhost\n{chunked}",
+    ):
+        assert send_endless(port, head) < 100_000_000
+    status = docker("exec", container(run_id, "unlatched-proxy"), "cat", "/proc/1/status")
+    # The most memory that it ever used, in KB.
+    assert int(re.search(r"VmHWM:\s+(\d+)", status)[1]) < 300_000
+    assert "hello from tiny" in httpx.get(url).text
 
 
 @pytest.mark.docker

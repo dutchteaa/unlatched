@@ -113,6 +113,8 @@ def dns(monkeypatch):
 class Request(SimpleNamespace):
     """Like mitmproxy, this changes the header when you choose another server."""
 
+    is_http2 = False
+
     def __setattr__(self, name, value):
         super().__setattr__(name, value)
         if name == "host" and "headers" in vars(self):
@@ -127,6 +129,8 @@ def ask(proxy, host, method="GET", path="/notes?a=1", client="172.31.0.1", **hea
     request.get_content = lambda strict: b""
     flow = SimpleNamespace(id=host, metadata={}, request=request, response=None)
     flow.client_conn = SimpleNamespace(peername=(client, 40000))
+    flow.killed = False
+    flow.kill = lambda: vars(flow).update(killed=True)
     asyncio.run(proxy.requestheaders(flow))
     proxy.request(flow)
     proxy.recording.flush()
@@ -733,6 +737,33 @@ def test_only_we_can_let_people_in(busy):
     flow, recorded = ask(busy, HOST)
     assert flow.response is None
     assert recorded == ["/notes?a=1"]
+
+
+@pytest.mark.parametrize(
+    ("body", "ends"),
+    [
+        ({"Content-Length": "9999999999"}, True),
+        ({"Transfer-Encoding": "chunked"}, True),
+        ({"Content-Length": "0"}, False),
+        ({}, False),
+    ],
+)
+def test_nobody_can_fill_our_memory_with_an_upload_that_we_refuse(busy, proxy, body, ends):
+    # mitmproxy only answers after it has everything, and keeps all of that in its memory.
+    refused = [
+        ask(busy, HOST, "POST", **body),  # a stranger during the test
+        ask(proxy, "evil.example", "POST", **body),
+        ask(proxy, HOST, "POST", Origin="https://evil.example", **body),
+        ask(proxy, HOST, "POST", "/__unlatched__/canary.txt", client=IN_THE_SANDBOX, **body),
+    ]
+    assert [flow.killed for flow, _ in refused] == [ends] * 4
+    # What the app gets, we pass on in parts.
+    assert not ask(proxy, HOST, "POST", **body)[0].killed
+
+
+def test_a_refused_request_without_the_size_of_its_body_ends_too(busy, monkeypatch):
+    monkeypatch.setattr(Request, "is_http2", True)
+    assert ask(busy, HOST, "POST")[0].killed
 
 
 AWAY_FROM_HERE = {"Sec-Fetch-Site": "cross-site"}
