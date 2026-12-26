@@ -1175,10 +1175,11 @@ def _remove_run(run_id: str) -> None:
 def _remove_docker_objects(run_id: str) -> None:
     _check_run_id(run_id)
     home, seen, error = _saved_docker(run_id), False, None
-    # After Ctrl+C, Docker can still be busy creating the last container, so look again until
-    # there is nothing left.
-    for _ in range(10):
-        found = False
+    # After Ctrl+C, Docker can still be busy creating the first network or the last container, so
+    # look again until there was nothing two times.
+    found = True
+    for _ in range(11):
+        found_before, found = found, False
         for listing, form, remove in KINDS:
             labelled = _labelled(listing, form, f"{LABEL}={run_id}")
             ids = [thing for thing, name in labelled if _has_our_name(name, run_id)]
@@ -1192,7 +1193,7 @@ def _remove_docker_objects(run_id: str) -> None:
                     docker(*remove, *ids)
                 except SandboxError as problem:
                     error = problem
-        if not found:
+        if not found and not found_before:
             # Nothing is left, or this is another Docker.
             if not _is_selected(home, run_id) and not seen:
                 raise SandboxError(

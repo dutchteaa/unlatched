@@ -498,6 +498,22 @@ def test_a_lost_container_in_another_docker_is_not_the_run(dockers):
     assert dockers.things["first"] == sandbox.leftover_runs() == []
 
 
+def test_what_docker_makes_right_after_the_first_look_goes_too(dockers, monkeypatch):
+    # After Ctrl+C, Docker can still be busy with the first network of the app.
+    late, dockers.things["first"] = dockers.things["first"], []
+    real = dockers.run
+
+    def run(args, **options):
+        if args[1] == "volume":  # the last thing that we look for
+            dockers.things["first"] += late
+            late.clear()
+        return real(args, **options)
+
+    monkeypatch.setattr(sandbox, "_run", run)
+    sandbox.cleanup(dockers.run_id)
+    assert dockers.things["first"] == sandbox.leftover_runs() == []
+
+
 def test_the_app_only_starts_in_the_docker_that_we_checked(dockers):
     dockers.selected = "second"
     with pytest.raises(SandboxError, match="another Docker"):
