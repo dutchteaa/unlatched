@@ -87,6 +87,37 @@ def test_our_text_does_not_count_if_it_is_in_the_address_or_open_to_all(web):
     assert result.still_open == []
 
 
+def only_with(parameter, text="mine"):
+    refused = (403, {}, "wrong link")
+    return {f"/blob/1?{parameter}": text, "/blob/1": refused, "/blob/1?v=1": refused}
+
+
+@pytest.mark.parametrize("name", ["signature", "sig", "X-Signature"])
+def test_a_signed_link_says_nothing_about_the_session(web, name):
+    # It works for everyone who has it, so also after the logout.
+    web.pages |= only_with(f"v=1&{name}=0123456789abcdef")
+    first = check(web, [get(f"/blob/1?v=1&{name}=0123456789abcdef", COOKIE), get("/a", COOKIE)])
+    assert [page.path for page in first.private] == ["/blob/1?v=1", "/a"]
+    web.pages["/a"] = 401, {}, ""
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert (result.still_open, result.tested) == ([], 1)
+
+
+@pytest.mark.parametrize(
+    ("parameter", "cookie"),
+    [
+        ("token=0123456789abcdef", "s1"),  # this can be the session itself
+        ("signature=0123456789abcdef", "0123456789abcdef"),
+        ("signature=0123456789abcdef&token=x", "s1"),
+    ],
+)
+def test_a_session_in_an_address_is_not_a_signed_link(web, parameter, cookie):
+    web.pages |= only_with(parameter)
+    first = check(web, [get(f"/blob/1?{parameter}", ("Cookie", f"session={cookie}"))])
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert result.still_open == ["/blob/1"]
+
+
 def test_a_login_page_with_the_time_on_it_is_closed(web):
     count = iter(range(100, 999))
     change = lambda: web.pages.update(  # noqa: E731

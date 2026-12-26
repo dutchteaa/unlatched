@@ -68,6 +68,7 @@ CREDENTIAL_PARAMETERS = re.compile(
     r"|auth|session|session[_-]?id|sid|password|passwd|passphrase|pass|pwd|pw|secret",
     re.IGNORECASE,
 )
+SIGNATURE = re.compile(r"(x[_-]?)?sig(nature)?", re.IGNORECASE)
 # The ones that the automatic browser makes up, also for the second account.
 OUR_PASSWORD = re.compile(r"Unlatched-[0-9a-f]{12}-\d")
 LOGOUT = re.compile(r"(?<![a-z])(log|sign)[-_]?(out|off)(?![a-z])", re.IGNORECASE)
@@ -1002,10 +1003,28 @@ def _open_to_all(replayer: Replayer, page: Private, canary: str) -> bool:
     public page can show another tip or quote each time. By chance, it can look different without
     a login in the first check, and be the same after the logout.
     """
-    nobody = [replayer.get(page.path, page.headers) for _ in range(2)]
+    paths = [page.path, page.path]
+    if _is_signed(page):
+        paths.append(page.exchange.path)
+    nobody = [replayer.get(path, page.headers) for path in paths]
     return any(
         answer and (same_page(answer, page.samples) or _has_our_text(page, answer, canary))
         for answer in nobody
+    )
+
+
+def _is_signed(page: Private) -> bool:
+    """Tell if we only took a signature out of this address, and nothing that can be a session.
+
+    A signed link works for everyone who has it, with or without a session.
+    """
+    base, _, query = page.exchange.path.partition("?")
+    kept_base, _, kept = page.path.partition("?")
+    removed = set(query.split("&")) - set(kept.split("&"))
+    return (
+        base == kept_base
+        and all(SIGNATURE.fullmatch(unquote(part.partition("=")[0])) for part in removed)
+        and not any(secret in unquote(query) for secret in page.session.secrets)
     )
 
 
