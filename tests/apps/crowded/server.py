@@ -10,7 +10,8 @@ its first password.
 
 With PLANS=shared or PLANS=leaky, everyone can make an account and has their own things. The plans are
 only behind the closed menu. If they are shared, everyone sees all of them, on purpose. If they are
-leaky, you only see your own ones, but you can open the plan of someone else by its number.
+leaky, you only see your own ones, but you can open the plan of someone else by its number. There is
+also a page for everyone, and visitors only find that in a closed menu on the login page.
 """
 
 import html
@@ -42,6 +43,13 @@ UPLOAD = """<form method=post action='/upload' enctype='multipart/form-data'>
   <input type=file name=file><button>Upload</button></form>"""
 
 
+def apps_menu(links):
+    return APPS.format(links=html.escape(json.dumps(links)))
+
+
+ABOUT = "<a href=/about>About</a> " if PLANS else ""
+
+
 def link(text, **query):
     return f"<a href='/?{html.escape(urlencode(query))}'>{html.escape(text)}</a> "
 
@@ -65,6 +73,8 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(to="/", cookie="session=; Max-Age=0")
         elif url.path == "/signup" and can_sign_up():
             self.answer(self.account("Sign up"))
+        elif PLANS and url.path == "/about":
+            self.answer("<h1>About</h1><p>We made this for everyone who forgets things.</p>")
         elif url.path == "/login":
             self.answer(self.account("Log in"))
         elif OPEN and url.path == "/" and name == "tags":
@@ -133,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
         # `novalidate`: the app itself has to say that this is no email address.
         return f"""<h1>{what}</h1><p>{message}</p><form method=post action={path} novalidate>
           <input type=email name=email placeholder=Email><input type=password name=password>
-          <button>{what}</button></form>{other}"""
+          <button>{what}</button></form>{other}{apps_menu(ABOUT) if PLANS else ""}"""
 
     def shown(self, kind):
         """Return the number and the name of the things that this person may see in a list."""
@@ -148,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
         # This is on every page, and comes before the buttons of the page itself.
         new = MENU.format(name="Add", items=add("notes").replace(">Add<", ">New note<"))
         account = MENU.format(name="Account", items="<a href=/logout>Log out</a>")
-        apps = APPS.format(links=html.escape(json.dumps(link("Plans", page="plans"))))
+        apps = apps_menu(link("Plans", page="plans") + ABOUT)
         body = f"<h1>{name}</h1>"
         if name in ("rooms", "tags") or (PLANS and name == "plans"):
             body += add(name)

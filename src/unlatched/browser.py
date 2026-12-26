@@ -1441,7 +1441,11 @@ class Visitor:
                 public += self.links()
                 self.open(start)
         # Whatever these pages link to is public too, such as "About" or "Help".
-        self.visit_pages(public, create=False, limit=15)
+        seen = self.visit_pages(public, create=False, limit=15)
+        # And what is in a closed menu. That comes last, so it takes no time from the others.
+        if self.time_left() and self.open(start):
+            hidden = [*self.open_menus(), *self.menu_links]
+            self.visit_pages([x for x in hidden if x not in seen], False, limit=15, skip=seen)
         return {"ok": True, "title": title, "setup": setup}
 
     def before_again(self) -> dict:
@@ -2277,7 +2281,7 @@ class Visitor:
         self.menu_links = [*self.menu_links, *(link for link in main if not main[link])]
         return [link for link in main if main[link]]
 
-    def visit_pages(self, queue: list[str], create: bool, limit: int) -> list[str]:
+    def visit_pages(self, queue: list[str], create: bool, limit: int, skip=()) -> list[str]:
         seen, alike, opened = [], Counter(), Counter()
 
         def turn(link: str) -> tuple:
@@ -2312,7 +2316,8 @@ class Visitor:
                 self.create_things(address)
                 # Some links are only there while there is nothing yet, and others only after that.
                 links += self.links()
-            left |= {link: None for link in (*links, *self.menu_links) if link not in seen}
+            links += self.menu_links
+            left |= {link: None for link in links if link not in seen and link not in skip}
         if left and not self.time_left():
             self.pages_left = True
         self.more_pages = any(not opened[page_of(link)] for link in left)
