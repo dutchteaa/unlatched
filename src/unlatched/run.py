@@ -15,7 +15,13 @@ from typing import Protocol
 from unlatched import automatic, sandbox
 from unlatched.addon import HTTPS_HEADER
 from unlatched.automatic import AutomaticBrowser, SetupCode, StrangerCheck, find_setup_code
-from unlatched.browser import CAPTCHA, MAX_PLACES, ONLY_ERRORS, VERIFY_EMAIL
+from unlatched.browser import (
+    CAPTCHA,
+    MAX_PLACES,
+    ONLY_ERRORS,
+    TOO_MANY_REQUESTS,
+    VERIFY_EMAIL,
+)
 from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
 from unlatched.compose import (
@@ -1203,6 +1209,15 @@ LOGIN_ADVICE: dict[str, tuple[str, tuple[str, ...]]] = {
     ONLY_ERRORS: (
         " Try again, or use --manual if the app needs more time to start.",
         ("The app may still be starting. Try it in your own browser below, or Ctrl+C.",),
+    ),
+    # A new run starts with an empty app, so waiting only helps for the one that still runs.
+    TOO_MANY_REQUESTS: (
+        " Many apps have a setting for this limit. Make it higher for the test, or use --manual to "
+        "open the app in your own browser, a bit slower.",
+        (
+            "Many apps have a setting for this limit. If you want to make it higher for the test,",
+            "press Ctrl+C. Or do it yourself, in your own browser. Wait a few minutes first.",
+        ),
     ),
     NO_LOGIN: (
         " Use --manual to open it in your own browser.",

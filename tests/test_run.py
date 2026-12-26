@@ -876,6 +876,8 @@ def test_ssh_tunnel_explains_what_to_replace_if_the_address_is_internal(monkeypa
         ("the start page did not open", False, None, False, True, False),
         ("the sign-up page has a captcha", False, None, False, True, False),
         ("the app only answered with errors", False, None, False, True, False),
+        ("the app said that there were too many requests", False, None, False, True, False),
+        ("the app said that there were too many requests", False, ("me", "pw"), False, True, False),
         # Our own problem, so nothing about a login helps.
         ("the automatic browser failed: 'int' has no 'x'", False, None, False, True, False),
         ("the automatic browser failed: Timeout", False, ("me", "pw"), False, True, False),
@@ -972,6 +974,7 @@ def test_non_interactive_login_advice_matches_each_reason(
         ("the sign-up page has a captcha", [{"tries": "signing up"}], False, False),
         # Server errors -> do not suggest --user.
         ("the app only answered with errors", [], False, False),
+        ("the app said that there were too many requests", [], False, False),
         # Our own problem -> do not suggest --user.
         ("the automatic browser failed: 'int' has no 'x'", [], False, False),
     ],
@@ -1018,6 +1021,23 @@ def test_interactive_login_advice_and_existing_account_hint(
         assert "--env-file" in person.screen
         assert "No email can arrive in your own browser either" in person.screen
         assert "try in your own browser" not in person.screen
+
+
+def test_the_advice_after_too_many_requests_is_about_that_limit():
+    from unlatched import browser
+
+    assert run.TOO_MANY_REQUESTS is browser.TOO_MANY_REQUESTS
+    for has_login in (False, True):
+        script, person = run._advice_for(run.TOO_MANY_REQUESTS, has_login=has_login)
+        for text in (script, " ".join(person)):
+            assert "setting for this limit" in text and "for the test" in text
+        # A new run starts with an empty app. So waiting only helps for the one that still runs.
+        assert "wait" not in script.lower()
+        assert "Wait a few minutes" in " ".join(person)
+
+    for other in (run.ONLY_ERRORS, run.NO_START, run.BAD_LOGIN, "could not log in"):
+        script, person = run._advice_for(other)
+        assert "limit" not in script + " ".join(person)
 
 
 def test_browser_download_message_says_4_gb(monkeypatch):
