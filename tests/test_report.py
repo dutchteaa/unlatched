@@ -222,6 +222,7 @@ def test_run_passes_keep_to_the_report(monkeypatch):
             come_back_as_a_stranger=lambda so_far: so_far,
             names=(),
             contacted=[],
+            more_contacted=False,
             pages_left=False,
             uploads_failed=False,
             not_loaded=set(),
