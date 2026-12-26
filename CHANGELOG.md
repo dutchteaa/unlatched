@@ -4,8 +4,12 @@
 
 **unlatched could miss an open file.** If an app gives your file under every name, such as `/logo/anything.png`, the report said that it was protected. This is in every earlier version. Did you test an app where you can upload files? Then test it again.
 
+**The automatic browser could press a button that it couldn't read**, such as one that deletes the test account. Some apps build their buttons in a way (web components) that hid the words from unlatched, and then our list of words that it never clicks on didn't help. This is in every earlier version. It only happened inside the sandbox, so never to something of yours. But if the test account was gone, the rest of the test could miss things. Now the browser reads those words too. Did you test an app like that? Then test it again.
+
 Apps that unlatched could not test before:
 
+- **Apps made of web components.** The browser now reads their buttons, fields and messages in the same way as in other apps. Before, it often could not get in, or it missed pages.
+- **Apps with a setup that starts with only a button**, such as "Get started". It doesn't start a setup with a button that restores a backup.
 - **Apps that stop until their database is ready.** If your compose file has `restart`, Docker now starts such a part again while the app starts, at most 8 times. After that, a part that stops stays stopped, so the report can say so. It can take about half a minute longer before you hear that an app is really broken.
 - **Apps that allow only so many requests per minute.** unlatched waits if the app says for how long, also if it only refused the files of a page. Then it opens the page again, and asks for files that are the same for everyone only once. If that is not enough, it says so, and what you can do.
 - Apps with a setup that has its address after a `#`, such as `/#/setup`.
@@ -15,6 +19,7 @@ unlatched now also finds more:
 
 - Opens the closed menus on the start page, and looks at the main parts of the app before its settings. In a big app, it can now miss a page with settings that it opened before.
 - Saves its test text in big text fields that are not in a form, such as the one for a new note. Without that text, a leak could only show up as something to review.
+- Closes an introduction that lies on top of a page. Before, the browser only saw that introduction, and left the page behind it unused.
 - Waits until the app is done after a button that makes something, and also reads the links that are only there before that. In some apps, it left too early and missed pages.
 - Opens many more pages of an app that has them on one address, such as `?page=users`. Before, it opened at most four of each kind. A test can take longer now, because there is more to open.
 - Presses the "add" button on up to four kinds of pages, and the ones in a small menu. Before, it often only used the button in the menu that is on every page.
@@ -53,7 +58,8 @@ Apps that didn't start:
 - The automatic browser no longer crashes if a page sends something before the first click. In some apps, the test ended there.
 - If unlatched itself makes a mistake, it says so and where to report it. Before, it gave advice about your login.
 - A folder in your home folder is shown as you wrote it, such as `~/photos`. Before, you saw the path of a temporary folder.
-- If the automatic browser can't get in, `unlatched-help.md` keeps the steps of the sign-up and the logins. Before, it only had the first and the last steps, and often not the one that went wrong.
+- If the automatic browser can't get in, `unlatched-help.md` keeps the steps of the sign-up and the logins. Before, it only had the first and the last steps, and often not the one that went wrong. It now also has the real message of the page more often, and not the names of fields that are still empty.
+- If the page itself refuses what the browser filled in, it no longer sends the same sign-up again and again.
 - Says that `--port` is the port inside the container, and that the first login of an app is often in its documentation.
 
 ## 0.5.2 - 2026-12-26
