@@ -25,7 +25,7 @@ Other programs on your computer can see a password in a command. Set `UNLATCHED_
 
 ### `--manual`
 
-Use the app yourself, in your own browser. unlatched tells you what to do in three steps, and asks you to press Enter after each one. Use a private window, so cookies from your other apps stay out of the sandbox.
+Use the app yourself, in your own browser. unlatched tells you what to do in three steps, and asks you to press Enter after each one. If the app starts with a setup, there is one more: open the login page as a visitor, in another browser. Without that, the report can ask you to look at some pages that are open on purpose. Use a private window, so cookies from your other apps stay out of the sandbox.
 
 Unlike the automatic browser, your own browser can still reach the internet and other servers on your network. unlatched blocks redirects that lead out of the sandbox, but a page can still send your browser elsewhere through a script or a link, so use `--manual` only for an app you would also open normally.
 

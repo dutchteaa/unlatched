@@ -126,7 +126,7 @@ Does it say **gave only a part of a page that is the same for everyone**? Some a
 
 Does it say **led to the same address again**? The app sent the visitor back to the same page, and a login alone didn't open it either. So unlatched can't tell if the login is what protects it.
 
-Does it say **the app did not show if a well-known login works**? Then the app looked at none of the logins that unlatched tried, or it didn't show that it did. Some apps only accept an email address as a name, and others give the same error for a wrong name and a wrong password. So try a login such as `admin / admin` yourself. Does it say **the only one that we could try does not work**? Then this is true for all the others. If the app said that there were **too many requests**, test again later or try it yourself.
+Does it say **the app did not show if a well-known login works**? Then the app looked at none of the logins that unlatched tried, or it didn't show that it did. Some apps only accept an email address as a name, and others give the same error for a wrong name and a wrong password. So try a login such as `admin / admin` yourself. Does it say **the only one that we could try does not work**? Then this is true for all the others. If the app said that there were **too many requests**, try it yourself. Or look for a setting for that limit, and make it higher for the test.
 
 Does it say **every upload failed**? The app has a field for files, but it took none of ours, or it sent them in a way that unlatched can't recognise. So unlatched doesn't know who can open uploaded files. Upload one yourself with [`--manual`](../options/#--manual).
 

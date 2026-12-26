@@ -162,7 +162,7 @@ It is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
 | Option | What it does |
 | --- | --- |
 | `--user`, `--password` | Log in with this account instead of signing up |
-| `--manual` | Use the app yourself, in your own browser. unlatched tells you what to do in three steps |
+| `--manual` | Use the app yourself, in your own browser. unlatched tells you what to do, step by step |
 | `--service`, `--port` | Choose what to open, if unlatched can't tell. The port is the one inside the container |
 | `--env-file` | Test values for variables in the compose file. **Never use your real `.env`** |
 | `--keep` | Leave the app running, so you can try the `curl` commands. `unlatched clean` removes it |

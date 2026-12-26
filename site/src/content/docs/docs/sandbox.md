@@ -12,6 +12,7 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 | `image` | Shown in the list before starting. An image from an IP address, this computer, or a private name in `/etc/hosts` (such as `localhost:5000/app` or a server on your network) is not downloaded automatically; run `docker pull` yourself first if you trust it. As with every `docker pull`, a registry can send Docker to another address to log in. If Docker can tell that you built the image yourself, unlatched says so, because your `.env` can be in it |
 | `ports` | Not published. You can only open the app on your own computer, on `127.0.0.1` |
 | Volumes | New and empty |
+| `restart` | Only used while the app starts, and at most 8 times. After that, a part that stops stays stopped, so the report can say so |
 | A small file next to the compose file, such as a config file | Mounted from a copy. You see which files first, with a reminder to check that they hold no passwords or keys |
 | Files that are often private, such as `.ssh`, `.git`, `.netrc` and `.docker/config.json`. In a home folder: every hidden file | Never copied. A file is left out, so the app has the one from its image, if there is one. A folder is new and empty |
 | Any other folder of yours | New and empty |
@@ -42,7 +43,7 @@ With [`--manual`](../options/#--manual), your own browser can still reach the in
 
 Every container also gets wide limits for memory, processes and logs, to limit what one container can use (an app with many parts can still use a lot). If your computer runs out of memory, Linux stops the sandbox first. Starting the containers stops after 15 minutes, and testing stops after one hour (time waiting for you in your own browser doesn't count).
 
-While waiting for the app to start, unlatched waits up to 45 seconds if the app answers with a `500` error (for example while a database is still starting) or with a start page that keeps reloading itself, and tells you while it waits.
+While waiting for the app to start, unlatched waits up to 45 seconds if the app answers with a `500` error (for example while a database is still starting) or with a start page that keeps reloading itself, and tells you while it waits. If a part stops with an error and your compose file has `restart` for it, Docker starts it again, because some apps stop until their database is ready.
 
 ## What is removed afterwards
 
@@ -66,7 +67,7 @@ Some apps can't work with these limits. unlatched then shows the last messages o
 
 **The app needs power over your computer**, such as `docker.sock`. unlatched never gives that to an app.
 
-**Docker refuses a volume or a file.** That happens if the app has a file in a place where the sandbox puts an empty folder, for example because the file in your compose file doesn't exist on this computer. unlatched names the one that caused it. Make a copy of your compose file without that line, and test the copy.
+**Docker refuses a volume or a file.** That happens if the app has a file in a place where the sandbox puts an empty folder, for example because the file in your compose file doesn't exist on this computer. unlatched names the one that caused it. Make a copy of your compose file without that line, and test the copy. If Docker refuses something else, you see what it said.
 
 **The app needs files of yours.** Folders are empty in the sandbox. Small config files next to the compose file are copied, but not the ones that are often private. Is your compose file in your home folder? Then no hidden files are copied. Put the app in a folder of its own.
 
