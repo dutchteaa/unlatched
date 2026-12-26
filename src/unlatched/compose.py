@@ -487,7 +487,8 @@ class _Mounts:
 
     def __init__(self, sandbox, compose_dir, run_dir, env_files, labels):
         self.sandbox = sandbox
-        self.given_dir = compose_dir  # as Compose writes it, so it can have a link in it
+        # As Compose writes it: it can have a link in it, but not two slashes in front.
+        self.given_dir = Path("/", *compose_dir.parts[1:])
         self.compose_dir = compose_dir.resolve()
         self.run_dir = run_dir
         self.env_files = env_files

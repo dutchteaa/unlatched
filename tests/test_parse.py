@@ -11,6 +11,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -496,6 +497,23 @@ def test_the_largest_file_that_we_allow_stays_far_below_the_limit(write, monkeyp
     path = write(f"services:{services}")
     assert 900_000 < path.stat().st_size <= 1024 * 1024
     assert len(parse_compose(path).project["services"]) == 620
+
+
+def test_two_slashes_in_front_of_the_path_are_fine(write):
+    # Such as `$DIR/$FILE` in a script, with `DIR=/`.
+    write("services: {b: {image: x, volumes: ['./data:/data']}}", "base.yml")
+    path = write("services: {web: {extends: {file: base.yml, service: b}}}")
+    assert parse_compose(Path(f"/{path}")).project == parse_compose(path).project
+
+
+@pytest.mark.parametrize("name", ["a&b", "a$b", "a<b>", 'a"b', "a b", "é"])
+def test_the_folder_for_temporary_files_can_have_any_name(write, tmp_path, monkeypatch, name):
+    # Compose writes some of these characters in another way, so we could not find our folder.
+    (tmp_path / name).mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / name))
+    path = write("services: {web: {image: a, volumes: ['./app.conf:/app.conf']}}")
+    [mount] = parse_compose(path).project["services"]["web"]["volumes"]
+    assert mount["source"] == str(path.parent / "app.conf")
 
 
 def test_an_error_of_compose_names_the_file_of_the_user(write):

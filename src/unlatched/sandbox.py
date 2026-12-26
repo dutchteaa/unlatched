@@ -182,7 +182,10 @@ def docker(*args: str) -> str:
 @contextlib.contextmanager
 def _clean_environment():
     """Yield an environment for `docker compose` without the user's variables and settings."""
-    with tempfile.TemporaryDirectory(prefix="unlatched-") as home:
+    # Compose writes some characters in another way, such as `$` and `&`. Then `parse_compose` can't
+    # find this folder in its answer.
+    normal = re.fullmatch(r"[\w/.-]+", tempfile.gettempdir())
+    with tempfile.TemporaryDirectory(prefix="unlatched-", dir=None if normal else "/tmp") as home:
         # Compose can be installed as a plugin in the user's own Docker folder.
         plugins = Path.home() / ".docker" / "cli-plugins"
         if plugins.is_dir():
@@ -368,7 +371,7 @@ class Parsed:
 def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
     """Let Compose parse the file, without the user's `.env`, shell variables or `env_file:`s."""
     given = path
-    path = path.absolute()
+    path = Path("/", *path.absolute().parts[1:])  # the first part can be `//`
     if path.is_dir():
         raise ComposeError(
             f"{given} is a folder. Pass the compose file inside it, such as "

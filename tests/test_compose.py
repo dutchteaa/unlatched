@@ -790,6 +790,16 @@ def test_a_hidden_link_to_a_folder_is_hidden_too(build, folder):
     assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / ".keys" / "key")]}))
 
 
+def test_two_slashes_in_front_of_the_compose_folder_change_nothing(folder, tmp_path):
+    (folder / "vault").mkdir()
+    (folder / "vault" / "key").write_text("private")
+    (folder / ".ssh").symlink_to("vault")
+    project = {"services": {"web": {"image": "a", "volumes": [bind(folder / ".ssh" / "key")]}}}
+    place = Path(f"/{folder}")
+    found = build_sandbox(project, compose_dir=place, run_id=RUN, run_dir=tmp_path / "run")
+    assert_replaced_by_an_empty_volume(found)
+
+
 def test_a_dot_above_the_compose_folder_does_not_count(tmp_path):
     # Such as an app in ~/.apps/wiki.
     folder = tmp_path / ".apps" / "wiki"
