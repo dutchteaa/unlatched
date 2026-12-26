@@ -987,6 +987,15 @@ def test_a_link_in_code_that_works_for_everyone_stays_confirmed(web):
     assert verdicts(check(web, logged_in))[link] == Verdict.CONFIRMED
 
 
+@pytest.mark.parametrize("made_up", [(500, {}, "error"), (429, {}, ""), LOST])
+def test_an_open_page_stays_confirmed_if_the_address_before_it_says_nothing(web, made_up):
+    # We only saw that it is open, and not that it repeats an address.
+    web.pages = {FILE: moved("/blob/1", "/login"), "/blob/1": f"mine {CANARY}", "/login": "log in"}
+    web.default = made_up
+    report = check(web, [sent_to("/blob/1"), get("/blob/1", COOKIE)])
+    assert verdicts(report)["/blob/1"] == Verdict.CONFIRMED
+
+
 def test_a_list_that_an_address_with_our_name_leads_to_stays_confirmed(web):
     web.pages["/notes"] = f"<li>{CANARY}</li>"
     web.default = moved("/notes")  # also for every other name

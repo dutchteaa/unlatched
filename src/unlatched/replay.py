@@ -692,6 +692,8 @@ def check_logged_out(
                             )
                             leave = set(), known_secrets, {}
                             echoes = _echoes(replayer, start, headers, anonymous, canary, leave)
+                            # If that one says nothing, all we know is that this page is open.
+                            echoes = echoes or []
                 result = classify(
                     control,
                     anonymous,
