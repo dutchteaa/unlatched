@@ -234,7 +234,9 @@ env -i PATH=<fixed> HOME=<tmp> docker compose --env-file <file or /dev/null> \
 
 While starting, `wait_until_ready()` waits up to 45 seconds (`ERROR_WAIT`) for an HTTP `500` or a small HTML start page that only reloads itself (`Refresh` header or `<meta http-equiv="refresh">`, no forms or links, capped at 16 KB / 2 s), and tells the user via `tell`. An app that gave a `500` or reloaded itself before and is too slow at the last try is still tested; a `502` at the last try stops the run.
 
-Some apps won't start like this. Show the container logs and say which removed setting is the likely cause. A cause matched in the log (`causes_in_log`) goes first; blank variables only count as a likely cause if a log line says something is wrong with them (and not `[DEBUG]`), otherwise list them as a note.
+Some apps won't start like this. Show the container logs and say which removed setting is the likely cause. If Docker itself refuses a mount, its error has the place in the container: name exactly that mount (`refused_mount`). A cause matched in the log (`causes_in_log`) goes first; blank variables only count as a likely cause if a log line says something is wrong with them (and not `[DEBUG]`), otherwise list them as a note.
+
+If variables have no value, or an `env_file` was not read and there is no `--env-file`, say that this can be the cause and how to give test values. Do that when the app doesn't start, when it only gives errors, and before the error of Compose if it can't read the file. "Try again" alone helps nobody then.
 
 Sometimes only a part stops, such as the database, and the app still shows its pages. Look for this at the end of the run, and when the browser can't get in. A part that stops with exit code `0` is fine, because it only prepared something. The report names the part that stopped. Its last messages only go to the screen.
 
@@ -246,14 +248,17 @@ Containers are not a perfect security boundary. The README must recommend runnin
 
 **Credentials.** For logged-out requests, send only headers we know are harmless (such as `Accept` and `User-Agent`) and headers the browser already sent with the same value before login. Never send cookies or `Authorization`. An unusual login header then can't slip through. Remove query parameters such as `token`, `api_key` and `access_token`, any whose value is also used as a credential, and `;jsessionid=`. Take a session (from `Authorization`, or a cookie with a name such as `session`) out of every part of the address, also the path. Not other cookies, such as `theme` or `auth_user`: those can be a name that is in the address too, and without it a leak would stay hidden. A value of at most 15 small letters, `-`, `.` and `_` in a cookie counts as a name and not as a session. For the same reason, never take out a part of our test text or of the name or email address of the test account.
 
+**Headers that we left out.** A page can look closed only because we left out a header that has nothing to do with the login. Some apps give a part of a page only with a header that says on which page the browser is. So if a page looks closed, ask once more with the headers that have the address of a recorded page as their value (`_as_visitor`). Never one with a name that can be a login (`LOGIN_HEADER`), and never a value with a credential in it. All other headers stay left out: we don't know what they are.
+
 **Sessions that change.** Many apps replace the session with every answer. For requests with a login, always use the newest cookies and token, also from the answers to our own replays. Otherwise it looks as if the session ended during the test.
 
 **Our own addresses.** Our proxy does what we ask below `/__unlatched__/`, and an app can choose what we ask for: with a redirect, a link, or a folder. So `Replayer.get()` never sends a request there.
 
 **Logout links.** Never request a URL that looks like a logout link, not even with GET, because it can end the user's session halfway through the check. Count it as skipped.
 
-**A repeated address is not a leak.** "Cannot GET /files/unlatched-3f9c1a7e.txt" contains the canary but reveals nothing. If the URL itself contains the canary, also request it with a made-up name. If the answers are the same apart from that name, the canary doesn't count. If an answer for a made-up name gets lost, or two made-up names get different answers, the page can't be confirmed.
+**A repeated address is not a leak.** "Cannot GET /files/unlatched-3f9c1a7e.txt" contains the canary but reveals nothing. If the URL itself contains the canary, also request it with a made-up name. If the answers are the same apart from that name, the canary doesn't count. If a made-up name gets our real text too, nobody repeated it: the app doesn't look at the name, and the file is open under every name. That is a leak. If an answer for a made-up name gets lost, or two made-up names get different answers, the page can't be confirmed.
 
+- **Our text can be the name of the whole site**, and then it is on every page. So if a made-up name gets it too, also look at the login pages and at an address that can't exist. If it is on all login pages or on that address, it only counts as repeated if the answer is one of those pages. Otherwise we can't tell, so it is a review and never protected.
 - **An error page** (`401`, `403`, `404` or `410`) can have the name of a project at the top, only if that project exists. So our text there doesn't count if it is only the name from the address. It does count if our text is not in the address, if a made-up name gets our real text too, or if the answer is the page itself (the same as with a login) or a download.
 - **Behind a redirect**, also compare with the address where it started, because the page can have that one in code. Follow the made-up names in the same way, and compare where they end. If our real text is there for a made-up name, nobody repeated it, so it is a leak. If the address where it started says nothing, a page that is open stays confirmed.
 - **A redirect to a page that was opened before the login**, such as `/login?next=/notes/...`, only repeats the address, also if a made-up name gets a `404` (`_only_asks_for_login`, also in checks 5 and 7). But if our text is still there without those addresses, the app sent the private page along, and that is a leak. Never say this of a redirect to another place: it can be an open link to our file.
@@ -270,8 +275,10 @@ For each unique GET recorded while logged in, send it once with credentials (the
 4. Same as the login page, or as the page for a random path that doesn't exist: protected. Many single-page apps answer 200 for everything.
 5. The URL was also loaded before login: public by design. This comes after the login page rule, because some apps show their login page on every address.
 6. It came with the app: public. That is a script, stylesheet, font or WebAssembly file (`application/wasm`), or a file with a `Last-Modified` date from before the run, because the sandbox starts empty. Ignore dates up to 1980, which some apps send for live pages. The report shows how many files this covers.
-7. 2xx and matches the control: **review**.
+7. 2xx and matches the control: **review**. But skipped if it only did that with the header of a page (see "Headers that we left out"): everyone gets that part of the page, and without our text we can't judge it.
 8. Anything else: **review**, with the reason.
+
+A finding that needs such a header keeps it in `Result.needs`, and says so in its reason. If a page leads to its own address again without a login, and also with only the login, it is skipped: then the login is not what is missing.
 
 Two pages are the same only if they are equal after ignoring the parts that change on every request. Never use "looks similar", because that can hide a leak. Some login pages contain the requested address in code. Request the login page with two made-up query parameters to find that part, and ignore only what differs. Both can be from the same second, so if a page can still be the login page with another time on it, ask for the login page once more (`show_this_now`).
 
@@ -279,11 +286,11 @@ Don't ignore images and downloads. Private uploads are often the thing that leak
 
 ### 2. Open folder listings
 
-For each recorded file URL, request its parent folders without a login. A listing that contains the canary's filename, or the name the app gave that file, is **confirmed**. Any other listing is **review**. There are more kinds of listings than we know, so any page with the full name of our file is confirmed too, unless the browser opened it itself (then check 1 looks at it). Look at no more than 20 folders above a file: an app can make an address with thousands.
+For each recorded file URL, request its parent folders without a login. A listing that contains the canary's filename, or the name the app gave that file, is **confirmed**. Any other listing is **review**. There are more kinds of listings than we know, so any page with the full name of our file is confirmed too, unless the browser opened it itself (then check 1 looks at it). A list has to have the name on the page itself. If the address sends one file (a picture, a download, or our file name only in `Content-Disposition`), it is no list but an open file, so it is a finding of check 1. Look at no more than 20 folders above a file: an app can make an address with thousands.
 
 ### 3. Session works after logout
 
-Only use URLs that check 1 found to be protected and that look different without a login, leaving out pages whose login already stopped working before the logout. Replay them with the old credentials after logout. Before a finding, ask for the page without a login so a changing public page isn't reported, and ask for a link with a signature as it was, because that works for everyone. A page that changed isn't closed: with our canary on it (and not in the address or a cookie that we send), the session still works, and a `200` without it only counts as closed if a visitor gets the same page. If they still return the control's content, report **one** finding with the affected URLs, not one per URL. If no logout request was recorded, say "not tested". For a JWT, mention when it expires.
+Only use URLs that check 1 found to be protected and that look different without a login, leaving out pages whose login already stopped working before the logout. Replay them with the old credentials after logout. Before a finding, ask for the page without a login so a changing public page isn't reported, and ask for a link with a signature as it was, because that works for everyone. A page that changed isn't closed: with our canary on it (and not in the address or a cookie that we send), the session still works, and a `200` without it only counts as closed if a visitor gets the same page. If a page also opens without the session but with the other headers that we left out, the login is not the difference: then only our canary on it counts, and otherwise the page is not tested. If they still return the control's content, report **one** finding with the affected URLs, not one per URL. If no logout request was recorded, say "not tested". For a JWT, mention when it expires.
 
 ### 4. Getting in as a stranger
 
@@ -303,7 +310,7 @@ A page can ask for a login and still not check whose login it is. The second acc
 3. Account 2 also came across the canary by itself, just by looking around: the app shares things on purpose. One **review** finding for the whole app.
 4. Account 2 could only open it by its address: **confirmed**.
 
-- Start with headers that can't log anyone in, and add only what account 2 sent itself. Never fall back to a cookie or token of account 1: it would open its own page, and that looks like a leak.
+- Start with headers that can't log anyone in (also the one with the page where the browser was, as account 1 sent it), and add only what account 2 sent itself. Never fall back to a cookie or token of account 1: it would open its own page, and that looks like a leak.
 - Let the browser of account 1 leave the app first. An open page can keep asking for news, and those requests would look as if account 2 made them.
 - First prove that the session of account 2 works, on a private page that it also opened itself. Without that, say "not tested".
 - Test only if account 2 can see things of account 1. The first account is often the administrator, who may see everything.

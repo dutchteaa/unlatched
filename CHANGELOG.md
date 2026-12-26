@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+**unlatched could miss an open file.** If an app gives your file under every name, such as `/logo/anything.png`, the report said that it was protected. This is in every earlier version. Did you test an app where you can upload files? Then test it again.
+
+Fewer false alarms:
+
+- "You stay logged in after logging out" is no longer reported if everyone gets that part of a page. Some apps send their pages in parts, and those parts only came with a header that unlatched left out for visitors.
+- A page that says "not found" or "no access", with the name of your project at the top, is no longer called a leak. A page like that with more private text on it is now also called protected, unless it is the same page as with a login or a download.
+- One open file is no longer called a list of files. It is still reported, as a file that anyone can read.
+
+More honest numbers:
+
+- Parts of pages that are the same for everyone are now skipped, and the report says how many. Before, they counted as protected.
+
+Apps that didn't start:
+
+- A file that unlatched doesn't copy, such as `.env` or `/etc/localtime`, is now left out. Before, the app got an empty folder in that place, and then Docker often refused to start it.
+- If an app misses its settings, unlatched says so and tells you how to give test values with `--env-file`. Before, it often only said "Try again".
+- If Docker refuses a volume or a file, unlatched names the one that caused it.
+- Says that `--port` is the port inside the container, and that the first login of an app is often in its documentation.
+
 ## 0.5.2 - 2026-12-26
 
 Small repairs, after we checked 0.5.1 once more.

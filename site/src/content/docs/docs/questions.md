@@ -27,7 +27,8 @@ When it still can't get in, unlatched tells you why and what to do next:
 
 - **Email verification or a sign-in link:** no email can arrive in the sandbox, also not in your own browser. Turn off email verification or set a login in `--env-file`.
 - **A captcha:** unlatched doesn't solve captchas (an answer, a picture or a sum). An ordinary checkbox "I am not a robot" only gets ticked if the form says that it is required. Sign up yourself in your own browser with `--manual`.
-- **Anything else:** give unlatched a login with `--user` and `--password`, or log in and click around in your own browser with `--manual`. See [Options](../options/#getting-in).
+- **The app only gives errors:** often it misses its settings. If your compose file has an `env_file` or variables without a value, unlatched names them. Give made-up values with [`--env-file`](../options/#--env-file).
+- **Anything else:** look in the documentation of the app, because the first login is often in there. Give unlatched that login with `--user` and `--password`, or log in and click around in your own browser with `--manual`. See [Options](../options/#getting-in).
 
 When the automatic browser can't get in, unlatched also saves a file called `unlatched-help.md` in your current folder (or the folder from `--output`), readable only by you. Nothing is ever sent anywhere by itself.
 

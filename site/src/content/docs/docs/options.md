@@ -43,7 +43,7 @@ Does the setup ask for a code that the app saved in a file? If the log of the ap
 
 ### `--service` and `--port`
 
-What to open, if the compose file has more than one web page and unlatched can't tell which one is the app. The port is the one inside the container. If the app opens on an HTTP port that only sends visitors to HTTPS on another port, use `--port` to choose the HTTPS port.
+What to open, if the compose file has more than one web page and unlatched can't tell which one is the app. The port is the one inside the container, and not the one that you type in your browser. In `ports: ["8080:80"]`, that is `80`. If the app opens on an HTTP port that only sends visitors to HTTPS on another port, use `--port` to choose the HTTPS port.
 
 ```bash
 unlatched docker-compose.yml --service web --port 8080

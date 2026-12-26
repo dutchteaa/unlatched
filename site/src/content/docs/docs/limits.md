@@ -11,6 +11,14 @@ unlatched only repeats requests that read, not requests that save or delete, suc
 
 Some apps use `POST` for almost everything. The report then warns you that only a small part of the app was tested.
 
+## Pages that come in parts
+
+Some apps send only a part of a page if the browser asks for it with a special header. If a visitor gets the same part, and our test text is not in it, unlatched can't tell if there is something private in it. It skips those parts, and the report shows how many there were.
+
+## Error pages with a name on them
+
+A page such as "not found" or "no access" can have the name of your project on it. unlatched doesn't call that a leak if the name is also in the address. If such a page shows more than the name, unlatched can miss that.
+
 ## Live connections
 
 Such as WebSockets, which chat apps and live dashboards use. If the app uses them and unlatched found at most 2 private pages, the report warns you that maybe only a small part was tested.

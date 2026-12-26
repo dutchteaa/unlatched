@@ -17,7 +17,7 @@ CONFIRMED: Anyone can list the uploaded files
 
 ## Confirmed or review
 
-**Confirmed** means there is proof. While it was logged in, unlatched saved a random text such as `unlatched-0f8702a8` in the app. If that text comes back without a login, then a stranger can read what you save too. The same goes for a second account that can open it.
+**Confirmed** means there is proof. While it was logged in, unlatched saved a random text such as `unlatched-0f8702a8` in the app. If that text comes back without a login, then a stranger can read what you save too. It doesn't count if the app only repeats the address, or if a page such as "not found" only has the name from the address on it. The same goes for a second account that can open it.
 
 **Review** means it looks odd, but unlatched can't be sure. The app gave the same answer with and without a login, for example, or it lets anyone make an account. Only you can decide if that is fine.
 
@@ -122,9 +122,15 @@ Does it say **the test is not complete**? Something stopped part of the test fro
 
 Does it say **the automatic browser stopped clicking around**? It ran out of time before opening every page of a big app. That doesn't change the exit code; use [`--manual`](../options/#--manual) if you want to open more pages yourself.
 
+Does it say **gave only a part of a page that is the same for everyone**? Some apps send a page in parts, and a visitor gets those parts too. Such a part without the test text can be an empty frame, or it can have something private in it. unlatched can't tell, so it skips them and doesn't call them protected. If the test text is in one, it is still a finding.
+
+Does it say **led to the same address again**? The app sent the visitor back to the same page, and a login alone didn't open it either. So unlatched can't tell if the login is what protects it.
+
 If more was skipped than tested, the report warns you. It also warns you if the app uses live connections and at most 2 private pages were found. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses (right in the result line when nothing was found), which other web ports were not tested, and which ports are not a web page (such as databases or UDP ports). To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
 Does it say **the app did not show if admin / admin works**? After that login, the app showed nothing that proves if it worked or not. So it isn't a finding, but you can't rule it out either: try that login yourself. The report can say the same about a second account. When nothing was found, this is right in the result line too, and it doesn't change the exit code. The result line also says when our test text did not come back on any page that unlatched opened. Without it, a leak can only show up as something to review. Maybe the app didn't save it, or it only shows it in a way that unlatched can't repeat, such as with `POST`.
+
+Does it say **not tested: the private pages also open without the login, if we send the other headers**? Then those pages say nothing about your session: everyone gets them. Without the test text on them, unlatched can't tell if there is something private in them.
 
 Does it say **not tested: the private pages look different now**? Those pages changed in between, so unlatched can't tell if the old session still works after the logout. That says nothing about the app, and it doesn't change the exit code.
 
