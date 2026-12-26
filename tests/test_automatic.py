@@ -3516,6 +3516,11 @@ def test_getting_in_remembers_that_we_could_not_tell(landed, home, there, answer
 def test_a_logout_that_we_can_not_see_is_not_tested(logged_in, why):
     visitor = object.__new__(browser.Visitor)
     visitor.open = visitor.click = lambda *_: True
+    visitor.base, visitor.places = "http://127.0.0.1:1", {"http://127.0.0.1:1"}
+    visitor.waiting, visitor.endless = MagicMock(), set()
+    # The app really gets the request to log out.
+    logout = SimpleNamespace(url="http://127.0.0.1:1/logout", method="POST")
+    visitor.click = lambda *_: visitor.on_request(logout) or True
     visitor.clear_the_way = lambda: None
     visitor.page = SimpleNamespace(locator=lambda _: "dialog")
     visitor.user, visitor.email, visitor.names = "me", "me@example.com", []
@@ -3523,6 +3528,80 @@ def test_a_logout_that_we_can_not_see_is_not_tested(logged_in, why):
     visitor.logged_in = lambda: logged_in
     answer = visitor.leave()
     assert (answer["ok"], answer.get("why")) == (not why, why)
+
+
+def test_the_words_in_an_open_menu_are_not_those_of_the_menu():
+    menu = control("Account Profile Log out", menu=True) | {"own": "Account"}
+    link = control("Log out", href="http://127.0.0.1:1/logout")
+    visitor = page_with(controls=[menu, link])
+    assert visitor.find_log_out()[0] is link
+    # But we still see that something in there is dangerous.
+    menu = control("More Delete account", menu=True) | {"own": "More"}
+    assert page_with(controls=[menu]).find(browser.DANGER) is None
+    assert browser.DANGER.search(browser.name_of(menu))
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "asked"),
+    [
+        ("GET", "/logout", True),
+        ("POST", "/api/auth/signout", True),
+        ("DELETE", "/api/session", True),
+        ("DELETE", "/api/login", True),
+        ("DELETE", "/api/tokens/current", True),
+        ("DELETE", "/api/notes/1", False),
+        ("DELETE", "/api/authors/1", False),
+        ("GET", "/api/session", False),
+        ("GET", "/icons/logout.svg", False),
+    ],
+)
+def test_a_request_to_log_out_is_recognised(method, path, asked):
+    visitor = page_with()
+    visitor.waiting, visitor.endless = MagicMock(), set()
+    visitor.on_request(SimpleNamespace(url=visitor.base + path, method=method))
+    assert visitor.asked_out is asked
+
+
+HIDDEN = "http://127.0.0.1:1/logout"
+
+
+@pytest.mark.parametrize(
+    ("hidden", "logged_in", "opened", "why"),
+    [
+        # The button did nothing, but the link behind it does.
+        (HIDDEN, [True, False], [HIDDEN], None),
+        (HIDDEN, [None, False], [HIDDEN], None),
+        (HIDDEN, [True, True], [HIDDEN], "the app still showed private pages after the logout"),
+        # The app never got a request to log out, so we can't say that it ignored one.
+        (None, [True], [], "we could not log out"),
+        ("http://127.0.0.1:1/home", [True, True], ["http://127.0.0.1:1/home"], "we could not log"),
+        # It worked, so there is no reason to try again.
+        (HIDDEN, [False], [], None),
+    ],
+)
+def test_a_logout_button_that_does_nothing(hidden, logged_in, opened, why):
+    visitor = page_with(controls=[control("Log out")])
+    visitor.waiting, visitor.endless = MagicMock(), set()
+    visitor.start = "http://127.0.0.1:1/"
+    there = [(control("Log out"), None)]
+    there += [(control("Log out", href=hidden, visible=False), None)] if hidden else []
+    visitor.controls = lambda root=None: [] if root == "dialog" else there
+    went = []
+
+    def go(address):
+        went.append(address)
+        return visitor.on_request(SimpleNamespace(url=address, method="GET")) or True
+
+    visitor.open, visitor.click = go, lambda *_: True
+    visitor.clear_the_way = lambda: None
+    visitor.page.locator = lambda _: "dialog"
+    visitor.user, visitor.email, visitor.names = "me", "me@example.com", []
+    visitor.logged_in = lambda: logged_in.pop(0)
+    answer = visitor.leave()
+    assert [address for address in went if address != visitor.start] == opened
+    assert answer["ok"] is (why is None)
+    assert (answer.get("why") or "").startswith(why or "")
+    assert not logged_in
 
 
 @pytest.mark.parametrize(
@@ -4211,6 +4290,11 @@ def crowded():
 def test_files_that_the_app_refused_were_not_uploaded(crowded):
     assert crowded.uploads_failed
     assert crowded.findings == []
+
+
+@pytest.mark.docker
+def test_a_logout_that_is_only_in_a_menu_is_found(crowded):
+    assert "the old session stopped working" in crowded.logout
 
 
 @pytest.mark.docker

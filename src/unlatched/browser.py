@@ -354,6 +354,12 @@ READ_CONTROLS = (
   const iconNames = n => (n.getAttribute('class') || '').split(/\\s+/)
     .map(c => c.match(/^(?:fa|fas|far|fal|fab|bi|mdi|ti|ri|lucide|feather|heroicon|icon)[-_](.+)/i))
     .filter(Boolean).map(m => m[1]);
+  // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
+  const nameOf = (e, text) => [...new Set([e.getAttribute('aria-label'), e.title,
+    text.replace(/^([a-z_]{3,})(?=[A-Z])/, '$1 ')])].filter(Boolean).join(' ').trim().slice(0, 200);
+  // Some menus are around their own links. When they are open, those words are not of the menu.
+  const ownText = e => els.filter(other => other !== e && e.contains(other))
+    .reduce((text, other) => text.replace(other.innerText, ''), e.innerText || '');
   return els.map((e, index) => {
     const use = e.querySelector('use');
     const useHref = use ? (use.getAttribute('href') || use.getAttribute('xlink:href') || '') : '';
@@ -367,15 +373,13 @@ READ_CONTROLS = (
       e.id, e.name, e.getAttribute('data-action'), e.getAttribute('data-testid'),
       useHref.replace(/^#/, ''), ...icons, formAction,
     ].filter(Boolean).join(' ').replace(/[-_]+/g, ' ').trim().slice(0, 200);
+    const label = nameOf(e, e.innerText || e.value || '');
+    const menu = e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]');
     return {
       index, visible: visible(e) && !e.disabled, href: e.tagName === 'A' ? e.href : null,
       submit: e.type === 'submit',
       form: formOf(e),
-      menu: e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]'),
-      // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
-      label: [...new Set([e.getAttribute('aria-label'), e.title,
-        (e.innerText || e.value || '').replace(/^([a-z_]{3,})(?=[A-Z])/, '$1 ')])]
-        .filter(Boolean).join(' ').trim().slice(0, 200),
+      menu, label, own: menu ? nameOf(e, ownText(e)) : label,
       hint,
     };
   });
@@ -596,6 +600,7 @@ class Visitor:
     accepted = 0  # files that the app took
     chosen = 0  # files that we chose on this page, and that the app didn't take yet
     file = b""  # the last one of those
+    asked_out = False  # True: the page sent a request to log out
     status = 200  # of the last answer to `open`, and 0 if there was none
     app_failed = False  # True: it gave an error instead of a page, or for something that we sent
     got_error = False  # True: at least one open() got 0, 429 or 5xx
@@ -651,6 +656,12 @@ class Visitor:
 
     def on_request(self, request):
         self.wrote |= request.method not in ("GET", "HEAD", "OPTIONS")
+        # Not a picture of a logout button.
+        path = unquote(request.url.partition("//")[2].partition("/")[2])
+        ends = LOG_OUT.search(path) and not self.is_file(request.url)
+        if request.method == "DELETE":  # the same idea as in replay.py
+            ends = ends or re.search(r"session|login|token|auth(?!or)", path, re.I)
+        self.asked_out |= bool(ends)
         self.remember_part(request.url)
         if shape(request.url) not in self.endless:
             self.waiting.add(request)
@@ -866,12 +877,14 @@ class Visitor:
                 href = info["href"] or self.base
                 if not href.startswith("javascript:") and not self.is_ours(href):
                     continue  # another website, and the sandbox can't reach that
-                text = f"{info['label']} {unquote(urlsplit(href).path)}"
+                path = unquote(urlsplit(href).path)
+                text = f"{info['label']} {path}"
+                own = f"{info.get('own', info['label'])} {path}"
                 if by_icon:
-                    text = info.get("hint", "")
+                    text = own = info.get("hint", "")
                     if info["label"] or says_other(info):
                         continue
-                if (info["visible"] or not visible) and pattern.search(text):
+                if (info["visible"] or not visible) and pattern.search(own):
                     if not (avoid and avoid.search(text)):
                         yield info, control
 
@@ -2142,22 +2155,31 @@ class Visitor:
 
     def leave(self) -> dict:
         self.deadline = time.monotonic() + 60
-        self.open(getattr(self, "start", "/"))
+        start, still_in = getattr(self, "start", "/"), True
+        self.open(start)
         self.clear_the_way()
+        self.asked_out = False
         found = self.find_log_out(nameless=True)
         if found:
             self.click(found[1])
             confirm = self.find(LOG_OUT, self.page.locator("[role=dialog], dialog[open]"))
             if confirm:
                 self.click(confirm[1])
-        else:
-            hidden = self.find(LOG_OUT, visible=False)
-            if not hidden or not hidden[0]["href"]:
+            still_in = self.logged_in()
+        if still_in is not False and not self.asked_out:
+            # A click can miss, or the button is in a menu that we can't open. Then use its link.
+            if found:
+                self.open(start)
+            links = [info["href"] for info, _ in self.find_all(LOG_OUT, visible=False)]
+            if link := next(filter(None, links), None):
+                self.open(link)
+                still_in = self.logged_in()
+            elif not found:
                 return {"ok": False, "why": "found no logout button"}
-            self.open(hidden[0]["href"])
-        still_in = self.logged_in()
         if still_in is None:
             why = "the app gave no normal page after the logout button"
+        elif still_in and not self.asked_out:
+            why = "we could not log out"
         elif still_in:
             why = "the app still showed private pages after the logout button"
         else:
