@@ -1013,12 +1013,12 @@ def _restarts(run_id: str, service: str) -> int:
     return max((container["RestartCount"] for container in _inspect(*names)), default=0)
 
 
-def crashed_services(run_id: str, main: str = "") -> list[str]:
+def crashed_services(run_id: str, main: str = "", *needed: str) -> list[str]:
     """List the parts of the app that stopped with an error.
 
     Without an error it is normal: some parts only prepare something, such as the database. If the
-    app did not start, give the `main` part, that we open. That one may never stop, not even if
-    Docker started it again.
+    app did not start, give the `main` part, that we open, and the ones that are `needed` by
+    another part. Those may never stop, not even if Docker started them again.
     """
     crashed = set()
     for container in _inspect(*(name for name, _ in app_containers(run_id))):
@@ -1026,7 +1026,7 @@ def crashed_services(run_id: str, main: str = "") -> list[str]:
         state = container["State"]
         stopped = state["Status"] in ("exited", "dead", "restarting")
         if (stopped and state["ExitCode"] != 0) or (
-            service == main and (stopped or container["RestartCount"])
+            service in (main, *needed) and (stopped or container["RestartCount"])
         ):
             crashed.add(service)
     return sorted(crashed)

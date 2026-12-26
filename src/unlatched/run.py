@@ -183,7 +183,8 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             sandbox.start(run_id, compose, built.copies)
             sandbox.wait_until_ready(run_id, f"http://{public}", entry[0], tell=person.show)
             # Before anyone looks at the app.
-            if sandbox.stop_restarts(run_id):
+            restarts = any("restart" in s for s in compose["services"].values())
+            if restarts and sandbox.stop_restarts(run_id):
                 sandbox.wait_until_ready(run_id, f"http://{public}", entry[0], tell=person.show)
         except SandboxError as error:
             _explain_failure(
@@ -191,7 +192,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
                 blank_variables=parsed.blank_variables,
                 has_values=bool(options.env_file),
                 error=str(error),
-                stopped=sandbox.crashed_services(run_id, entry[0]),
+                stopped=sandbox.crashed_services(run_id, entry[0], *_not_healthy(str(error))),
             )
             raise
         logins = [
@@ -1285,6 +1286,12 @@ def _show_other_place(person: Person, own: str) -> None:
     person.show("the sandbox, and it can be your real app.")
 
 
+def _not_healthy(error: str) -> list[str]:
+    """Return the services that another one waited for, and that Compose gave up on."""
+    needed = re.findall(r'condition "service_healthy" of service "([^"]+)" not met', error)
+    return list(dict.fromkeys(needed))
+
+
 def _explain_failure(
     person: Person,
     run_id: str,
@@ -1319,8 +1326,7 @@ def _explain_failure(
     named = [n for n in blank if re.search(rf"(?<!\[)\b{re.escape(n)}\b", "\n".join(lines))]
     env_file = None if has_values else next((c for c in changes if c.key == "env_file"), None)
     # Compose gives up at the first stop of such a part, also if Docker starts it again.
-    needed = re.findall(r'condition "service_healthy" of service "([^"]+)" not met', error)
-    if names := [name for name in dict.fromkeys(needed) if name in stopped]:
+    if names := [name for name in _not_healthy(error) if name in stopped]:
         person.show(f"\nService `{', '.join(names)}` stopped. Another part only starts if that one")
         person.show("is healthy, so Docker gave up.")
     if mount := sandbox.refused_mount(error, changes):

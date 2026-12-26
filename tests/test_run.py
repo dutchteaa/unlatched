@@ -1,6 +1,7 @@
 """Whatever happens during a run, everything that it started has to go away again."""
 
 import contextlib
+import json
 import os
 import signal
 import subprocess
@@ -368,7 +369,6 @@ def test_the_last_messages_need_no_answer_from_the_app(monkeypatch):
     assert "localhost:3000" in parts.https()
     parts.replayer.limit.stop("the proxy stopped")
     parts.replayer.limit.error = SandboxError("gone")
-    monkeypatch.undo()
     assert parts.link("localhost:3000") == "https://localhost:3000"
 
 
@@ -600,6 +600,45 @@ def test_a_failed_start_explains_the_error_of_docker(docker_calls, monkeypatch):
     with pytest.raises(SandboxError):
         run_app(TINY, FakePerson(interactive=False))
     assert seen == ["it did not start"]
+
+
+def test_a_part_that_others_wait_for_can_run_for_a_moment(monkeypatch):
+    # Between two tries, Docker says that it runs. Then the user would not hear that it stopped.
+    def container(name, status, restarts):
+        state = {"Status": status, "ExitCode": 0}
+        labels = {"com.docker.compose.service": name}
+        return {"RestartCount": restarts, "State": state, "Config": {"Labels": labels}}
+
+    found = [container("web", "created", 0), container("db", "running", 2)]
+    found.append(container("worker", "running", 2))
+    monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [("a", "web")])
+    monkeypatch.setattr(sandbox, "docker", lambda *args: json.dumps(found))
+    assert sandbox.crashed_services("0123456789ab") == []
+    assert sandbox.crashed_services("0123456789ab", "web") == []
+    assert sandbox.crashed_services("0123456789ab", "web", "db") == ["db"]
+
+
+def test_a_failed_start_looks_at_the_part_that_others_wait_for(docker_calls, monkeypatch):
+    def start(*_):
+        raise SandboxError('condition "service_healthy" of service "db" not met: unhealthy')
+
+    asked = []
+    monkeypatch.setattr(sandbox, "start", start)
+    monkeypatch.setattr(sandbox, "crashed_services", lambda _, *names: asked.extend(names) or [])
+    with pytest.raises(SandboxError):
+        run_app(TINY, FakePerson(interactive=False))
+    assert asked == ["web", "db"]
+
+
+def test_an_app_without_restart_is_not_touched(docker_calls, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(sandbox, "stop_restarts", lambda run_id: stopped.append(run_id))
+    run_app(TINY, FakePerson())
+    assert stopped == []
+    web = {"image": "a", "ports": [{"published": "80", "target": 80}], "restart": "always"}
+    monkeypatch.setattr(sandbox, "parse_compose", lambda *_: Parsed({"services": {"web": web}}))
+    run_app(TINY, FakePerson())
+    assert len(stopped) == 1
 
 
 def values_missing(changes=("env_file",), blank=(), env_file=None):
