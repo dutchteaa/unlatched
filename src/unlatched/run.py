@@ -1331,6 +1331,8 @@ def _explain_failure(
     error: str = "",  # what Docker said
     stopped: Iterable[str] = (),  # the parts that stopped, if we know that
 ) -> None:
+    if has_values:  # so these are not missing, whatever the log says
+        changes = [c for c in changes if c.key != "env_file"]
     logs = sandbox.app_logs(run_id, only=only)
     person.show(f"\nThe last messages from the app:\n{logs}")
     fits, cause = sandbox.causes_in_log(logs, changes), sandbox.likely_cause(logs, changes)
@@ -1353,7 +1355,7 @@ def _explain_failure(
     # Match whole variable names only, so `PORT` does not match `IMPORT` or `DB` match `DBG`. And
     # `[DEBUG]` is the kind of message.
     named = [n for n in blank if re.search(rf"(?<!\[)\b{re.escape(n)}\b", "\n".join(lines))]
-    env_file = None if has_values else next((c for c in changes if c.key == "env_file"), None)
+    env_file = next((c for c in changes if c.key == "env_file"), None)
     # Compose gives up at the first stop of such a part, also if Docker starts it again.
     if names := [name for name in _not_healthy(error) if name in stopped]:
         person.show(f"\nService `{', '.join(names)}` stopped. Another part only starts if that one")

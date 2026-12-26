@@ -807,6 +807,20 @@ def test_missing_values_are_still_named_if_the_log_does_not_say_why(monkeypatch)
     assert "Likely cause: variables without a value (API_SECRET)" in screen
 
 
+def test_an_env_file_is_no_likely_cause_if_the_user_gave_the_values(monkeypatch):
+    # The word "required" is also in many messages that have nothing to do with a setting.
+    logs, env_file = {"web": "tool-1.2: required by: app"}, ("web", "env_file", "not read: .env")
+    assert "Likely cause: web  env_file" in stopped_with(monkeypatch, logs, [env_file], ["web"])
+    for stopped in (["web"], []):
+        screen = stopped_with(monkeypatch, logs, [env_file], stopped, has_values=True)
+        assert "env_file" not in screen and "Likely cause" not in screen
+        assert "required by: app" in screen
+    # Something else that fits is still named.
+    logs["web"] += ". /data/settings.json: not found"
+    screen = stopped_with(monkeypatch, logs, [env_file, WEB_VOLUME], ["web"], has_values=True)
+    assert "Likely cause: web  volumes" in screen
+
+
 def test_a_failed_start_tells_which_part_stopped(docker_calls, monkeypatch):
     seen = []
     monkeypatch.setattr(sandbox, "start", fails)
