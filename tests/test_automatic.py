@@ -721,6 +721,38 @@ def many_pages(pages, opens=None):
     return visitor, clicked
 
 
+@pytest.mark.parametrize("busy", [0, 4])  # half seconds without anything to press
+def test_the_app_gets_time_to_make_something(busy):
+    # It can do that in the page itself, so there is no request to wait for. If we leave too early,
+    # it never becomes ready.
+    visitor, pressed = sees(control("New notebook"))
+    app = SimpleNamespace(busy=0, waited=0, interrupted=False)
+    old_controls = visitor.controls
+
+    def click(button, sends=False):
+        pressed.append(button)
+        visitor.page.url, app.busy = "http://127.0.0.1:1/notebook", busy
+        return True
+
+    def open_page(address):
+        app.interrupted = app.busy > 0
+        visitor.page.url, app.busy = address, busy
+        return True
+
+    def wait(milliseconds):
+        app.waited, app.busy = app.waited + 1, max(app.busy - 1, 0)
+
+    visitor.click, visitor.open = click, open_page
+    visitor.controls = lambda root=None: [] if app.busy else old_controls(root)
+    visitor.look = lambda page: ([], "Making it...")
+    visitor.can_load_more = lambda page: True
+    visitor.page.wait_for_timeout = wait
+    visitor.create_things("http://127.0.0.1:1/notes")
+    assert pressed and not app.interrupted
+    assert not app.busy  # so we can see the links of this page now
+    assert app.waited == 2 * busy
+
+
 def test_a_button_of_the_page_itself_goes_before_the_one_on_every_page():
     menu, own = adds("Create", "nav"), adds("Create", "main")
     pages = {"/": [menu], "/notes": [menu, own], "/tags": [menu, own], "/help": [menu]}

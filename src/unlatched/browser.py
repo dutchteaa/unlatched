@@ -2371,6 +2371,8 @@ class Visitor:
                 continue
             self.tried |= {("page", name.lower(), kind), ("button", place, kind)}
             if self.press_add(info):
+                # Making something can take a while without any request, and leaving stops it.
+                self.wait_for_content(self.page)
                 if items := self.menu_items():
                     self.use_menu(address, info, items)
                 else:
@@ -2378,6 +2380,7 @@ class Visitor:
             self.old_labels = set()
             if self.page.url != address or self.page.locator("[role=dialog]").count():
                 self.open(address)
+                self.wait_for_content(self.page)
 
     def place(self, info: dict) -> tuple:
         """Return the same for a button that is on more than one page."""
