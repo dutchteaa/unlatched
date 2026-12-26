@@ -79,6 +79,7 @@ TIME_IS_UP = "the time for this test was up"
 PROXY_STOPPED = "the proxy of the sandbox stopped"
 UNREADABLE = "some pages are packed in a way that we can't open, so we can't see what is in them"
 NO_USE = "the private pages gave no answer that we can use"
+CHANGED = "the private pages look different now, so we can't tell if they are closed"
 LOGIN_ENDED = "the login already stopped working before the logout"
 APP_SILENT = "the app stopped answering during the test"
 APP_REFUSES = "the app started to refuse everything during the test"
@@ -532,6 +533,7 @@ class Private:
 @dataclass
 class LoggedOutCheck:
     results: list[Result] = field(default_factory=list)
+    canary: str = ""
     protected: list[Protected] = field(default_factory=list)
     private: list[Private] = field(default_factory=list)
     # What we did not get without a login: the address, and the headers that we asked it with.
@@ -558,7 +560,7 @@ def check_logged_out(
     before = before_login(recorded)
     public = {e.path for e in before if e.method == "GET" and (e.status or 500) < 300}
     for_visitors = {e.path.partition("?")[0] for e in before}
-    report = LoggedOutCheck()
+    report = LoggedOutCheck(canary=canary)
 
     with replayer.limit.keep_results():
         pages = _KnownPages(replayer, before)
@@ -958,7 +960,13 @@ def check_after_logout(
             still_open = answer is not None and same_page(answer, page.samples)
             if not still_open and (says_nothing(answer) or answer.unreadable):
                 continue
-            if still_open and _open_to_all(replayer, page):
+            if not still_open and answer.ok:
+                # A page can also change by itself, so this doesn't mean that it is closed.
+                still_open = _has_our_text(page, answer, first.canary)
+                if not still_open and not _is_for_visitors(replayer, page):
+                    why = CHANGED
+                    continue
+            if still_open and _open_to_all(replayer, page, first.canary):
                 why = "without a login, the pages look the same now"
                 continue
             check.tested += 1
@@ -973,7 +981,21 @@ def check_after_logout(
     return check
 
 
-def _open_to_all(replayer: Replayer, page: Private) -> bool:
+def _has_our_text(page: Private, answer: Answer, canary: str) -> bool:
+    """Tell if our text is on this page, and not because it repeats the address."""
+    return bool(canary) and canary not in unquote(page.exchange.path) and contains(answer, canary)
+
+
+def _is_for_visitors(replayer: Replayer, page: Private) -> bool:
+    """Tell if the old session now gets what a visitor gets, such as a login page."""
+    before = replayer.get(page.path, page.headers)
+    answer = replayer.get(page.exchange.path, page.session.headers(page.exchange))
+    # A visitor's page can have the time on it. So look at it before and after, and not only once.
+    after = replayer.get(page.path, page.headers)
+    return None not in (before, answer, after) and same_page(answer, [before, after])
+
+
+def _open_to_all(replayer: Replayer, page: Private, canary: str) -> bool:
     """Tell if everyone can see this page. Then it says nothing about the old session.
 
     If the login ended by itself, our newest samples can be of a login page that answers 200. And a
@@ -981,7 +1003,10 @@ def _open_to_all(replayer: Replayer, page: Private) -> bool:
     a login in the first check, and be the same after the logout.
     """
     nobody = [replayer.get(page.path, page.headers) for _ in range(2)]
-    return any(answer and same_page(answer, page.samples) for answer in nobody)
+    return any(
+        answer and (same_page(answer, page.samples) or _has_our_text(page, answer, canary))
+        for answer in nobody
+    )
 
 
 def _is_logout_request(exchange: Exchange) -> bool:
