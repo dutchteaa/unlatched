@@ -1,0 +1,8 @@
+# Everyone sees all plans, on purpose. They are only behind a closed menu.
+services:
+  memo:
+    image: python:3-alpine
+    command: ["python3", "-u", "/app/server.py"]
+    volumes: ["./server.py:/app/server.py:ro"]
+    environment: {PLANS: shared}
+    ports: ["8000:8000"]

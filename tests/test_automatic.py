@@ -4459,10 +4459,52 @@ def test_the_second_account_only_opens_pages():
     visitor.page = SimpleNamespace(url="http://127.0.0.1:1/home")
     visitor.open = lambda address: True
     visitor.finish_setup = visitor.clear_the_way = lambda: None
+    visitor.open_menus = list
     visits = []
     visitor.visit_pages = lambda queue, create, limit: visits.append((queue, create))
     visitor.look_around()
     assert visits == [(["http://127.0.0.1:1/home"], False)]
+
+
+def test_the_second_account_opens_what_is_in_the_menus_too():
+    visitor, clicked = with_menus([(opener("Apps"), [to("/plans"), to("/settings/look")])])
+    visitor.home = visitor.page.url
+    visitor.finish_setup = visitor.clear_the_way = lambda: None
+    visits = []
+    visitor.visit_pages = lambda queue, create, limit: visits.append((queue, create))
+    visitor.look_around()
+    assert clicked == ["Apps"]
+    assert visits == [([visitor.home, "http://127.0.0.1:1/plans"], False)]
+    # The settings come later, as for the first account.
+    assert visitor.menu_links == ["http://127.0.0.1:1/settings/look"]
+
+
+def test_a_visitor_opens_what_is_in_the_menus_last():
+    # The start page has to stay as it is until we looked for the login, and the menus may not take
+    # the time or the place of a page that has a normal link.
+    menus = [(opener("Menu"), [to("/about"), to("/help"), to("/settings/look")])]
+    visitor, clicked = with_menus(menus, links=[to("/help"), to("/news")])
+    visitor.page.title = lambda: "Memo"
+    visitor.find = lambda *_, **__: clicked.append("looked for a login")
+    visits = []
+
+    def visit(queue, create, limit, skip=()):
+        clicked.append("pages")
+        visits.append([link.removeprefix(visitor.base) for link in queue if link not in skip])
+        return list(dict.fromkeys(queue))
+
+    visitor.visit_pages = visit
+    assert visitor.before()["ok"]
+    assert clicked == ["looked for a login"] * 2 + ["pages", "Menu", "pages"]
+    assert list(dict.fromkeys(visits[0])) == ["/help", "/news"]
+    assert visits[1] == ["/about", "/settings/look"]
+
+
+def test_pages_that_were_opened_before_can_be_skipped():
+    visitor = Linked(["/a", "/b"])
+    assert visitor.visit_pages(["http://a/b"], create=False, limit=9, skip=["http://a/a"]) == [
+        "http://a/b"
+    ]
 
 
 def test_a_stranger_who_gets_nowhere():
@@ -5271,6 +5313,29 @@ def test_an_app_that_believes_who_you_say_you_are_is_found(state_dir):
     finally:
         for run in state_dir.iterdir():
             sandbox.cleanup(run.name)
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("plans", "title", "verdict"),
+    [
+        ("shared", "Every account can see what the others make", "REVIEW"),
+        ("leaky", "Other accounts can open your private pages", "CONFIRMED"),
+    ],
+)
+def test_the_second_account_looks_in_closed_menus_too(plans, title, verdict):
+    # Both accounts have to see the same parts. Or something that the app shares on purpose looks
+    # like something that you can only open if you know its address.
+    report = run_app(APPS / "crowded" / f"{plans}-plans.yml", FakePerson(interactive=False))
+    found = {finding.title: finding for finding in report.findings}
+    assert {title: finding.verdict.name for title, finding in found.items()} == {
+        "Strangers can create an account": "REVIEW",
+        title: verdict,
+    }
+    # Visitors can open that menu too, so what they find there is no finding.
+    assert "/about" in {page.path for page in report.pages}
+    pages = {re.search(r"page=(\w+)", path)[1] for path in found[title].paths}
+    assert pages == ({"plan", "plans"} if plans == "shared" else {"plan"})
 
 
 @pytest.mark.docker
