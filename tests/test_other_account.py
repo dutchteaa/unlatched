@@ -126,6 +126,20 @@ def test_a_page_that_changes_every_time_also_gets_the_right_headers(web):
     assert found.needs == (("X-Csrf-Token", COPY_THIS),)
 
 
+def test_only_the_address_in_a_command_is_asked_more_often(web):
+    # An app that shares things can have many of these pages, and it can count our requests.
+    guessed = [f"/notes/{n}" for n in range(15)]
+    secret = [f"/share/{n:032x}" for n in range(15)]
+    needs_token(web, *guessed, *secret)
+    results = run_with_token(web, *guessed, *secret).results
+    assert len(results) == 30
+    # One with a long code in its address is another finding, with a command of its own.
+    assert [r.path for r in results if r.needs] == [guessed[0], secret[0]]
+    others = {*guessed, *secret} - {guessed[0], secret[0]}
+    assert {len(web.headers_for(path)) for path in others} == {2}  # as account 1, and as 2
+    assert all(len(web.headers_for(path)) <= 8 for path in (guessed[0], secret[0]))
+
+
 @pytest.mark.parametrize("refusal", [(404, {}, "not found"), (403, {}, "no"), "your own page"])
 def test_a_private_page_that_stays_private_is_fine(web, refusal):
     web.pages["/notes/7"] = page(f"note {CANARY}", refusal)
