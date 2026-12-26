@@ -368,6 +368,17 @@ def test_keys_that_ask_for_host_power_are_dropped_and_flagged(build, key, value)
     assert change(sandbox, key).host_power
 
 
+def test_only_limits_that_apps_need_are_copied(build):
+    # With `rtprio` or `nice`, one program of the app can take all processors for itself.
+    fine = {"nofile": {"soft": 1, "hard": 2}, "nproc": 9, "memlock": -1, "core": 0, "stack": 1}
+    sandbox = build({"ulimits": {**fine, "rtprio": 99, "nice": 40, "a_new_one": 1}})
+    assert web(sandbox)["ulimits"] == fine
+    for name in ("rtprio", "nice", "a_new_one"):
+        assert change(sandbox, f"ulimits.{name}").host_power
+    assert not [c for c in sandbox.changes if c.key.endswith(tuple(fine))]
+    assert "ulimits" not in web(build({"ulimits": {"rtprio": 99}}))
+
+
 @pytest.mark.parametrize("key", ["restart", "extra_hosts", "sysctls", "some_new_key"])
 def test_any_other_key_is_dropped_and_listed(build, key):
     sandbox = build({key: {"a": "b"}})

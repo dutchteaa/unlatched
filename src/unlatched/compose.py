@@ -62,10 +62,11 @@ COPIED_KEYS = (
     "user",
     "tmpfs",
     "shm_size",
-    "ulimits",
 )
+# The other ones can give power over the host. With `rtprio`, a program can go before all others.
+COPIED_ULIMITS = ("nofile", "nproc", "memlock", "core", "stack")
 # These get their own handling below, so they are not reported as "any other key".
-HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file", "build")
+HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file", "build", "ulimits")
 HOST_POWER_KEYS = ("privileged", "cap_add", "devices", "device_cgroup_rules", "use_api_socket")
 HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
 
@@ -312,6 +313,9 @@ def build_sandbox(
             )
         service = {key: original[key] for key in COPIED_KEYS if original.get(key) is not None}
         environment = _environment(name, original, test_env or {}, replacements or {})
+        limits = original.get("ulimits") or {}
+        if copied := {key: limits[key] for key in COPIED_ULIMITS if key in limits}:
+            service["ulimits"] = copied
         service.pop("environment", None)
         if environment:
             service["environment"] = environment
@@ -434,6 +438,9 @@ def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> 
                     warning=True,
                 )
             )
+    for limit in service.get("ulimits") or {}:
+        if limit not in COPIED_ULIMITS:
+            changes.append(Change(name, f"ulimits.{limit}", "removed", host_power=True))
     for key, value in service.items():
         if key in COPIED_KEYS or key in HANDLED_KEYS or not value:
             continue
