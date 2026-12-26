@@ -2,7 +2,9 @@
 
 import base64
 import gzip
+import html
 import re
+import secrets
 import socket
 import sys
 import threading
@@ -11,6 +13,7 @@ import tracemalloc
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -858,7 +861,117 @@ def test_a_page_that_only_sends_us_on_with_a_login_is_not_followed(web):
     assert len(made_up) == 4  # with a login, without one, and two made-up names
 
 
+def looks_for_the_note_first(web, place, body):
+    """Only for a note that exists, a visitor is sent to the login."""
+    web.default = 404, {}, "no such note"
+    web.pages["/login"] = "log in"
+    mine = private(f"mine {CANARY}")
+    visitor = 302, {"Location": place.replace("http://app", web.url)}, body
+    web.pages[NOTE] = lambda r: mine(r) if "Cookie" in r.headers else visitor
+    before = [get("/", started=1.0), get("/login", started=1.0)]
+    return verdicts(check(web, [get(NOTE, COOKIE)], before))[NOTE]
+
+
+NOTE = f"/notes/{CANARY}"
+NEXT = f"/login?a=1&next={NOTE}"
+
+
+@pytest.mark.parametrize(
+    ("place", "body"),
+    [
+        (NEXT, ""),
+        (NEXT, f"Found. Redirecting to {NEXT}"),
+        (NEXT, f'<a href="{html.escape(NEXT)}">Found</a>.'),
+        (f"http://app{NEXT}", f'<a href="{html.escape(NEXT)}">log in</a>'),
+        (f"/login?next={quote(NOTE, safe='')}", f"<p>You wanted {NOTE}</p>"),
+        (f"/login?a=1&note={CANARY}", f'<a href="/login?a=1&amp;note={CANARY}">Found</a>.'),
+        ("/login", f'<a href="/login?next={quote(NOTE, safe="")}">log in</a>'),
+        ("/", f"<p>You wanted {NOTE}</p>"),
+    ],
+)
+def test_a_redirect_that_only_repeats_the_address_is_not_a_leak(web, place, body):
+    assert looks_for_the_note_first(web, place, body) == Verdict.PROTECTED
+
+
+@pytest.mark.parametrize("name", [f"/{CANARY}.txt", f"?file={CANARY}.txt"])
+def test_an_open_link_with_a_new_code_every_time_is_a_leak(web, name):
+    # We don't follow it, but it is no page for visitors, and the app has no such link for others.
+    web.pages[FILE] = lambda r: (302, {"Location": f"/dl/{secrets.token_hex(8)}{name}"}, "")
+    web.default = lambda r: f"mine {CANARY}" if r.path.startswith("/dl/") else (404, {}, "")
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.CONFIRMED}
+
+
+@pytest.mark.parametrize(
+    ("path", "status"),
+    [("/notes/1", 302), (NOTE, 201)],  # another address, and a page that is no redirect
+)
+def test_our_text_next_to_a_login_page_can_still_be_a_leak(web, path, status):
+    web.pages |= {path: (status, {"Location": NEXT}, ""), "/login": "log in"}
+    web.default = 404, {}, "no such note"
+    report = check(web, [get(path, COOKIE)], [get("/login", started=1.0)])
+    assert verdicts(report)[path] == Verdict.CONFIRMED
+
+
+@pytest.mark.parametrize("place", ["/login", NEXT])
+@pytest.mark.parametrize("body", [f"<li>{CANARY}</li>", f"<a href={NOTE}>{CANARY}</a>"])
+def test_a_private_page_that_comes_with_the_redirect_is_a_leak(web, place, body):
+    # Such as in PHP, if the app forgets to stop after `header("Location: ...")`.
+    assert looks_for_the_note_first(web, place, body) == Verdict.CONFIRMED
+
+
 LOST = (502, {"Server": "mitmproxy 1.0"}, "server closed connection")  # the proxy got no answer
+
+
+def past_the_same_login(answer):
+    """With or without a login, a file is first sent to `/sso`. Only there, a visitor has to stop.
+
+    `answer` is what a visitor gets there. It gets the address of the file.
+    """
+
+    def everywhere(request):
+        if not request.path.startswith("/sso"):
+            return ask_for_a_login(request)
+        if "session=s1" in request.headers.get("Cookie", ""):
+            return f"mine {CANARY}"
+        return answer(base64.urlsafe_b64decode(request.path.partition("=")[2]).decode())
+
+    return everywhere
+
+
+def test_a_login_page_that_everyone_passes_is_not_a_leak(web):
+    # Its own address only has the name of our file in code, but the page can read that.
+    web.default = past_the_same_login(lambda wanted: f"<p>Log in to open {wanted}</p>")
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.PROTECTED}
+
+
+@pytest.mark.parametrize(
+    "made_up",
+    [
+        (404, {}, "no such file"),
+        moved("/sign-in"),
+        "<p>There is no such file</p>",
+        None,  # every name leads to the same list, and our file is in it
+    ],
+)
+def test_a_leak_behind_a_redirect_with_our_name_stays_confirmed(web, made_up):
+    times = iter(range(10, 60))
+
+    def answer(wanted):
+        if CANARY in wanted or made_up is None:
+            return f"<li>{CANARY}</li><p>12:30:{next(times)}</p>"
+        return made_up(SimpleNamespace(headers={})) if callable(made_up) else made_up
+
+    web.default = past_the_same_login(answer)
+    web.pages["/sign-in"] = "log in"
+    report = check(web, [get(FILE, COOKIE)])
+    assert verdicts(report) == {FILE: Verdict.CONFIRMED}
+    assert report.results[0].redirected
+
+
+@pytest.mark.parametrize("lost", [LOST, (429, {}, "")])
+def test_a_lost_answer_for_a_made_up_name_behind_a_redirect_is_not_a_verdict(web, lost):
+    web.default = past_the_same_login(lambda wanted: f"mine {wanted}" if CANARY in wanted else lost)
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.SKIPPED}
 
 
 @pytest.mark.parametrize("answer", [(503, {}, "busy"), (429, {}, ""), LOST])
@@ -881,6 +994,112 @@ def test_a_page_behind_a_redirect_that_we_can_not_judge_is_not_called_protected(
     web.default = lambda r: (404, {}, "") if CANARY in r.path else (429, {}, "")
     web.pages = {"/a/1": moved("/step"), "/step": moved(where), where: f"mine {CANARY}"}
     assert verdicts(check(web, [get("/a/1", COOKIE)])) == {"/a/1": Verdict.SKIPPED}
+
+
+def sent_to(place, path=FILE, **fields):
+    """A recorded page that sent the browser on."""
+    location = [("Location", place)]
+    return replace(get(path, COOKIE, **fields), status=302, response_headers=location)
+
+
+def in_code(path, page="/sso?state="):
+    return page + base64.urlsafe_b64encode(path.encode()).decode()
+
+
+@pytest.mark.parametrize("start", ["", "..", "http://127.0.0.1:{port}"])
+@pytest.mark.parametrize("known", [(), ("/login", in_code("/"))])
+def test_a_login_page_with_the_address_in_code_is_not_a_leak(web, start, known):
+    # The browser came past it with a login, so we also ask for that page itself.
+    web.default = past_the_same_login(lambda wanted: f"<p>Log in to open {wanted}</p>")
+    place = start.format(port=web.url.rpartition(":")[2]) + in_code(FILE)
+    before = [get(path, started=1.0) for path in known]
+    report = check(web, [sent_to(place), get(in_code(FILE), COOKIE)], before)
+    assert verdicts(report)[in_code(FILE)] == Verdict.REVIEW
+
+
+@pytest.mark.parametrize("known", [(), ("/login", in_code("/"))])
+def test_a_login_page_after_two_redirects_is_not_a_leak(web, known):
+    second = in_code(FILE, "/login?next=")
+    pages = past_the_same_login(lambda wanted: f"<p>Log in to open {wanted}</p>")
+
+    def everywhere(request):
+        if request.path.startswith("/files/"):
+            return 302, {"Location": in_code(request.path, "/login?next=")}, ""
+        if request.path.startswith("/login?next="):
+            return 302, {"Location": request.path.replace("/login?next=", "/sso?state=")}, ""
+        return pages(request)
+
+    web.default = everywhere
+    logged_in = [sent_to(second), sent_to(in_code(FILE), second), get(in_code(FILE), COOKIE)]
+    report = check(web, logged_in, [get(path, started=1.0) for path in known])
+    assert Verdict.CONFIRMED not in verdicts(report).values()
+    assert verdicts(report)[in_code(FILE)] == Verdict.REVIEW
+
+
+def test_a_link_in_code_that_works_for_everyone_stays_confirmed(web):
+    link = in_code(FILE, "/blob?key=")
+    web.pages = {FILE: moved(link), f"/show/{CANARY}": moved(link), link: f"mine {CANARY}"}
+    logged_in = [sent_to(link), sent_to(link, f"/show/{CANARY}"), get(link, COOKIE)]
+    report = check(web, logged_in)
+    assert set(verdicts(report).values()) == {Verdict.CONFIRMED}
+    # With only the login, someone gets the link. Then everyone who has it can still open it.
+    web.pages |= {FILE: moved(link, "/login"), f"/show/{CANARY}": moved(link, "/login")}
+    web.pages["/login"] = "log in"
+    assert verdicts(check(web, logged_in))[link] == Verdict.CONFIRMED
+
+
+def test_a_leak_behind_a_redirect_is_confirmed_if_a_made_up_name_breaks_the_app(web):
+    web.pages = {FILE: (302, {"Location": "/blob/1"}, ""), "/blob/1": f"mine {CANARY}"}
+    web.default = 500, {}, "error"
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.CONFIRMED}
+
+
+def test_a_signed_link_that_works_with_every_name_is_a_leak(web):
+    # Such as one that only uses the name for the download. Our real text is there for each name.
+    web.pages[FILE] = 302, {"Location": f"/dl?sig=a1&name={CANARY}.txt"}, ""
+    web.default = lambda r: f"mine {CANARY}" if "sig=a1" in r.path else (404, {}, "")
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.CONFIRMED}
+
+
+def test_a_login_page_that_repeats_its_own_address_is_no_leak_behind_a_redirect(web):
+    # The app looks for the file first, so only the last address can show that it is a repetition.
+    def app(request):
+        if not request.path.startswith("/sso"):
+            return 404, {}, "no such file"
+        return "inside" if "Cookie" in request.headers else f"log in for {request.path[10:]}"
+
+    web.pages[FILE] = 302, {"Location": f"/sso?next={FILE}"}, ""
+    web.default = app
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.PROTECTED}
+
+
+@pytest.mark.parametrize("made_up", [(500, {}, "error"), (429, {}, ""), LOST])
+def test_an_open_page_stays_confirmed_if_the_address_before_it_says_nothing(web, made_up):
+    # We only saw that it is open, and not that it repeats an address.
+    web.pages = {FILE: moved("/blob/1", "/login"), "/blob/1": f"mine {CANARY}", "/login": "log in"}
+    web.default = made_up
+    report = check(web, [sent_to("/blob/1"), get("/blob/1", COOKIE)])
+    assert verdicts(report)["/blob/1"] == Verdict.CONFIRMED
+
+
+def test_a_list_that_an_address_with_our_name_leads_to_stays_confirmed(web):
+    web.pages["/notes"] = f"<li>{CANARY}</li>"
+    web.default = moved("/notes")  # also for every other name
+    logged_in = [sent_to("/notes", f"/add?name={CANARY}"), get("/notes", COOKIE)]
+    assert verdicts(check(web, logged_in))["/notes"] == Verdict.CONFIRMED
+
+
+def test_we_never_send_a_credential_or_log_out_to_compare_an_address(web):
+    web.default = past_the_same_login(lambda wanted: f"<p>Log in to open {wanted}</p>")
+    pages = [sent_to("/a", f"/files/{CANARY}?x=t0k3n-0f-al1ce")]
+    pages += [sent_to("/b", f"/logout?next={CANARY}")]
+    pages += [replace(sent_to("/c", f"/post/{CANARY}"), method="POST")]
+    web.pages = dict.fromkeys(["/a", "/b", "/c"], f"mine {CANARY}")
+    logged_in = [*pages, *(get(path, COOKIE) for path in web.pages)]
+    check(web, logged_in, passwords={"t0k3n-0f-al1ce"})
+    alone = [path for path, headers in web.seen if "cookie" not in headers]
+    assert any(path.startswith("/files/unlatched-") for path in alone)
+    assert not [path for path in alone if "t0k3n" in path or "logout" in path or "post" in path]
 
 
 # --- An error in the middle -------------------------------------------------
@@ -1099,6 +1318,32 @@ def test_a_file_name_can_not_look_like_a_command_of_ours(web):
 def test_a_password_in_an_address_is_left_out(name):
     path = f"/feed?user=bob&{name}=hunter22&page=2"
     assert without_credentials(path, secrets=set()) == "/feed?user=bob&page=2"
+
+
+@pytest.mark.parametrize("name", ["jane-austen", "jane.austen", "jane_austen"])
+def test_a_name_in_a_login_cookie_does_not_hide_a_leak(web, name):
+    # With `--manual`, we don't know the names of the account.
+    path = f"/users/{name}/"
+    web.pages[path] = f"mine {CANARY}"
+    report = check(web, [get(path, ("Cookie", f"auth={name}"))])
+    assert verdicts(report) == {path: Verdict.CONFIRMED}
+
+
+@pytest.mark.parametrize(
+    "session",
+    [
+        "3f9c1a7e5b2d4c60",
+        "8a6e0804-2bd0-4672-b79d-d97027f9071a",
+        "nB4xQ-kd_aPzWm7TfR2c1g",
+        "mfzwizltoq2gk3djnbswy3dpeb",
+        "mfzwizltoqkgkdjn",  # only letters, but longer than most names
+        "ABCDEFGHJKMN",
+    ],
+)
+def test_a_real_session_in_a_path_is_always_taken_out(session):
+    assert Session([get("/", ("Cookie", f"auth={session}"))]).tokens == {session}
+    # In this header, it always logs someone in.
+    assert Session([get("/", ("Authorization", "Bearer jane-austen"))]).tokens == {"jane-austen"}
 
 
 @pytest.mark.parametrize("name", ["passenger", "compass", "bypass", "boarding-pass"])

@@ -30,8 +30,8 @@ def web():
     app.server.server_close()
 
 
-def run(web, *paths, bob=(), change=lambda: None, headers=(ALICE_COOKIE,)):
-    first = check(web, [get(p, *headers) for p in ("/", *paths)])
+def run(web, *paths, bob=(), change=lambda: None, headers=(ALICE_COOKIE,), before=()):
+    first = check(web, [get(p, *headers) for p in ("/", *paths)], list(before))
     change()
     web.seen.clear()
     second = [get("/", BOB_COOKIE, started=21), *bob]
@@ -79,6 +79,15 @@ def test_a_page_that_only_repeats_the_address_is_fine(web):
 
     web.default = search
     assert run(web, path).results == []
+
+
+def test_a_redirect_that_only_repeats_the_address_is_fine(web):
+    path = f"/notes/{CANARY}"  # with another name, the answer is 404
+    web.pages[path] = page(f"note {CANARY}", (302, {"Location": f"/login?next={path}"}, ""))
+    web.pages["/login"] = "log in"
+    result = run(web, path, before=[get("/login", started=1.0)])
+    assert result.results == []
+    assert result.closed == [path]
 
 
 def test_an_app_that_shares_on_purpose_is_only_for_review(web):
