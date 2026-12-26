@@ -842,6 +842,14 @@ def test_localized_fields_are_filled_with_matching_values():
     assert visitor.value_for("text", "titel", "t", None, None) == "t"
 
 
+def test_a_field_with_only_an_example_of_an_address_gets_an_address():
+    visitor = object.__new__(browser.Visitor)
+    visitor.user, visitor.email, visitor.password = "me", "me@example.com", "pw"
+    address = visitor.value_for("text", "e.g. http://example.com/", "t", None, None)
+    assert address == "https://example.com/t"
+    assert visitor.value_for("text", "e.g. my first note", "t", None, None) == "t"
+
+
 def test_probed_paths_stay_short_so_english_apps_are_not_slowed_down():
     assert len(browser.LOGIN_PATHS) == 6
     assert len(browser.SIGNUP_PATHS) == 6
@@ -2898,6 +2906,87 @@ def test_a_field_without_a_form_is_used_once(near, sends, made, expected):
     assert filled == [True]
     assert (typed.pressed, clicked) == expected
     assert visitor.made == made
+
+
+class Editor:
+    """A big text field with this around it: for each step up in the page, the buttons in there."""
+
+    def __init__(self, *around):
+        self.around, self.typed = around, []
+
+    def locator(self, path):
+        step = int(re.search(r"\[(\d+)\]$", path)[1])
+        return SimpleNamespace(step=step, count=lambda: step <= len(self.around))
+
+    def fill(self, text, timeout=None):
+        self.typed.append(text)
+
+
+def with_editor(*around, **values):
+    """Return a visitor of a page with a big text field, and what they typed and clicked on."""
+    visitor, clicked = sees(control(""))
+    info = field("Write something", "textarea", form=None, empty=True) | values
+    editor = Editor(*around)
+    visitor.fields = lambda root=None: [(info, editor)]
+    visitor.controls = lambda root=None: [
+        (info | {"index": index}, info["label"])
+        for index, info in enumerate(around[root.step - 1] if root else ())
+    ]
+    visitor.fill = lambda *_, **__: 0
+    visitor.settle = lambda: None
+    visitor.open = lambda address: True
+    visitor.page.wait_for_timeout = lambda _: None
+    return visitor, editor.typed, clicked
+
+
+@pytest.mark.parametrize(
+    ("around", "expected"),
+    [
+        ([[], [control("Save")]], ["Save"]),
+        ([[control("Add", menu=True), control("Save")]], ["Save"]),  # that one opens a menu
+        ([[control("Bold")], [control("Bold"), control("Post")]], ["Post"]),
+        ([[control("Delete")], [control("Delete"), control("Log out")]], []),
+        ([[]] * 9 + [[control("Save settings")]], []),  # too far away to be about this field
+    ],
+)
+def test_a_big_text_field_without_a_form_is_saved(around, expected):
+    visitor, typed, clicked = with_editor(*around)
+    visitor.use_loose_texts("http://127.0.0.1:1/notes")
+    assert (typed, clicked) == ([visitor.canary], expected)
+    # It can be a chat or a comment, and that is there on more pages. So never send it twice.
+    visitor.use_loose_texts("http://127.0.0.1:1/other")
+    assert (typed, clicked) == ([visitor.canary], expected)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"empty": False},  # never replace what is there
+        {"search": True},
+        {"visible": False},
+        {"form": 0},  # `use_forms` does that
+        {"kind": "text"},  # and `use_loose_fields` that
+    ],
+)
+def test_other_text_fields_are_left_alone(values):
+    visitor, typed, clicked = with_editor([control("Save")], **values)
+    visitor.use_loose_texts("http://127.0.0.1:1/notes")
+    assert (typed, clicked) == ([], [])
+
+
+def test_signing_up_never_leaves_our_name_in_an_editor():
+    # After a sign-up, the next page can already be the app itself, and many editors keep a draft.
+    visitor = page_with(fields=[field("note", "editor", empty=True) | {"index": 0}])
+    visitor.taken, visitor.full_name, typed = set(), "unlatched test", []
+    visitor.page.keyboard = SimpleNamespace(type=typed.append)
+    visitor.fields = lambda root=None: [
+        (field("note", "editor", empty=True) | {"index": 0}, SimpleNamespace(click=lambda: None))
+    ]
+    visitor.note_fields = lambda *_: None
+    visitor.fill(None, visitor.full_name)
+    assert typed == []
+    visitor.fill(None, "canary")
+    assert typed == ["canary"]
 
 
 class Compared(browser.Visitor):
@@ -5129,6 +5218,35 @@ def test_a_list_without_a_button_is_tested_completely(tmp_path, field):
     assert report.canary_seen
     assert "the old session stopped working" in report.logout
     assert [f.title for f in report.findings] == ["Strangers can create an account"]
+
+
+SAVE_TEXT = """<div><div class=tools><button aria-haspopup=menu>Add</button></div>
+<button onclick="save()">Save</button></div></section><script>
+const save = async () => {
+  await fetch("/add", {method: "POST", body: new URLSearchParams({item: note.value ||
+    note.innerText})});
+  location.reload();
+}</script>"""
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("editor", "saved"),
+    [
+        ("<textarea id=note placeholder='Any news?'></textarea>", True),
+        ("<div id=note contenteditable=true style='height: 50px'></div>", True),
+        # Never replace what someone wrote, and never search for something in big letters.
+        ("<textarea id=note>What we agreed on</textarea>", False),
+        ("<div id=note contenteditable=true>What we agreed on</div>", False),
+        ("<textarea id=note placeholder='Search in all lists'></textarea>", False),
+    ],
+)
+def test_a_big_text_field_outside_a_form_is_tested_completely(tmp_path, editor, saved):
+    inside = "<p>What do you still have to do?</p>" * 9 + f"<section><div>{editor}</div>"
+    person = FakePerson(interactive=False)
+    report = run_app(only_a_name(tmp_path, inside=inside + SAVE_TEXT), person)
+    assert report.canary_seen is saved
+    assert "the old session stopped working" in report.logout
 
 
 @pytest.mark.docker

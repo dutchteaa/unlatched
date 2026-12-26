@@ -269,7 +269,9 @@ TERMS = re.compile(
     re.I,
 )
 WEB_ADDRESS = re.compile(
-    r"\burl\b|website|link|webseite|" + words(r"site web|sitio web|enlace"), re.I
+    # Some fields only have an example as their name.
+    r"\burl\b|website|link|webseite|https?://|" + words(r"site web|sitio web|enlace"),
+    re.I,
 )
 USER_NAME = re.compile(
     r"user|login|nick|gebruiker|benutzer|utilisateur|usuario|" + words(r"identifiant|pseudo"), re.I
@@ -410,8 +412,9 @@ READ_FIELDS = (
     search: e.type === 'search' || e.getAttribute('role') === 'searchbox' || e.name === 'q'
       || /"""
     + SEARCH
-    + """/i.test(e.placeholder || ''),
+    + """/i.test(e.placeholder || e.getAttribute('aria-placeholder') || ''),
     name: [e.name, e.id, e.placeholder, e.autocomplete, e.getAttribute('aria-label'),
+      e.getAttribute('aria-placeholder'),
       e.labels && e.labels[0] && e.labels[0].innerText].filter(Boolean).join(' '),
     label: ((e.labels && e.labels[0] && e.labels[0].innerText) || e.getAttribute('aria-label')
       || e.placeholder || e.name || '').trim(),
@@ -1092,7 +1095,8 @@ class Visitor:
                         field.select_option(choices[0])
                         done[info["index"]] = "chosen"
                 elif kind == "editor":
-                    if info["empty"]:
+                    # Not with our name: that is for a sign-up, and this is already the app itself.
+                    if info["empty"] and text != self.full_name:
                         field.click()
                         self.page.keyboard.type(text)
                         done[info["index"]] = "a text"
@@ -1221,7 +1225,8 @@ class Visitor:
     def send_button(self, root, outside: bool = False, sign_up: bool = False, clear: bool = False):
         """Find the best button. With `outside`, it is not in the form, so be more careful.
 
-        `clear`: its words have to say that it sends something, because "Menu" doesn't.
+        `clear`: its words have to say that it sends something, because "Menu" doesn't. The same for
+        "Add" if that opens a menu.
         """
         options = []
         for info, control in self.controls(root):
@@ -1239,7 +1244,7 @@ class Visitor:
                 continue  # this shows the password
             if outside and (LOG_IN.search(label) or label in self.old_labels):
                 continue
-            if clear and not (SEND.search(label) or NEXT.search(label)):
+            if clear and (info["menu"] or not (SEND.search(label) or NEXT.search(label))):
                 continue
             if info["submit"] or SEND.search(label) or NEXT.search(label):
                 # A link such as "Next step" is only used if there is no real button.
@@ -2225,6 +2230,7 @@ class Visitor:
         """Fill in the forms on this page, and the ones behind buttons such as "New note"."""
         self.use_forms(address)
         self.use_loose_files(address)
+        self.use_loose_texts(address)
         self.use_loose_fields(address)
         kind = page_of(address)
         buttons = [info for info, _ in self.controls() if adds_something(info)]
@@ -2316,6 +2322,47 @@ class Visitor:
             for picture in (False, True):
                 self.set_files(self.page.locator("body"), picture)
                 self.open(address)
+
+    def use_loose_texts(self, address: str):
+        """Use the big text fields that are not in a form, such as the one for a new note.
+
+        Each of them once: it can also be a chat or a comment, and that is on more than one page.
+        """
+        if self.page.locator("[role=dialog]:visible, dialog[open]").count():
+            return
+        for info, field in self.fields():
+            big = info["kind"] in ("textarea", "editor") and info["form"] is None
+            key = "text", info["name"] or page_of(address)
+            if not (big and info["visible"] and info["empty"]) or info["search"]:
+                continue
+            if key in self.tried or self.made > 12 or not self.time_left():
+                continue
+            self.tried.add(key)
+            self.wrote, before = False, self.page.url
+            with suppress(Exception):
+                if info["kind"] == "editor":
+                    field.click()
+                    self.page.keyboard.type(self.canary)
+                else:
+                    field.fill(self.canary, timeout=1000)
+            self.page.wait_for_timeout(300)  # the button can be off until there is a text
+            if near := self.with_button(field):
+                self.fill(near, self.canary, loose=True)  # such as a title
+                self.click(self.send_button(near, outside=True, clear=True), sends=True)
+            else:
+                self.page.wait_for_timeout(1500)  # some save by themselves after a moment
+            self.made += self.wrote or self.page.url != before
+            self.open(address)
+
+    def with_button(self, field):
+        """Return the smallest part of the page with this field and a button to save it."""
+        for step in range(1, 7):
+            near = field.locator(f"xpath=ancestor::*[not(self::body or self::main)][{step}]")
+            if not near.count():
+                return None
+            if self.send_button(near, outside=True, clear=True):
+                return near
+        return None
 
     def use_loose_fields(self, address: str):
         """Use text fields that are not in a form. In many lists, JavaScript waits for Enter."""
