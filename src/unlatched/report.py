@@ -134,6 +134,10 @@ WELL_KNOWN = {
 WITH_LINK = {LEAK: SECRET_LINK, OTHER_ACCOUNT: OTHER_ACCOUNT_LINK}
 
 
+# For `curl`, `[1-9]` is nine addresses, and `/a/../b` is `/b`.
+CHANGED_BY_CURL = re.compile(r"[][{}]|/(\.|%2e){1,2}([/?#]|$)", re.IGNORECASE)
+
+
 def _quote(text: str) -> str:
     """Quote a text for a shell. In fish, a backslash also means something between single quotes."""
     if re.fullmatch(r"[\w@%+=:,./-]+", text, re.ASCII):
@@ -164,7 +168,9 @@ class Finding:
         host = f"-H {_quote(f'Host: {part or self.own}')}" if part or self.own else ""
         # Not with a `Host`: that app can send you to its own address, and there it is the live app.
         follow = "-L" if self.redirected and not host else ""
-        return " ".join(filter(None, ["curl", follow, _quote(self.url + path), host, self.login]))
+        exact = "-g --path-as-is" if CHANGED_BY_CURL.search(path) else ""
+        parts = ["curl", follow, exact, _quote(self.url + path), host, self.login]
+        return " ".join(filter(None, parts))
 
 
 @dataclass

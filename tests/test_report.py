@@ -90,6 +90,30 @@ def test_the_command_follows_a_redirect_if_the_file_is_behind_it():
     assert "-L" not in to_text(report([part]))
 
 
+@pytest.mark.parametrize(
+    ("path", "exact"),
+    [
+        ("/a?x=[1]", True),
+        ("/[1-9]", True),
+        ("/{a,b}", True),
+        ("/a/../b", True),
+        ("/a/./b", True),
+        ("/a/..", True),
+        ("/a/%2E%2e/b", True),
+        # A normal command stays the same.
+        ("/.git/config", False),
+        ("/.env", False),
+        ("/a/..b/.c.d", False),
+        ("/a.b/c?d=1.2", False),
+    ],
+)
+def test_curl_asks_for_exactly_this_address(path, exact):
+    # Without these, `[1-9]` is nine addresses, and `/a/../b` is `/b`.
+    [finding] = report([result(path, Verdict.CONFIRMED, "x")]).findings
+    options = ["-g", "--path-as-is"] if exact else []
+    assert shlex.split(finding.curl) == ["curl", *options, URL + path]
+
+
 def test_confirmed_findings_come_first():
     text = to_text(report([CHECK, LEAK, FINE]))
     assert text.index("/api/notes") < text.index("/settings")
