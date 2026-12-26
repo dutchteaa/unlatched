@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import resource
 import socket
 import struct
 import subprocess
@@ -392,6 +393,51 @@ def test_everything_that_depends_on_the_folder_stays_the_same(write):
     assert parsed == json.loads(real.stdout)
     assert parsed["name"] == "myapp_1"
     assert "unlatched-" not in str(parsed)
+
+
+def test_a_small_file_can_not_fill_the_memory(write):
+    # One text of 200 KB, and 5000 variables that all have it: 1 GB in total, and 7 GB in Compose.
+    settings = "".join(f"\n      V{number}: *t" for number in range(5000))
+    path = write(
+        f"x-t: &t {'a' * 200_000}\nservices:\n  web:\n    image: a\n    environment:{settings}"
+    )
+    before = resource.getrlimit(resource.RLIMIT_DATA), resource.getrusage(resource.RUSAGE_CHILDREN)
+    with pytest.raises(ComposeError, match="more than 2 GB of memory") as error:
+        parse_compose(path)
+    assert len(str(error.value)) < 500
+    # Everything after this can use what it needs again, such as Docker while it starts the app.
+    assert resource.getrlimit(resource.RLIMIT_DATA) == before[0]
+    assert resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss < 2.2 * 1024**2
+
+
+def test_a_lot_of_text_from_compose_can_not_fill_our_own_memory(write, monkeypatch):
+    # Compose can stay below the limit, and then it is our turn to read all of it.
+    def too_much(*_, **__):
+        raise MemoryError
+
+    monkeypatch.setattr(sandbox, "check_docker", lambda: None)
+    monkeypatch.setattr(sandbox, "_run", too_much)
+    with pytest.raises(ComposeError, match="more than 2 GB of memory"):
+        parse_compose(write("services: {web: {image: a}}"))
+
+
+def test_the_largest_file_that_we_allow_stays_far_below_the_limit(write, monkeypatch):
+    # This many processors need the most memory: Go keeps some ready for each of them.
+    monkeypatch.setattr(sandbox, "READING_MEMORY", sandbox.READING_MEMORY // 2)
+    clean = sandbox._clean_environment
+
+    @contextlib.contextmanager
+    def many_processors():
+        with clean() as env:
+            yield {**env, "GOMAXPROCS": "256"}
+
+    monkeypatch.setattr(sandbox, "_clean_environment", many_processors)
+    settings = "".join(f"\n      NAME_{number}: 'value {number}'" for number in range(60))
+    service = f"    image: a\n    environment:{settings}\n    volumes: ['./data:/data']"
+    services = "".join(f"\n  app{number}:\n{service}" for number in range(620))
+    path = write(f"services:{services}")
+    assert 900_000 < path.stat().st_size <= 1024 * 1024
+    assert len(parse_compose(path).project["services"]) == 620
 
 
 def test_an_error_of_compose_names_the_file_of_the_user(write):

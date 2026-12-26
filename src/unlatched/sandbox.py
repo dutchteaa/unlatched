@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import re
+import resource
 import secrets
 import shlex
 import shutil
@@ -55,6 +56,7 @@ LOOKUPS = Path(__file__).with_name("lookups.py")
 NETWORK_SETTINGS = Path("/proc/sys/net/ipv4/conf")
 MAX_SECRET_SIZE = 1024  # bytes
 MAX_LOG_LINE = 2000  # characters
+READING_MEMORY = 2 * 1024**3  # bytes. Compose needs less than 0.7 GB, with 256 processors
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
 START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
@@ -89,6 +91,10 @@ DOCKER_ELSEWHERE = (
 )
 DOCKER_ROOTLESS = (
     "This is rootless Docker: it runs as a normal user, in a network of its own. " + NEEDS_ENGINE
+)
+TOO_MUCH_MEMORY = (
+    f"Docker Compose needs more than {READING_MEMORY // 1024**3} GB of memory to read this file, "
+    "so we stopped it. That happens if the file uses a long text many times, with `&` and `*`."
 )
 # Runs created in this process that have not yet asked Docker to make any container or network.
 _untouched: set[str] = set()
@@ -189,6 +195,24 @@ def _clean_environment():
             "COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false",
             "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false",
         }
+
+
+@contextlib.contextmanager
+def _limited_memory():
+    """Limit the memory of this program, and of each program that it starts here.
+
+    With `&` and `*`, a small file can hold the same text thousands of times. This only counts
+    memory that a program can really use. Go reserves many times more, for each processor.
+    """
+    before = resource.getrlimit(resource.RLIMIT_DATA)
+    lowest = min(limit for limit in (READING_MEMORY, *before) if limit != resource.RLIM_INFINITY)
+    resource.setrlimit(resource.RLIMIT_DATA, (lowest, before[1]))
+    try:
+        yield
+    except MemoryError:
+        raise ComposeError(TOO_MUCH_MEMORY) from None
+    finally:
+        resource.setrlimit(resource.RLIMIT_DATA, before)
 
 
 def check_docker() -> None:
@@ -362,7 +386,7 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
         _refuse_real_env_file(env_file, [path.parent / ".env"])
 
     check_docker()  # now, so nobody has to answer a question first
-    with _clean_environment() as env:
+    with _clean_environment() as env, _limited_memory():
         # Compose reads copies, below a folder of ours but with the same path. So it can't get
         # anything that we didn't check, and `name:` and `./data` still count from the same folder.
         ours = Path(env["HOME"]) / "checked"
@@ -378,6 +402,8 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
             if result.returncode:
                 if _compose_missing(result.stderr):
                     raise SandboxError(NO_COMPOSE)
+                if re.search(r"(?m)^(fatal error|runtime.*): .*(memory|pthread)", result.stderr):
+                    raise ComposeError(TOO_MUCH_MEMORY)
                 error = result.stderr.strip().replace(str(ours), "")
                 raise ComposeError(f"Compose can't read this file:\n{error}")
             return json.loads(result.stdout.replace(str(ours), "") or "null") or {}

@@ -13,6 +13,7 @@ import stat
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from ipaddress import IPv4Interface, IPv6Address
+from itertools import islice
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -582,7 +583,8 @@ def _unescape(text: str) -> str:
 
 # --- Addresses of the real app ----------------------------------------------
 
-_URL = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<netloc>[^/\s,;\"'?#]+)", re.IGNORECASE)
+# Real schemes are short. Without a maximum, this is slow for a long text without spaces.
+_URL = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]{0,30})://(?P<netloc>[^/\s,;\"'?#]+)", re.IGNORECASE)
 _HOST = re.compile(
     r"(?<![\w.@/:-])(?P<host>(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+|\d{1,3}(?:\.\d{1,3}){3})"
     r"(?P<port>:\d+)?(?![\w./-])",
@@ -756,7 +758,8 @@ def entry_candidates(
 
     candidates = [(n, p) for n, s in services.items() for p in _published_ports(s)]
     if not candidates:
-        candidates = [(n, p) for n, s in services.items() for p in _exposed_ports(s)]
+        exposed = ((n, p) for n, s in services.items() for p in _exposed_ports(s))
+        candidates = list(islice(exposed, 100_000))  # a small file can have millions of them
     if port is not None:
         candidates = [c for c in candidates if c[1] == port] or [(n, port) for n in services]
     candidates = list(dict.fromkeys(candidates))
@@ -787,14 +790,14 @@ def _published_ports(service: dict) -> list[int]:
     ]
 
 
-def _exposed_ports(service: dict) -> list[int]:
-    ports = []
+def _exposed_ports(service: dict) -> Iterator[int]:
     for entry in service.get("expose") or []:
         numbers, _, protocol = str(entry).partition("/")
         if protocol in ("", "tcp"):
-            first, _, last = numbers.partition("-")
-            ports += range(int(first), int(last or first) + 1)
-    return ports
+            # A variable without a value leaves nothing, and Compose accepts any number here.
+            if found := re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{0,5}))?", numbers):
+                first, last = found[1], found[2] or found[1]
+                yield from range(int(first), min(int(last), 65535) + 1)
 
 
 # --- Proxy ------------------------------------------------------------------

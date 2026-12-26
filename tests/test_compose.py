@@ -193,6 +193,54 @@ def test_the_compose_file_itself_can_be_a_link(folder, tmp_path):
     assert check_files(folder / "docker-compose.yml")
 
 
+def test_a_long_text_in_a_setting_is_not_slow():
+    # Every letter can be the start of a `scheme://`.
+    project = {"services": {"web": {"environment": {"A": "a" * 200_000, "B": "a-." * 60_000}}}}
+    started = time.process_time()
+    assert find_real_addresses(project, "127.0.0.1:4000") == []
+    assert time.process_time() - started < 2
+
+
+@pytest.mark.parametrize(
+    ("value", "suggestion"),
+    [
+        ("-Durl=-https://cloud.example.com/x", "-Durl=-http://PUBLIC/x"),
+        ("1https://cloud.example.com", "1http://PUBLIC"),
+        ("jdbc:postgresql://db.example.com:5432/a", "jdbc:postgresql://127.0.0.1:5432/a"),
+        ("a" * 50 + "://db.example.com/a", "a" * 50 + "://127.0.0.1/a"),
+    ],
+)
+def test_an_address_is_found_whatever_is_in_front_of_it(value, suggestion):
+    project = {"services": {"web": {"environment": {"A": value}}}}
+    [found] = find_real_addresses(project, "127.0.0.1:4000")
+    assert found.suggestion == suggestion.replace("PUBLIC", "127.0.0.1:4000")
+
+
+@pytest.mark.parametrize(
+    ("expose", "ports"),
+    [
+        (["80", "90-92", "53/udp", "443/tcp"], [80, 90, 91, 92, 443]),
+        # `${NOPE}` without a value leaves nothing.
+        (["", "/tcp", "80-", "-", "a-b", "8080"], [80, 8080]),
+        (["65535-70000", "70000", "1-4000000000", "9" * 5000, "80-" + "9" * 5000], [65535]),
+    ],
+)
+def test_only_real_ports_count(expose, ports):
+    project = {"services": {"web": {"image": "a", "expose": expose}}}
+    assert entry_candidates(project) == [("web", port) for port in ports if port != 443]
+
+
+def test_many_ranges_of_ports_can_not_fill_the_memory():
+    # Compose keeps a range as one short text, so a small file can have millions of ports.
+    ranges = [f"{first}-65535" for first in range(1, 300)]
+    services = {f"app{number}": {"image": "a", "expose": ranges} for number in range(300)}
+    started = time.process_time()
+    found = entry_candidates({"services": {"web": {"image": "a", "expose": ["80"]}, **services}})
+    assert found[0] == ("web", 80)
+    assert len(found) <= 100_000
+    assert time.process_time() - started < 2
+
+
 def test_very_deep_yaml_gets_a_clear_error():
     for text in ("services: " + "[" * 5000 + "]" * 5000, "a: " + "{a: " * 5000 + "}" * 5000):
         with pytest.raises(ComposeError, match="too many"):
