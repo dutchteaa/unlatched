@@ -655,7 +655,7 @@ def check_logged_out(
                 )
                 headers = without_login(exchange, before)
                 anonymous = known = None
-                echoes, redirected, seen = [], False, False
+                echoes, behind = [], None
                 if control and control.status < 400:
                     anonymous = replayer.get(path, headers)
                     known = pages.like(path, headers)
@@ -672,23 +672,14 @@ def check_logged_out(
                         and _leads_to(control) == _leads_to(anonymous)
                     ):
                         leave = for_visitors, known_secrets, leads_to
-                        end = _follow(replayer, anonymous, headers, *leave)
-                        if says_nothing(end):
-                            anonymous = None
-                        elif end.ok:
-                            # A page can repeat its own address, or the one where we started, also
-                            # if its own only has that one in code.
-                            shown = _shows_canary(replayer, end.path, headers, end, canary, leave)
-                            if shown and canary in unquote(path):
-                                shown = _shows_canary(replayer, path, headers, end, canary, leave)
-                            anonymous = {True: end, False: anonymous, None: None}[shown]
-                            redirected, seen = bool(shown), shown is False
+                        asked = replayer, path, headers, anonymous, canary
+                        anonymous, behind = _look_behind(*asked, leave)
                     if anonymous and contains(anonymous, canary):
                         asked = replayer, path, headers, anonymous, canary
-                        if _only_asks_for_login(*asked, None if seen else for_visitors):
+                        if _only_asks_for_login(*asked, None if behind is False else for_visitors):
                             echoes = [anonymous, anonymous]
                         elif canary in unquote(path):
-                            if not redirected:  # behind a redirect, we just did this
+                            if not behind:  # behind a redirect, we just did this
                                 echoes = _echoes(*asked)
                         elif start := starts.get(exchange.path):
                             # This address can have our text in code, and then the page can read it.
@@ -717,8 +708,8 @@ def check_logged_out(
                     and pages.show_this_now(anonymous, known, headers)
                 ):
                     result = Classified(Verdict.PROTECTED)
-                reason = ("after a redirect, " if redirected else "") + result.reason
-                found = Result(path, result.verdict, reason, phase.account, redirected)
+                reason = ("after a redirect, " if behind else "") + result.reason
+                found = Result(path, result.verdict, reason, phase.account, bool(behind))
                 report.results.append(found)
                 if result.verdict == Verdict.PUBLIC and anonymous.unreadable:
                     # Since then, our text can be on it. That can't be in a file of the app itself.
@@ -987,6 +978,26 @@ def _follow(
             if leads_to.get(_page(answer.path), _leads_to(answer)) != _leads_to(answer):
                 return answer
     return answer
+
+
+def _look_behind(
+    replayer: Replayer, path: str, headers: list, answer: Answer, canary: str, leave: tuple
+) -> tuple[Answer | None, bool | None]:
+    """Follow this redirect of `path`. Return the answer that counts, and if our text is behind it.
+
+    The answer is None if we can't tell what is there. The second one is None if we saw no page.
+    """
+    end = _follow(replayer, answer, headers, *leave)
+    if says_nothing(end):
+        return None, None
+    if not end.ok:
+        return answer, None
+    # A page can repeat its own address, or the one where we started, also if its own address only
+    # has that one in code.
+    shown = _shows_canary(replayer, end.path, headers, end, canary, leave)
+    if shown and canary in unquote(path):
+        shown = _shows_canary(replayer, path, headers, end, canary, leave)
+    return {True: end, False: answer, None: None}[shown], shown
 
 
 def _shows_canary(
