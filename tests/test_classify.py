@@ -299,6 +299,10 @@ def test_an_escaped_address_is_recognised():
         "<h1>Index of /files</h1>",
         '<title>files</title><a href="../">../</a> <a href="a.txt">a.txt</a>',
         '<a href="/">Parent Directory</a> <a href="a.txt">a.txt</a>',
+        # What Go makes, now and in older versions. It has no title and no link to the parent.
+        '<!doctype html>\n<meta name="viewport" content="width=device-width">\n<pre>\n'
+        '<a href="a%20b.txt">a b.txt</a>\n<a href="c/">c/</a>\n</pre>\n',
+        '<pre>\n<a href="a.txt">a.txt</a>\n</pre>\n',
     ],
 )
 def test_folder_listings_are_recognised(text):
@@ -307,7 +311,16 @@ def test_folder_listings_are_recognised(text):
 
 @pytest.mark.parametrize(
     "text",
-    ["<title>My files</title>", "Our index of prices", '<a href="/files/">files</a>', "[]"],
+    [
+        "<title>My files</title>",
+        "Our index of prices",
+        '<a href="/files/">files</a>',
+        "[]",
+        "<pre>\n</pre>",
+        '<h1>Help</h1><pre>\n<a href="a.txt">a.txt</a>\n</pre>',
+        '<pre>\n<a href="a.txt">a.txt</a> is a file\n</pre>',
+        '<pre>\n<a href="a.txt">a.txt</a>\n</pre><p>Log in</p>',
+    ],
 )
 def test_normal_pages_are_not_listings(text):
     assert not is_listing(answer(text))

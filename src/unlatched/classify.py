@@ -188,7 +188,13 @@ def is_listing(answer: Answer) -> bool:
     parent = r"<a [^<>]*href=\"?\.\./?\""
     by_name = r"<a (?=[^<>]*href=)[^<>]*>\s*parent directory"
     patterns = (title, parent, by_name)
-    return answer.ok and any(re.search(p, answer.text, re.IGNORECASE) for p in patterns)
+    # Go only writes links, without a title or a link to the parent. So here that is the whole page.
+    links = r"<pre>\s*(<a href=\"[^\"<>]*\">[^<>]*</a>\s*)+</pre>"
+    go = rf"\s*(<!doctype html>\s*<meta [^<>]*>\s*)?{links}\s*"
+    return answer.ok and (
+        any(re.search(p, answer.text, re.IGNORECASE) for p in patterns)
+        or bool(re.fullmatch(go, answer.text, re.IGNORECASE))
+    )
 
 
 # --- Results ----------------------------------------------------------------

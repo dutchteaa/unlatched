@@ -4,7 +4,7 @@ import base64
 import json
 
 import pytest
-from test_replay import COOKIE, SECRET, App, check, get, private
+from test_replay import CANARY, COOKIE, SECRET, App, check, get, private
 
 from unlatched.record import AFTER_LOGOUT, Exchange, Phase
 from unlatched.replay import Replayer, Session, check_after_logout, token_expiry
@@ -47,6 +47,91 @@ def test_pages_that_change_every_time_are_still_recognised(web):
     count = iter(range(10, 99))
     web.pages["/a"] = lambda r: private(f"mine at 12:00:{next(count)}")(r)
     assert "/a" in run(web, [logout()]).still_open
+
+
+@pytest.mark.parametrize("stranger", [(302, {"Location": "/login"}, ""), "<p>Log in</p>"])
+def test_a_page_that_changed_can_still_be_open(web, stranger):
+    # Such as a page with the time on it, or a list that says that you logged out.
+    def notes(text):
+        return lambda r: text if "session=s1" in r.headers.get("Cookie", "") else stranger
+
+    web.default = stranger
+    web.pages["/a"] = notes(f"<li>{CANARY}</li>")
+    web.pages["/b"] = notes("<p>logged in at 12:00</p>")
+
+    def change():
+        web.pages["/a"] = notes(f"<li>{CANARY}</li><li>logged out</li>")
+        web.pages["/b"] = notes("<p>logged in at 12:01</p><p>logged out</p>")
+
+    result = run(web, [logout()], change)
+    assert result.still_open == ["/a"]
+    # Our text is not on the other one, so we can't tell. That is not the same as closed.
+    assert (result.tested, result.unanswered) == (1, 1)
+
+
+def test_pages_that_all_changed_do_not_prove_that_the_session_ended(web):
+    change = lambda: web.pages.update({"/a": private("other"), "/b": private("news")})  # noqa: E731
+    result = run(web, [logout()], change)
+    assert (result.tested, result.still_open) == (0, [])
+    assert "look different" in result.not_tested
+
+
+def test_our_text_does_not_count_if_it_is_in_the_address_or_open_to_all(web):
+    path = f"/search?q={CANARY}"
+    web.pages[path] = private(f"found {CANARY}")
+    web.pages["/a"] = private(f"mine {CANARY}")
+    first = check(web, [get(path, COOKIE), get("/a", COOKIE)])
+    web.pages[path] = f"log in to search {CANARY}"
+    web.pages["/a"] = f"for everyone {CANARY}"
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert result.still_open == []
+
+
+def only_with(parameter, text="mine"):
+    refused = (403, {}, "wrong link")
+    return {f"/blob/1?{parameter}": text, "/blob/1": refused, "/blob/1?v=1": refused}
+
+
+@pytest.mark.parametrize("name", ["signature", "sig", "X-Signature"])
+def test_a_signed_link_says_nothing_about_the_session(web, name):
+    # It works for everyone who has it, so also after the logout.
+    web.pages |= only_with(f"v=1&{name}=0123456789abcdef")
+    first = check(web, [get(f"/blob/1?v=1&{name}=0123456789abcdef", COOKIE), get("/a", COOKIE)])
+    assert [page.path for page in first.private] == ["/blob/1?v=1", "/a"]
+    web.pages["/a"] = 401, {}, ""
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert (result.still_open, result.tested) == ([], 1)
+
+
+def test_an_address_without_a_signature_is_not_asked_more_often(web):
+    first = check(web, [get("/a", COOKIE)])
+    web.seen.clear()
+    check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert ["cookie" in headers for headers in web.headers_for("/a")] == [True, False, False]
+
+
+@pytest.mark.parametrize(
+    ("parameter", "cookie"),
+    [
+        ("token=0123456789abcdef", "s1"),  # this can be the session itself
+        ("signature=0123456789abcdef", "0123456789abcdef"),
+        ("signature=0123456789abcdef&token=x", "s1"),
+    ],
+)
+def test_a_session_in_an_address_is_not_a_signed_link(web, parameter, cookie):
+    web.pages |= only_with(parameter)
+    first = check(web, [get(f"/blob/1?{parameter}", ("Cookie", f"session={cookie}"))])
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert result.still_open == ["/blob/1"]
+
+
+def test_a_login_page_with_the_time_on_it_is_closed(web):
+    count = iter(range(100, 999))
+    change = lambda: web.pages.update(  # noqa: E731
+        {path: lambda r: f"<p>Log in</p> at {next(count)}" for path in ("/a", "/b")}
+    )
+    result = run(web, [logout()], change)
+    assert (result.tested, result.still_open) == (2, [])
 
 
 def test_a_page_that_is_the_same_for_everyone_is_not_private(web):

@@ -183,7 +183,8 @@ def image_name(image: str, settings: Iterable[str] = ()) -> str:
     """Return the name if everyone can download it, and without a value from `settings`."""
     name = image.partition("@")[0]
     first, slash, _ = name.partition("/")
-    has_registry = slash and ("." in first or ":" in first or first == "localhost")
+    # For Docker, a name with a capital in it is a server too.
+    has_registry = slash and re.search(r"[.:A-Z]|^localhost$", first)
     if has_registry and first not in PUBLIC_REGISTRIES:
         return OWN_IMAGE
 
@@ -205,7 +206,9 @@ def without_details(reason: str) -> str:
 
 
 def help_text(facts: Facts, reason: str, steps: list[dict], private: Private) -> str:
-    reason = URL.sub(lambda url: private.address(url[0]), without_details(reason))
+    # An address can have commas and quotes in it. In a sentence of ours, it ends at the next space.
+    address = r"\b[a-z]+://\S*[^\s,.]"
+    reason = re.sub(address, lambda url: private.address(url[0]), without_details(reason))
     # People can make up keys that start with `x-`. And the images have their own list.
     changed = [key for key in facts.changed if not key.startswith("x-") and key != "image"]
     lines = [
