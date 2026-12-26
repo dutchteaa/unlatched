@@ -6191,6 +6191,28 @@ result["saved"] = sent == [["add", visitor.canary]]
     assert found == {"pressed": [pressed] if pressed else [], "saved": saved}
 
 
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("page", "found"),
+    [
+        # A login page, on an app with "setup" in its name. The real sign-up is behind the link.
+        ("<input name=user>{}<button>Log in</button></form><a href=#join>Sign up</a>", "join"),
+        ("<input name=user>{}<button>Log in</button></form>", None),
+        # The first page of a setup, with one password and more fields than a login has.
+        ("<input name=first>{}<button>Next</button></form>", ""),
+        ("<input name=first>{}<button type=button>Next</button></form>", ""),
+        # An earlier account can log in, but this form still makes a new one.
+        ("<input name=first>{}<button>Save</button><a href=#in>Log in</a></form>", ""),
+    ],
+)
+def test_a_login_page_on_an_app_called_setup_is_no_sign_up(page, found):
+    form = "<form onsubmit='return false'><input name=email>" + page.format("<input type=password>")
+    steps = """
+result["found"] = page.url.partition("#")[2] if visitor.go_to_sign_up() else None
+"""
+    assert on_page(f"<title>Setup manager</title>{form}", steps) == {"found": found}
+
+
 SIGN_UP_BY_SCRIPT = """<a href='#/join'>Create an account</a>
 <p id=said></p><input name=email><p id=more></p><button type=button id=go>Continue</button><script>
 let step = 0;

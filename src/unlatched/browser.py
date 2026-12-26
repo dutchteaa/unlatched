@@ -2335,7 +2335,9 @@ class Visitor:
         if self.passwords() > 1 or self.asks_for_our_code():
             return True
         # The first page of a setup often only asks for a language, or to choose something first.
-        if self.in_setup():
+        # But an app can also have "setup" in its name, and then this is on its login page too.
+        login = self.passwords() == 1 and self.find(LOG_IN, self.form_with_password())
+        if self.in_setup() and (not login or login[0]["href"]):
             return any(info["submit"] and info["visible"] for info, _ in self.controls()) or any(
                 info["kind"] == "radio" and info["visible"] for info, _ in self.fields()
             )
