@@ -27,6 +27,7 @@ from unlatched.replay import (
     Replayer,
     Session,
     TimeLimit,
+    by_a_visitor,
     check_after_logout,
     check_listings,
     check_logged_out,
@@ -171,6 +172,97 @@ def test_the_report_knows_which_pages_are_pictures_or_do_not_have_our_text(web):
     # We can't look inside the packed one, and we only read the start of the long one.
     assert {p for p in reviews if found[p].without_text} == {"/open", "/logo"}
     assert not found["/leak"].without_text and not found["/picture"].without_text
+
+
+# --- A visitor in another browser, after a setup ----------------------------
+
+LOGGED_IN_THERE = ("Authorization", 'App Client="Web", Version="10.11.5", Token="5e55ion5e55ion"')
+VISITOR = ("Authorization", 'App Client="Web", Version="10.11.5"')
+# What every browser sends by itself, also with other values.
+USUAL = [("Content-Type", "application/json"), ("Cache-Control", "no-cache")]
+FIREFOX = ("User-Agent", "Firefox")
+CHROME = ("User-Agent", "Chrome")
+
+
+def visits(web, *seen):
+    """Tell which of these count as a visitor. The first browser is Chrome."""
+    web.pages |= {"/login": "log in", "/api/methods": "[]", "/api/me": private("me")}
+    kept = "Cookie", "connect.sid=k3pt-s3ssion"
+    before = [get("/setup", CHROME, VISITOR, kept, started=1.0)]
+    cookies = {"response_headers": [("Set-Cookie", "the_session=n3w-s3ssion; Path=/")]}
+    logged_in = [
+        get("/api/me", CHROME, LOGGED_IN_THERE, ("Cookie", "session=0ld-s3ssion; theme=dark")),
+        get("/api/me", CHROME, kept),
+        get("/", CHROME, ("X-Key", "k3y-of-the-app"), *USUAL, **cookies),
+    ]
+    replayer = Replayer(web.url, SECRET, pause=0)
+    found = by_a_visitor(replayer, list(seen), before, logged_in)
+    return found if found is None else [e.path for e in found]
+
+
+def test_a_visitor_in_another_browser_is_believed(web):
+    seen = [
+        get("/login", FIREFOX),
+        get("/api/methods", FIREFOX, VISITOR, ("Cookie", "theme=dark; the_session=of-a-visitor")),
+        get("/api/me", FIREFOX, ("Accept", "application/json"), USUAL[1], status=401),
+    ]
+    assert visits(web, *seen) == ["/login", "/api/methods", "/api/me"]
+    assert visits(web) == []
+
+
+def test_the_first_browser_never_counts_as_a_visitor(web):
+    # All private windows of a browser share their cookies. And its open page can ask for more.
+    news = get("/api/me", CHROME, LOGGED_IN_THERE)
+    assert visits(web, get("/login", CHROME)) == []
+    assert visits(web, news, get("/login", FIREFOX), news) == ["/login"]
+    assert visits(web, get("/login")) == []  # we don't know which browser this is
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        LOGGED_IN_THERE,
+        ("Cookie", "session=0ld-s3ssion"),
+        ("Cookie", "a=b; session=n3w-s3ssion"),  # only in an answer until now
+        ("X-Key", "k3y-of-the-app"),
+        ("X-Other", "5e55ion5e55ion"),
+        ("Cookie", "connect.sid=k3pt-s3ssion"),  # some apps keep the one from before the login
+    ],
+)
+def test_nothing_counts_if_one_request_has_something_of_the_session(web, header):
+    login = get("/login", FIREFOX)
+    assert visits(web, login, get("/api/methods", FIREFOX, header)) is None
+    secret = header[1].strip('"')[-14:]
+    assert visits(web, login, get(f"/api/methods?a={secret}", FIREFOX)) is None
+
+
+def test_an_address_with_a_credential_in_it_is_not_from_a_visitor(web):
+    web.pages["/api/methods?api_key=short"] = "[]"
+    seen = get("/login", FIREFOX), get("/api/methods?api_key=short", FIREFOX)
+    assert visits(web, *seen) is None
+
+
+def test_a_browser_that_was_used_before_is_no_visitor(web):
+    # A session can change all the time, so we may not know this one.
+    assert visits(web, get("/login", FIREFOX, ("Cookie", "session=another-one"))) is None
+
+
+def test_someone_who_logs_in_after_all_is_no_visitor(web):
+    # With a new session that we never saw. But what opens for them doesn't open for us.
+    me = get("/api/me", FIREFOX, ("Cookie", "session=another-one"))
+    assert visits(web, get("/login", FIREFOX), me) is None
+    # What it opened until then was still as a visitor.
+    log_in = Exchange(started=12.0, method="POST", path="/login", request_headers=[FIREFOX])
+    assert visits(web, get("/login", FIREFOX), log_in, me) == ["/login"]
+    assert visits(web, log_in) is None
+    live = get("/live", FIREFOX, status=101)  # some apps do the whole login over this
+    assert visits(web, get("/login", FIREFOX), live, me) == ["/login"]
+    web.pages["/api/busy"] = 503, {}, ""
+    assert visits(web, get("/login", FIREFOX), get("/api/busy", FIREFOX)) is None
+    # Never ask for a logout link, and not again for what was open before the setup.
+    web.seen.clear()
+    assert visits(web, get("/setup", FIREFOX), get("/logout", FIREFOX)) is None
+    assert web.seen == []
 
 
 # --- The address of the app itself ------------------------------------------

@@ -76,6 +76,9 @@ from unlatched.replay import (
     Replayer,
     TimeLimit,
     WellKnownCheck,
+    before_login,
+    browser_of,
+    by_a_visitor,
     check_after_logout,
     check_listings,
     check_logged_out,
@@ -402,6 +405,17 @@ class Recording:
     def __init__(self, run_id: str):
         self.file = sandbox.recording_file(run_id)
         self.phases: list[Phase] = []
+        self.visit: tuple[float, float, set[str], list[Exchange]] | None = None
+
+    def other_browser(
+        self, since: float, until: float, first: set[str], visitor: list[Exchange]
+    ) -> None:
+        """Leave out everything between these moments, and all that is not from `first` after it.
+
+        `first` are the names that the browser of the account sends. `visitor` has what another one
+        opened without a login.
+        """
+        self.visit = since, until, first, visitor
 
     def start(self, name: str, account: str | None = None) -> None:
         self.phases.append(Phase(name, account, time.time()))
@@ -410,7 +424,16 @@ class Recording:
         # Leave out what came before the first phase: a failed automatic try, for example.
         start = self.phases[0].started
         exchanges = [e for e in load_recording(self.file) if e.started >= start]
-        return split_by_phase(exchanges, self.phases)
+        if not self.visit:
+            return split_by_phase(exchanges, self.phases)
+        since, until, first, visitor = self.visit
+        exchanges = [
+            e
+            for e in exchanges
+            if e.started < since or (e.started >= until and browser_of(e) in first)
+        ]
+        visited = Phase(BEFORE_LOGIN, None, since)
+        return {**split_by_phase(exchanges, self.phases), visited: visitor}
 
     def current(self) -> list[Exchange]:
         return self.split()[self.phases[-1]]
@@ -684,6 +707,7 @@ class _Test:
         visitor = ByHand(
             *(self.person, self.recording, self.port, self.canary, way_out, setup_code),
             self.parts.replayer.limit,
+            self.parts.replayer,
         )
         visitor.use_the_app()
         return visitor
@@ -906,8 +930,10 @@ class ByHand:
         way_out: str | None = None,
         setup_code: SetupCode = SetupCode(),  # noqa: B008
         limit: TimeLimit | None = None,
+        replayer: Replayer | None = None,
     ):
         self.limit = limit or TimeLimit()
+        self.replayer = replayer
         self.way_out = way_out
         self.setup_code = setup_code
         self.person = person
@@ -938,7 +964,8 @@ class ByHand:
         self.step(
             1,
             "Open the login page in a private window. Don't log in yet.\n"
-            "The private window keeps cookies from your other apps out of the sandbox.",
+            "The private window keeps cookies from your other apps out of the sandbox.\n"
+            "Or a new app can start with a setup. Open that, but don't fill it in yet.",
             "Press Enter when the login page is open. ",
         )
         first = self.recording.current()
@@ -959,6 +986,42 @@ class ByHand:
             "Stay logged in.",
             "Press Enter when you have seen everything you want to test. ",
         )
+        with self.limit.paused():
+            setup = self.person.ask(
+                "Did the app start with a setup, without a login page? (yes/no)", "no"
+            )
+        if setup.strip().lower().startswith("y"):
+            self.visit_login_page(url)
+
+    def visit_login_page(self, url: str) -> None:
+        """Let a visitor open the login page, because it did not exist before the setup."""
+        self.person.show(
+            "\nOne more step: open the login page as a visitor\n"
+            f"Open {url} in a private window of another browser,\n"
+            "such as Firefox if you use Chrome now. A new window of the same browser is not\n"
+            "enough, because it can share your login.\n"
+            "Don't log in there, and stay logged in here.\n"
+            "Without another browser, just press Enter. Then the report can ask you to look at\n"
+            "some pages that are open on purpose.\n"
+        )
+        since = time.time()
+        with self.limit.paused():
+            self.person.wait("Press Enter when the login page is open there. ")
+        recorded = self.recording.split()
+        before = before_login(recorded)
+        logged_in = self.recording.current()
+        seen = [e for e in logged_in if e.started >= since]
+        logged_in = [e for e in logged_in if e.started < since]
+        visitor = by_a_visitor(self.replayer, seen, before, logged_in) if self.replayer else []
+        first = {browser_of(e) for e in [*before, *logged_in]}
+        # If we saw no other one, it can be a new window of the first browser, without the login.
+        until = time.time() if visitor == [] else since
+        self.recording.other_browser(since, until, first, visitor or [])
+        if visitor is None:
+            self.person.show("\nThat browser has something of a login, or it was used for this app")
+            self.person.show("before. So we don't use this step.")
+        elif not visitor:
+            self.person.show("\nWe saw no other browser, so we don't use this step.")
 
     def log_out(self) -> str | None:
         self.step(3, "Log out in the browser.", "Press Enter when you are logged out. ")

@@ -44,6 +44,7 @@ from unlatched.compose import local_address, local_host
 from unlatched.login_headers import Headers, from_this_computer, usable, who_is_asking
 from unlatched.record import (
     BEFORE_LOGIN,
+    LIVE,
     Exchange,
     NotOurNotes,
     Phase,
@@ -80,6 +81,8 @@ NOT_REPEATED = {
     "transfer-encoding",
     "upgrade",
 }
+# These are about the request itself or the page that sent it, and never have a login of their own.
+FROM_THE_BROWSER = {"cache-control", "content-type", "pragma", "priority", "origin", "referer"}
 CREDENTIAL_PARAMETERS = re.compile(
     r"(access|auth|refresh|id|session|api|x)?[_-]?(token|api[_-]?key|apikey|jwt|sig|signature)"
     r"|auth(orization)?|(j|php)?sess(ion)?[_-]?(id)?|sid|password|passwd|passphrase|pass|pwd|pw|secret",
@@ -922,6 +925,68 @@ def _became_one_page(now: list[tuple[list[Answer], Answer]]) -> bool:
     return all(same_page(answer, again) for answer in answers) and not any(
         same_page(answers[0], samples) for samples in pages
     )
+
+
+def browser_of(exchange: Exchange) -> str:
+    return next((v for n, v in exchange.request_headers if n.lower() == "user-agent"), "")
+
+
+def by_a_visitor(
+    replayer: Replayer, seen: list[Exchange], before: list[Exchange], logged_in: list[Exchange]
+) -> list[Exchange] | None:
+    """Return the requests in `seen` that someone made as a visitor, in a second browser.
+
+    What a visitor opens is public, so a mistake here would hide a leak. Someone can use a browser
+    that is logged in too. Then return None, and use nothing of it. `before` and `logged_in` are
+    from the first browser, and its requests in `seen` never count. All private windows of one
+    browser share their cookies, so we have to see the name of another one.
+    """
+    first = {browser_of(e) for e in [*before, *logged_in]}
+    theirs = [e for e in seen if browser_of(e) and browser_of(e) not in first]
+    if not theirs:
+        return []
+    if theirs[0].sent_cookies:
+        return None  # used before, and we may not know the session in it
+    ours = [*logged_in, *(e for e in seen if browser_of(e) in first)]
+    session = _words(ours) - _words(before, skip={"cookie"})  # it can keep the same cookie
+    if any(word in text for e in theirs for text in _texts(e) for word in session):
+        return None
+    if any(without_credentials(e.path, secrets=set()) != e.path for e in theirs):
+        return None
+    # Someone can log in after all, with a request that writes or over a live connection.
+    sends = (e.method not in ("GET", "HEAD", "OPTIONS") or e.why_skipped == LIVE for e in theirs)
+    theirs = theirs[: next((i for i, sent in enumerate(sends) if sent), len(theirs))]
+    known = {e.path for e in before}
+    pages = {e.path: e for e in _opened(theirs) if e.path not in known}
+    if any(map(is_logout, pages)):
+        return None
+    for path, exchange in pages.items():
+        answer = None if replayer.limit.stopped else replayer.get(path, without_login(exchange, []))
+        if not (answer and answer.ok):
+            return None  # it needs something of that browser, and that can be a login
+    return theirs or None
+
+
+def _words(exchanges: list[Exchange], skip: Iterable[str] = ()) -> set[str]:
+    """Return everything long enough to be a session, in the headers that can have one."""
+    texts = []
+    for e in exchanges:
+        texts += [(name.lower(), value) for name, value in e.request_headers]
+        cookies = [value for name, value in e.response_headers if name.lower() == "set-cookie"]
+        texts += [("cookie", value.partition(";")[0]) for value in cookies]
+    skip = {*skip, *HARMLESS_HEADERS, *NOT_REPEATED, *FROM_THE_BROWSER}
+    words = set()
+    for name, value in texts:
+        if name not in skip and not name.startswith("sec-"):
+            # Not the name before a `=`: that is the same in every browser.
+            values = re.sub(r"[^\s\"',;=]+=(?=[^\s,;=])", " ", f"{value} {unquote(value)}")
+            words |= {word for word in re.split(r"[\s\"',;=]+", values) if len(word) > 7}
+    return words
+
+
+def _texts(exchange: Exchange) -> list[str]:
+    texts = [exchange.path, *(value for _, value in exchange.request_headers)]
+    return [*texts, *map(unquote, texts)]
 
 
 def before_login(recorded: Recorded) -> list[Exchange]:

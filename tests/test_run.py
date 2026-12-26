@@ -13,8 +13,9 @@ from conftest import TINY, FakePerson, docker_objects, eventually
 from unlatched import run, sandbox
 from unlatched.cli import _stoppable
 from unlatched.compose import ComposeError, RealAddress, one_line
-from unlatched.record import Exchange
-from unlatched.run import Options, run_app
+from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange
+from unlatched.replay import before_login
+from unlatched.run import Options, Recording, run_app
 from unlatched.sandbox import Parsed, SandboxError
 
 UNLATCHED = [sys.executable, "-m", "unlatched.cli"]
@@ -232,6 +233,29 @@ def read_until(source, text):
         part = os.read(source, 1000).decode(errors="replace")
         assert part, f"ended early:\n{output}"
         output += part
+
+
+def test_the_other_browser_is_never_a_part_of_the_account(state_dir, monkeypatch):
+    def seen(path, browser, started):
+        return Exchange(started, "GET", path, [("User-Agent", browser)], 200)
+
+    recording = Recording("0123456789ab")
+    recording.start(BEFORE_LOGIN)
+    recording.start(LOGGED_IN, "account 1")
+    now = recording.phases[-1].started
+    login = seen("/login", "Firefox", now + 2)
+    # The first browser goes on, and its session can change. The other one can go on after us too.
+    requests = [seen("/", "Chrome", now + 1), login, seen("/news", "Chrome", now + 3)]
+    requests.append(seen("/later", "Firefox", now + 9))
+    monkeypatch.setattr("unlatched.run.load_recording", lambda file: requests)
+    recording.other_browser(now + 1.5, now + 5, {"Chrome"}, [])
+    # Nobody saw another one. So this can be a new window of the first, without the login.
+    assert [e.path for e in recording.current()] == ["/"]
+    recording.other_browser(now + 1.5, now + 1.5, {"Chrome"}, [login])
+    found = [([e.path for e in group], p.account) for p, group in recording.split().items()]
+    assert found == [([], None), (["/", "/news"], "account 1"), (["/login"], None)]
+    assert [e.path for e in recording.current()] == ["/", "/news"]
+    assert [e.path for e in before_login(recording.split())] == ["/login"]
 
 
 @pytest.mark.docker

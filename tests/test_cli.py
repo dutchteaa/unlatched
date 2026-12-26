@@ -554,6 +554,76 @@ def test_people_see_where_the_code_for_the_setup_is_but_not_the_code():
     assert "c0de-1234" not in person.screen
 
 
+def test_only_an_app_that_started_with_a_setup_needs_another_browser():
+    for answers, wanted in (([], False), (["no"], False), (["Yes"], True)):
+        person = FakePerson(answers=answers)
+        visitor = run.ByHand(person, run.Recording(sandbox.new_run_id()), 4000, "c")
+        visitor.use_the_app()
+        [(question, default)] = person.questions
+        assert "start with a setup" in question and default == "no"
+        assert ("in a private window of another browser" in person.screen) == wanted
+        assert "a new app can start with a setup" in " ".join(person.screen.split())
+
+
+# Before its setup, it has no login page. That page asks for `/methods`, which is open on purpose.
+SETUP = """
+import http.server, os
+class App(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        ready = os.path.exists("/tmp/ready")
+        mine = "session=letmein" in self.headers.get("Cookie", "")
+        pages = {"/": "your notes" if mine else "log in" if ready else "make a password"}
+        pages |= {"/methods": '["password"]'} if ready else {}
+        pages |= {"/me": "me"} if mine else {}
+        self.answer(200 if self.path in pages else 401, pages.get(self.path, "log in first"))
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        open("/tmp/ready", "w").close()
+        self.answer(200, "welcome")
+    def answer(self, status, text):
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html")
+        if text == "welcome":
+            self.send_header("Set-Cookie", "session=letmein; Path=/")
+        self.end_headers()
+        self.wfile.write(text.encode())
+http.server.ThreadingHTTPServer(("", 80), App).serve_forever()
+"""
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("other", ["other-browser", "same-browser", "with-session"])
+def test_the_login_page_after_a_setup_is_seen_by_a_visitor(compose_file, other):
+    headers = {} if other == "same-browser" else {"User-Agent": "Another/1.0"}
+    if other == "with-session":
+        headers["Cookie"] = "session=letmein"
+
+    def set_up(url):
+        canary = re.search(r"unlatched-[0-9a-f]{8}", person.screen)[0]
+        browser.post(f"{url}/", content=canary)
+        for path in ("/", "/me", "/methods"):
+            assert browser.get(url + path).status_code == 200
+
+    def visit(url):
+        for path in ("/", "/methods", "/me"):
+            httpx.get(url + path, headers=headers)
+
+    steps = [lambda url: httpx.get(url), set_up, visit, lambda url: None]
+    person = FakePerson(steps=steps, answers=["yes"])
+    with httpx.Client() as browser:
+        report = run_app(compose_file({"web": {**python(SETUP), "expose": ["80"]}}), person, MANUAL)
+    assert person.steps == []
+    results = {(p.path, Verdict(p.result)) for p in report.pages if p.check == "without a login"}
+    assert ("/me", Verdict.PROTECTED) in results
+    if other == "other-browser":
+        assert ("/methods", Verdict.PUBLIC) in results
+        assert "don't use this step" not in person.screen
+    else:
+        # Then we can't tell, and it stays what it was without this step.
+        assert ("/methods", Verdict.REVIEW) in results
+        assert "don't use this step" in person.screen
+
+
 @pytest.mark.docker
 def test_in_your_own_browser_the_app_gets_the_address_of_the_sandbox(compose_file):
     # With its own one, it would send your browser to port 3000, where the real app can be.
