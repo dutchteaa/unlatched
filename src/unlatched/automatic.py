@@ -61,6 +61,20 @@ PACKAGES = {
     },
 }
 LOOK_AT_PROXY = 5  # seconds. How often we look, while the browser is busy
+# A page of the app could break into the browser, and then it can say anything to us.
+MAX_SAID = 10 * 1024 * 1024  # characters in the whole run. Normally it is less than 1 MB
+MAX_LOG = 1024 * 1024  # characters in the file with its errors
+SIGN_UP_ANSWER = {"sign_up": str, "no_sign_up": str, "sign_up_page": str}
+# What must be in the answer to these commands if they worked.
+ANSWERS = {
+    "before": {"title": str, "setup": bool},
+    "use": {"pages": int, "made": int, "uploads": int, "failed_uploads": int, "pages_left": bool},
+    "second": SIGN_UP_ANSWER,
+    "stranger": {"login": str, "no_login": str, "tried": int, "login_page": str},
+}
+# What can also be in an answer.
+LISTS = ("contacted", "asked", "not_loaded", "not_reached", "names")
+ALSO = {**dict.fromkeys(LISTS, list), "ok": bool, "changed": str}
 COMMON_LOGINS = [
     ("admin", "admin"),
     ("admin", "password"),
@@ -264,6 +278,58 @@ class StrangerCheck:
     no_sign_up: str = ""  # why a stranger didn't get one
 
 
+def is_answer(command: str, answer) -> bool:
+    """Tell if this is something that `browser.py` can answer to this command."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("ok"), bool):
+        return False
+    if not answer["ok"]:
+        needed, known = {"why": str}, {**ALSO, "why": str, "other_port": bool, "broken": bool}
+    else:
+        needed = ANSWERS.get(command, {})
+        # If every login works, a stranger also got an account.
+        more = {"enter": {"how": str}, "stranger": SIGN_UP_ANSWER}.get(command, {})
+        known = {**ALSO, **needed, **more}
+        if needed and not answer.keys() <= known.keys():
+            return False
+    return (
+        needed.keys() <= answer.keys()
+        and all(type(value) is known.get(name, type(value)) for name, value in answer.items())
+        and all(isinstance(text, str) for name in LISTS for text in answer.get(name, []))
+    )
+
+
+# What `note()` in browser.py can say, and what is in each row of its lists.
+STEP = {
+    **dict.fromkeys(("at", "tries", "opened", "error", "blocked", "pressed"), str),
+    **dict.fromkeys(("filled", "fields", "sent", "says"), list),
+    "status": int,
+    "failed": bool,
+}
+ROWS = {"filled": [str, str, str], "fields": [str, str], "sent": [str, int]}
+
+
+def is_step(step) -> bool:
+    """Tell if everything in this step is something that `browser.py` can say."""
+    return (
+        isinstance(step, dict)
+        and all(type(value) is STEP.get(name) for name, value in step.items())
+        and all(isinstance(text, str) for text in step.get("says", []))
+        and all(
+            isinstance(row, list) and [type(value) for value in row] == kinds
+            for name, kinds in ROWS.items()
+            for row in step.get(name, [])
+        )
+    )
+
+
+def read_line(line: str):
+    """Read what the browser said, without half of a character that takes two places.
+
+    That is possible in a page, but not in a file or on a screen.
+    """
+    return json.loads(json.dumps(json.loads(line), ensure_ascii=False).encode(errors="replace"))
+
+
 def proxy_address(run_id: str) -> str:
     """Return the address of our proxy. Another container could have the same name."""
     ours = ("--filter", f"label={LABEL}={run_id}")
@@ -324,6 +390,8 @@ class AutomaticBrowser:
             *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
             *("--memory", "2g", "--shm-size", "512m", "--pull", "never"),
             *("--pids-limit", "4096"),  # programs and threads together
+            *("--oom-score-adj", "1000"),  # see `add_limits`
+            *("--log-driver", "none"),  # we read what it says ourselves, and only a part of it
             *("--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp"),
             *("--env", "PYTHONPATH=/unlatched/packages"),
             # Docker gives the proxy from the user's settings to every container that it starts.
@@ -346,16 +414,18 @@ class AutomaticBrowser:
         self.broken = ""  # why this browser is gone
 
     def __enter__(self):
-        with self.log.open("w") as log:
-            self.process = subprocess.Popen(
-                self.command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=log,
-                text=True,
-                start_new_session=True,
-            )
+        self.process = subprocess.Popen(
+            self.command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+        )
         threading.Thread(target=self._read, daemon=True).start()
+        self.log_saver = threading.Thread(target=self._save_log, daemon=True)
+        self.log_saver.start()
         started = self._send(self.config, timeout=60)
         if not started["ok"]:
             raise SandboxError(f"The automatic browser did not start: {started['why']}")
@@ -387,6 +457,8 @@ class AutomaticBrowser:
         if command == "start over":
             self.steps.clear()
         answer = self._send({"do": command, **values}, timeout)
+        if not is_answer(command, answer):
+            answer = self._stopped()
         self.contacted.update(answer.pop("contacted", []))
         self.asked.update(answer.pop("asked", []))
         self.not_loaded.update(answer.pop("not_loaded", []))
@@ -412,10 +484,18 @@ class AutomaticBrowser:
             return self._gone("the automatic browser stopped, because it took too long")
         except (OSError, ValueError):  # it is gone, or we stopped it ourselves
             line = ""
-        if not line:
-            details = self.log.read_text()[-500:].strip()
-            return self._gone(f"the automatic browser stopped. {details}".strip())
-        return json.loads(line)
+        try:
+            answer = read_line(line)
+        except (ValueError, RecursionError):  # also without a line
+            answer = None
+        return answer if is_answer("", answer) else self._stopped()
+
+    def _stopped(self) -> dict:
+        """Remember that it stopped. After a strange answer it is still there, so remove it."""
+        self.remove()
+        self.log_saver.join(5)
+        details = self.log.read_text()[-500:].strip()
+        return self._gone(f"the automatic browser stopped. {details}".strip())
 
     def _answer(self, timeout: float) -> str:
         """Wait for the next answer. Without our proxy no page loads, so then don't wait."""
@@ -437,9 +517,24 @@ class AutomaticBrowser:
         return {"ok": False, "why": self.broken, "broken": True}
 
     def _read(self) -> None:
-        for line in self.process.stdout:
-            if line.startswith('{"step":'):
-                self.steps.append(json.loads(line)["step"])
-            else:
-                self.answers.put(line)
+        left = MAX_SAID
+        with contextlib.suppress(ValueError, RecursionError):  # this is not from our script
+            while line := self.process.stdout.readline(left):
+                left -= len(line)
+                if line.startswith('{"step":'):
+                    step = read_line(line)["step"]
+                    if not is_step(step):
+                        break
+                    self.steps.append(step)
+                else:
+                    self.answers.put(line)
         self.answers.put("")
+        while self.process.stdout.read(65536):  # `docker run` only stops if someone reads the rest
+            pass
+
+    def _save_log(self) -> None:
+        left = MAX_LOG
+        with self.log.open("w") as log:
+            while text := self.process.stderr.read(1000):  # all of it, or the browser would wait
+                log.write(text[:left])
+                left -= len(text[:left])

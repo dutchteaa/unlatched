@@ -3,6 +3,7 @@
 import contextlib
 import re
 import shutil
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -142,6 +143,7 @@ def test_a_text_that_was_cut_off_does_not_end_with_a_part_of_a_secret():
         ("registry.zebra.example/notes:1", OWN_IMAGE),
         ("nas:5000/notes", OWN_IMAGE),
         ("localhost/notes", OWN_IMAGE),
+        ("NAS/private-app:1", OWN_IMAGE),
     ],
 )
 def test_an_image_is_only_named_if_it_comes_from_a_public_registry(image, shown):
@@ -235,6 +237,23 @@ def test_the_reason_has_no_addresses_or_errors_of_this_computer():
         assert "/home" not in text
 
 
+@pytest.mark.parametrize("mark", list(",;'()<>\""))
+@pytest.mark.parametrize("server", ["https://localhost:8443", "http://pictures:9000"])
+def test_an_address_in_the_reason_ends_at_the_next_space(mark, server):
+    secrets = private(SITE, ("STORAGE_KEY", "walrus-tusk-9"))
+    address = f"{server}/fit/300x200{mark}crop/Zebra/walrus-tusk-9/logo.png"
+    text = written(reason=f"no login. It needs {address}, and that does not work", secrets=secrets)
+    assert "zebra" not in text.lower()
+    assert "walrus" not in text
+    assert ", and that does not work" in text
+
+
+def test_a_long_address_in_the_reason_is_not_slow():
+    started = time.process_time()
+    written(reason="It needs https://localhost:8443/x," + "a" * 80_000)
+    assert time.process_time() - started < 2
+
+
 def test_text_of_the_app_can_not_do_anything_on_a_page():
     evil = "```\n@someone ![x](https://a.example/b.png) \x1b[31m\u202e ````` <b>"
     text = written({"pressed": evil, "at": f"http://{OURS}/", "says": [evil]})
@@ -300,7 +319,7 @@ def try_to_get_in(monkeypatch, tmp_path):
         def __init__(self, *args, **values):
             super().__init__(self)
 
-        def close(self):
+        def remove(self):
             pass
 
     def use_the_app(self):
@@ -312,6 +331,7 @@ def try_to_get_in(monkeypatch, tmp_path):
     monkeypatch.setattr("unlatched.run.find_setup_code", lambda run_id: SimpleNamespace(code=""))
     monkeypatch.setattr("unlatched.run.ByHand", lambda *args: SimpleNamespace(use_the_app=print))
     monkeypatch.setattr(_Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(sandbox, "let_people_in", lambda *args: True)
     monkeypatch.setattr(sandbox, "versions", lambda: "unlatched 1, Docker 2")
     monkeypatch.setattr(sandbox, "image_digest", lambda image: "sha256:abc")
     monkeypatch.setattr(sandbox, "was_downloaded", lambda image: "home" not in image)

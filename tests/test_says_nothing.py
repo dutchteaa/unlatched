@@ -605,6 +605,9 @@ def tight_run(web, whole_run, monkeypatch):  # noqa: F811
         web.pages = {"/note": private, "/me": private, "/": "<h1>Log in</h1>"}
         opened = whole_run.recording.split()[ALICE]
         whole_run.recording.split = lambda: {BEFORE: [get("/", **HTML)], ALICE: opened}
+        # As in a real run: after the logout, the recording has nothing of the second account.
+        current = whole_run.recording.current
+        whole_run.recording.current = lambda: current()[-1:] if ended else current()
         monkeypatch.setattr(FakeBrowser, "do", do)
         return whole_run()[0]
 

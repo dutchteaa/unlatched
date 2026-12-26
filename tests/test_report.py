@@ -79,6 +79,41 @@ CHECK = result("/settings", Verdict.REVIEW, "gives the same answer as with your 
 FINE = result("/me", Verdict.PROTECTED)
 
 
+def test_the_command_follows_a_redirect_if_the_file_is_behind_it():
+    behind = replace(result("/a/1", Verdict.CONFIRMED, "after a redirect"), redirected=True)
+    assert f"\n  Try it: curl -L {URL}/a/1\n" in to_text(report([behind]))
+    # Not the other findings, because there it would only show the login page.
+    assert "-L" not in to_text(report([LEAK, CHECK]))
+    # An app with an address of its own can send us to that one, and there it can be the live app.
+    assert "-L" not in to_text(report([behind], own="localhost:3000"))
+    part = replace(behind, path="http://localhost:8000/a/1")
+    assert "-L" not in to_text(report([part]))
+
+
+@pytest.mark.parametrize(
+    ("path", "exact"),
+    [
+        ("/a?x=[1]", True),
+        ("/[1-9]", True),
+        ("/{a,b}", True),
+        ("/a/../b", True),
+        ("/a/./b", True),
+        ("/a/..", True),
+        ("/a/%2E%2e/b", True),
+        # A normal command stays the same.
+        ("/.git/config", False),
+        ("/.env", False),
+        ("/a/..b/.c.d", False),
+        ("/a.b/c?d=1.2", False),
+    ],
+)
+def test_curl_asks_for_exactly_this_address(path, exact):
+    # Without these, `[1-9]` is nine addresses, and `/a/../b` is `/b`.
+    [finding] = report([result(path, Verdict.CONFIRMED, "x")]).findings
+    options = ["-g", "--path-as-is"] if exact else []
+    assert shlex.split(finding.curl) == ["curl", *options, URL + path]
+
+
 def test_confirmed_findings_come_first():
     text = to_text(report([CHECK, LEAK, FINE]))
     assert text.index("/api/notes") < text.index("/settings")
@@ -222,6 +257,7 @@ def test_run_passes_keep_to_the_report(monkeypatch):
             come_back_as_a_stranger=lambda so_far: so_far,
             names=(),
             contacted=[],
+            more_contacted=False,
             pages_left=False,
             uploads_failed=False,
             not_loaded=set(),
@@ -654,6 +690,44 @@ def test_headers_that_only_work_together_are_all_in_the_command():
     assert built.login_by_header == "works with Remote-User + X-Forwarded-Email"
 
 
+def by_header(name, **options):
+    believed = Believed([("Remote-User", name)], ["/notes/1"])
+    built = report([FINE], login_headers=LoginHeaderCheck(user=believed, tried=1), **options)
+    return built.findings[0]
+
+
+@pytest.mark.parametrize("secret", ["\"'\"'xy", "Remote-User:", "127.0.0.1", "'Remote-User:"])
+@pytest.mark.parametrize("option", ["setup_code", "passwords"])
+def test_a_secret_never_changes_a_finished_command(secret, option):
+    # An app can choose both the name of the account and the secret. If we take the secret out of
+    # the finished command, our own quotes can go with it, and then a shell runs the rest.
+    name = "a'xyz; echo pasted; #"
+    command = by_header(name, **{option: secret if option == "setup_code" else [secret]}).curl
+    assert shlex.split(command) == ["curl", f"{URL}/notes/1", "-H", f"Remote-User: {name}"]
+
+
+def test_a_secret_in_a_command_is_still_hidden():
+    command = by_header("me's3cret-9", passwords=["s3cret-9"]).curl
+    assert shlex.split(command)[-1] == "Remote-User: me'<your-password>"
+
+
+def test_a_command_means_the_same_in_every_shell():
+    # In fish, a backslash between single quotes can escape the quote that closes them.
+    text = "a\\'\"; echo pasted; #\\"
+    leak = report([result(f"/{text}", Verdict.CONFIRMED, "x")]).findings[0]
+    for command, value in ((by_header(text).curl, f"Remote-User: {text}"), (leak.curl, text)):
+        assert shlex.split(command)[-1].endswith(value)
+        assert not [part for part in re.findall(r"'([^']*)'|\"[^\"]*\"", command) if "\\" in part]
+
+
+def test_a_secret_never_changes_the_steps():
+    stranger = StrangerCheck(login="admin / admin", login_page="/log-in/s3cret-9", tried=1)
+    for secret in ("127.0.0.1", "admin", "http"):
+        [finding] = report([FINE], stranger=stranger, passwords=[secret, "s3cret-9"]).findings
+        page = f"open {URL}/log-in/<your-password> in a private window"
+        assert finding.steps == f"{page} and log in with admin / admin"
+
+
 @pytest.mark.parametrize(
     ("check", "line"),
     [
@@ -700,6 +774,19 @@ def test_servers_that_the_app_tried_to_contact_are_not_a_finding(write):
     assert "check for updates" in " ".join(text.split())
     data = json.loads(to_json(built))["contacted"]
     assert data == {"services": contacted.services, "pages": contacted.pages}
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+@pytest.mark.parametrize("services", [{}, {"web": ["a.example.com"]}])
+def test_a_list_of_servers_that_is_not_complete_says_so(write, services):
+    built = report([FINE], contacted=Contacted(services=services, pages=[], more=True))
+    text = " ".join(write(built).split())
+    assert "more names than we write down, so this list is not complete" in text
+    assert "looked up no names" not in text
+    assert json.loads(to_json(built))["more_contacted"] is True
+    complete = report([FINE], contacted=Contacted(services=services, pages=[]))
+    assert "not complete" not in write(complete)
+    assert json.loads(to_json(complete))["more_contacted"] is False
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
@@ -869,25 +956,26 @@ def test_other_ports_are_named_in_the_result_line(write):
 @pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_a_canary_that_was_never_saved_is_mentioned(write):
     text = " ".join(write(report([FINE], canary_seen=False)).split())
-    assert "test text could not be saved" in text
+    assert "our test text did not come back on any page that we opened, so a leak can" in text
     assert "With --manual, you can save it yourself" in text
     # Someone who already used --manual is not told to try --manual.
     manual = " ".join(
         write(report([FINE], canary_seen=False, opened_by="you, in your own browser")).split()
     )
-    assert "test text could not be saved" in manual
+    assert "test text did not come back on any page" in manual
     assert "--manual" not in manual
     assert "test text" not in write(report([FINE]))
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
 def test_a_canary_that_was_never_saved_is_in_the_result_line(write):
-    not_saved = "Nothing found in the 1 requests we tested, but our test text could not be saved"
+    not_seen = "Nothing found in the 1 requests we tested, but our test text did not come back"
     built = report([FINE], canary_seen=False)
-    assert f"{not_saved} in the app." in " ".join(write(built).split())
+    assert f"{not_seen} on any page that we opened." in " ".join(write(built).split())
     assert not built.incomplete and not built.found
     both = report([FINE], canary_seen=False, well_known_only_ports=["monitor on port 9090"])
-    line = f"{not_saved} in the app, and we only took a quick look at monitor on port 9090."
+    look = "we only took a quick look at monitor on port 9090."
+    line = f"{not_seen} on any page that we opened, and {look}"
     assert line in " ".join(write(both).split())
     # With a finding, the first line has something more important to say.
     found = json.loads(to_json(report([LEAK], canary_seen=False)))["conclusion"]

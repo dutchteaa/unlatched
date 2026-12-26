@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.5.1 - 2026-12-26
+
+**Please update.** We looked for mistakes in unlatched itself again, and found serious ones. For most of them, someone has to give you a harmful compose file or app on purpose. We don't know of anyone who did that.
+
+- **A compose file could still load the real `.env` of another app.** The fix of 0.2.4 wasn't complete: there was one more way to write `include:` and `extends:` that our check didn't see. The maker of a compose file had to guess the folder of your other app. Its passwords could then end up in the report. This is in every earlier version. unlatched now refuses that way of writing.
+- The same could happen if a compose file changed while unlatched was reading it, for example by an app that is running and can write in that folder. Now Docker only gets a copy of what unlatched checked.
+- **A command from the report could do something else too.** The maker of a harmful app could hide a command of their own in a "Try it" line. It ran if you pasted that line in your terminal. This is in 0.3.0 up to 0.5.0. Text of an app can't change our commands anymore, in bash, zsh and fish.
+- **`unlatched-help.md` could show a password from your compose file or `--env-file`.** That happened if the app used it in the address of another server, after a comma, a quote or a bracket. This is in 0.3.0 up to 0.5.0. Did you share such a file? Then look for your own values in it, and change those passwords.
+- Never copies files that are often private, such as `.ssh` or `.netrc`, and no hidden files at all if the compose file is in your home folder. Before, a compose file could ask for them. They were only in the list that you see before the start.
+- Warns if an `image:` is one that you built yourself, as far as Docker can tell, because your `.env` can be in it.
+- Refuses a `.env` from a folder above the compose file as `--env-file`, because it probably has real passwords.
+- While the automatic browser tests an app, other programs and websites can't open it anymore. Before, they could change the result, and even hide a finding. With `--manual` and `--keep`, other websites can't use it, but other programs on your computer still can.
+- An app can't fill the memory of your computer anymore with a very long address or by breaking into the automatic browser, and neither can a strange compose file. If your computer runs out of memory, Linux stops the sandbox first.
+- Only copies `ulimits` that give an app no power over your computer.
+- The proxy of the sandbox can't get answers from the internet anymore.
+- Your `PATH` isn't given to the app anymore, only the folder of `docker` and the normal ones of the system.
+- Commands in the advice are safe to paste, whatever the name of the image is.
+
+Some apps got "Nothing found" while something was open. unlatched now also finds:
+
+- Private files behind a redirect, such as one to a signed link that works for everyone. The report says so, and its command follows the redirect too, except if the app needs its own address. A redirect to another address or port is still not followed, and neither is one with a new code in its path every time.
+- Sessions that still work after logging out, if the page changed in between. A page with the time on it was enough to miss them.
+- Lists of files from apps made with Go, and every other list with the name of our file in it.
+- `/.git/config`, `/metrics` and the like if the start page has a link to them.
+- Pages with the name of the test account after a `?`, such as `/notes?owner=<name>`, if the app also keeps that name in a cookie. Not with `--manual`, because then unlatched doesn't know the name.
+
+And the rest:
+
+- No more false alarms for signed links, for session tokens in an address, and for login pages with the time on them.
+- Says that our test text did not come back on any page if the app refused it. Before, sending it was enough to count as saved.
+- The commands in the report ask for exactly the address that was found, also if it has `[`, `{` or `/../` in it.
+- Says what is wrong with a service that has a `provider:` and no image.
+- `--compare` doesn't mix up short names in an address anymore, such as `getMyApi` and `setMyUrl`.
+- The report says so if an app looked up more names than unlatched writes down.
+- Shows where a compose file leads if it is a link, and refuses one of more than 1 MB.
+- Keeps the results if the memory is full during the test. The report says that the test is not complete.
+- A start page with a very long `Refresh` header doesn't slow down the start anymore, and strange characters in the log of an app don't stop unlatched.
+
 ## 0.5.0 - 2026-12-25
 
 - The automatic browser can also read Dutch, German, French and Spanish pages.

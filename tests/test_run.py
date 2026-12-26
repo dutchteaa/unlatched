@@ -13,6 +13,7 @@ from conftest import TINY, FakePerson, docker_objects, eventually
 from unlatched import run, sandbox
 from unlatched.cli import _stoppable
 from unlatched.compose import ComposeError, RealAddress, one_line
+from unlatched.record import Exchange
 from unlatched.run import Options, run_app
 from unlatched.sandbox import Parsed, SandboxError
 
@@ -58,6 +59,7 @@ def docker_calls(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(sandbox, "has_image", lambda image: False)
     monkeypatch.setattr(sandbox, "proxy_runs", lambda run_id: True)
+    monkeypatch.setattr(sandbox, "let_people_in", lambda *args: True)
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "a log")
     monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [])
     monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
@@ -133,6 +135,36 @@ def test_a_sandbox_that_nobody_can_open_is_not_kept(docker_calls, monkeypatch, r
     assert docker_calls == ["made", "removed"]
     assert "keeps running" not in person.screen
     assert "can't be opened anymore" in person.screen
+
+
+@pytest.mark.parametrize(("manual", "only_browser"), [(True, ""), (False, "1")])
+@pytest.mark.parametrize("keep", [True, False])
+def test_people_can_only_use_the_sandbox_when_it_is_their_turn(
+    docker_calls, monkeypatch, manual, only_browser, keep
+):
+    settings, let_in = [], []
+    monkeypatch.setattr(
+        sandbox,
+        "start",
+        lambda run_id, compose, copies: settings.append(
+            compose["services"]["unlatched-proxy"]["environment"]["UNLATCHED_ONLY_BROWSER"]
+        ),
+    )
+    monkeypatch.setattr(sandbox, "let_people_in", lambda *args: let_in.append(args) or True)
+    person = FakePerson(interactive=False)
+    run_app(TINY, person, Options(manual=manual, keep=keep))
+    assert settings == [only_browser]
+    # After the test, because the commands in the report have to work.
+    assert len(let_in) == keep
+    assert ("keeps running" in person.screen) == keep
+
+
+def test_a_sandbox_that_lets_nobody_in_is_not_kept(docker_calls, monkeypatch):
+    monkeypatch.setattr(sandbox, "let_people_in", lambda *args: False)
+    person = FakePerson(interactive=False)
+    assert run_app(TINY, person, Options(keep=True)) == "report"
+    assert docker_calls == ["made", "removed"]
+    assert "keeps running" not in person.screen
 
 
 def test_an_error_of_the_proxy_only_counts_if_our_own_one_runs(monkeypatch):
@@ -341,6 +373,42 @@ def test_changes_intro_and_also_different_heading(tmp_path):
     run._show_changes(person, Sandbox({}, changes=warning + normal), Parsed({}), Options())
     assert "Can change how the app behaves:" in person.screen
     assert "Also different:" in person.screen
+
+
+@pytest.mark.parametrize("linked", ["file", "folder", "nothing"])
+def test_a_link_to_another_compose_file_is_shown_before_the_start(
+    docker_calls, tmp_path, monkeypatch, linked
+):
+    # A folder that someone shares can have a link to the compose file of a live app.
+    live = tmp_path / "live" / "docker-compose.yml"
+    live.parent.mkdir()
+    live.write_text("services: {}")
+    (tmp_path / "app").symlink_to("live")
+    (tmp_path / "one.yml").symlink_to(live)
+    path = {"file": tmp_path / "one.yml", "folder": tmp_path / "app" / live.name, "nothing": live}
+    project = {"name": "app", "services": {"web": {"image": "a", "expose": ["80"]}}}
+    monkeypatch.setattr(sandbox, "parse_compose", lambda *_: Parsed(project))
+    person = FakePerson(agree=False)
+    with pytest.raises(KeyboardInterrupt):
+        run_app(path[linked], person)
+    assert (f"link: this file is really {live}" in person.screen) == (linked != "nothing")
+
+
+@pytest.mark.parametrize(
+    ("request_", "saved"),
+    [
+        ({"method": "GET", "status": 200, "canary_received": True}, True),
+        # An app can refuse a form, or show what we sent on its error page.
+        ({"method": "POST", "status": 400, "canary_sent": True}, False),
+        ({"method": "POST", "status": 200, "canary_sent": True, "canary_received": True}, False),
+        ({"method": "GET", "status": 404, "canary_sent": True, "canary_received": True}, False),
+        ({"method": "GET", "status": 302, "canary_sent": True, "canary_received": True}, False),
+        ({"method": "GET", "status": None, "canary_received": True}, False),
+    ],
+)
+def test_our_text_is_only_saved_if_the_app_shows_it(request_, saved):
+    exchange = Exchange(started=0.0, path="/notes", **request_)
+    assert run._is_saved([exchange]) == saved
 
 
 def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
@@ -584,8 +652,8 @@ def test_interactive_login_advice_and_existing_account_hint(
             super().__init__(self)
             self.steps = steps
 
-        def close(self):
-            pass
+        def remove(self):
+            removed.append(self)
 
     def use_the_app(self):
         raise run.CannotEnter(why)
@@ -596,6 +664,8 @@ def test_interactive_login_advice_and_existing_account_hint(
     monkeypatch.setattr(run, "ByHand", lambda *args: SimpleNamespace(use_the_app=lambda: None))
     monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
     monkeypatch.setattr(run._Test, "save_help", lambda self, *_: None)
+    let_in, removed = [], []
+    monkeypatch.setattr(sandbox, "let_people_in", lambda *args: let_in.append(args) or True)
     replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: True)
     parts = SimpleNamespace(
         own=None, places={}, container_ports={}, replayer=replayer, way_out=lambda: None
@@ -604,6 +674,9 @@ def test_interactive_login_advice_and_existing_account_hint(
     test = run._Test(person, "0123456789ab", 4000, "canary", Options(), [], [], {}, parts)
     with contextlib.ExitStack() as stack:
         test.get_in(stack)
+    # Until now only the automatic browser could use the app.
+    assert let_in == [("0123456789ab", 4000)]
+    assert removed  # one that hangs would still use the app, and we would think it is the user
     assert ("--user" in person.screen) == want_user
     assert ("already exists" in person.screen) == want_exists
     if why == run.VERIFY_EMAIL:

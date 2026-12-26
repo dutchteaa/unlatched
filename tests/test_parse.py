@@ -4,16 +4,22 @@ import contextlib
 import ctypes
 import json
 import os
+import random
 import re
+import resource
+import shutil
 import socket
 import struct
 import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from unlatched import sandbox
-from unlatched.compose import ComposeError
+from unlatched.compose import ComposeError, check_files
 from unlatched.sandbox import parse_compose
 
 pytestmark = pytest.mark.docker
@@ -45,6 +51,24 @@ def test_the_real_env_file_and_shell_are_not_used(write, monkeypatch):
         "{A: '${FROM_DOTENV:-x}', B: '${FROM_SHELL:-x}', FROM_SHELL: }}}"
     )
     assert environment(parse_compose(path)) == {"A": "x", "B": "x", "FROM_SHELL": None}
+
+
+def test_the_path_of_the_user_is_not_used(write, monkeypatch):
+    # It often has their name in it, and `${PATH}` would put that in the app and in the report.
+    monkeypatch.setenv("PATH", f"/home/zebra/bin:{os.environ['PATH']}:/home/zebra/.cargo/bin")
+    path = write("services: {web: {image: a, environment: {A: '${PATH}'}}}")
+    found = environment(parse_compose(path))["A"].split(":")
+    assert "/usr/bin" in found
+    assert not [folder for folder in found if "zebra" in folder]
+
+
+def test_docker_can_be_in_a_folder_of_its_own(write, tmp_path, monkeypatch):
+    own = tmp_path / "docker" / "bin"
+    own.mkdir(parents=True)
+    (own / "docker").symlink_to(shutil.which("docker"))
+    monkeypatch.setattr(sandbox, "SYSTEM_PATH", "/nowhere")
+    monkeypatch.setenv("PATH", f"{own}:{os.environ['PATH']}")
+    assert parse_compose(write("services: {web: {image: a}}")).project["name"] == "app"
 
 
 def test_service_env_files_are_listed_but_not_read(write):
@@ -80,6 +104,44 @@ def test_the_real_env_file_is_refused_as_test_values(write):
     path = write("services: {web: {image: a}}")
     with pytest.raises(ComposeError, match="real settings"):
         parse_compose(path, env)
+
+
+@pytest.mark.parametrize("name", ["../.env", "../../.env"])
+def test_the_real_env_file_of_a_folder_above_is_refused_too(write, name, monkeypatch):
+    # Such as an app with its compose file in `deploy/`.
+    env = write("not a normal line of a real file\n", name)
+    path = write("services: {web: {image: a}}", "deploy/docker-compose.yml")
+    monkeypatch.setattr(sandbox, "_run", None)  # an error of Compose would show that line
+    monkeypatch.chdir(path.parent)
+    for given in (env, Path(os.path.relpath(env))):
+        with pytest.raises(ComposeError, match="real settings"):
+            parse_compose(path, given)
+
+
+def test_the_env_file_next_to_the_file_behind_a_link_is_refused(write, monkeypatch):
+    env = write("PASS=real", "../live/.env")
+    write("services: {web: {image: a}}", "../live/docker-compose.yml")
+    path = env.parent.parent / "app" / "docker-compose.yml"
+    path.symlink_to("../live/docker-compose.yml")
+    with pytest.raises(ComposeError, match="real settings"):
+        parse_compose(path, env)
+
+
+def test_an_env_file_in_the_folder_where_you_are_can_have_test_values(write, monkeypatch):
+    env = write("PASS=test", "../tests/.env")
+    write("services: {web: {image: a, environment: {A: '${PASS}'}}}")
+    monkeypatch.chdir(env.parent)
+    path = Path("../app/docker-compose.yml")
+    assert environment(parse_compose(path, Path(".env"))) == {"A": "test"}
+    write("PASS=real", ".env")
+    with pytest.raises(ComposeError, match="real settings"):
+        parse_compose(path, Path("../app/.env"))
+
+
+def test_an_env_file_in_another_place_can_have_test_values(write):
+    env = write("PASS=test", "tests/.env")
+    path = write("services: {web: {image: a, environment: {A: '${PASS}'}}}")
+    assert environment(parse_compose(path, env)) == {"A": "test"}
 
 
 def test_a_service_env_file_is_refused_as_test_values(write):
@@ -137,6 +199,55 @@ def test_the_env_file_of_another_app_never_comes_out(write, tmp_path, key):
         assert "from-the-real-env" not in str(error)
     else:
         assert "from-the-real-env" not in str(parsed)
+
+
+TAGS = ["", "", "!!str ", "!!merge ", "!y!merge ", "!<tag:yaml.org,2002:merge> ", "!!bool "]
+TAGS += ["!!null ", "!!value ", "!!binary ", "! ", "!x ", "!reset ", "!override ", "&k "]
+
+
+def strange_file(choose):
+    """Write a file that takes something from another app, with each key in a random way."""
+
+    def key(name):
+        forms = [name, name, f'"{name}"', f"'{name}'", f'"\\x{ord(name[0]):02x}{name[1:]}"']
+        return choose.choice(TAGS) + choose.choice(forms)
+
+    def merge(name):
+        return f"{key(choose.choice(['<<', 'x-c']))}: {choose.choice([name, f'[{name}]'])}"
+
+    # The list of `include`, or what `extends` needs, comes in through one or two merges.
+    include = f"{merge('*b')}\nservices: {{web: {{image: a}}}}"
+    extends = f"services: {{web: {{image: a, extends: {{{merge('*b')}, service: live}}}}}}"
+    what, rest = choose.choice([("include: [", include), ("file: ", extends)])
+    name, start = what.split(": ")
+    value = f"{start}../live/c.yml{']' if start else ''}"
+    lines = ["%TAG !y! tag:yaml.org,2002:", "---"]
+    lines += [f"x-a: &a {{{key(name)}: {value}}}", f"x-b: &b {{{merge('*a')}}}", rest]
+    return "\n".join(lines)
+
+
+def test_a_file_in_a_random_strange_form_loads_nothing_of_another_app(write, tmp_path):
+    # The ones above are all ways that we thought of. This looks for more.
+    write("SECRET=from-the-real-env", "../live/.env")
+    live = "services: {live: {image: a, environment: {A: '${SECRET}', B: live-file}}}"
+    write(live, "../live/c.yml")
+    choose = random.Random(51)
+
+    def read(number):
+        path = write(texts[number], f"../{number}/c.yml")
+        with contextlib.suppress(ComposeError):
+            check_files(path)
+            command = ["docker", "compose", "--env-file", "/dev/null", "-f", str(path), "config"]
+            seen = subprocess.run(command, env=env, capture_output=True, text=True)
+            return seen.returncode, "live-file" in seen.stdout or "from-the-real" in seen.stdout
+        return None
+
+    texts = [strange_file(choose) for _ in range(1500)]
+    with sandbox._clean_environment() as env, ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(read, range(len(texts))))
+    assert [text for text, result in zip(texts, results, strict=True) if result == (0, True)] == []
+    # Some have to get through, or this test shows nothing.
+    assert results.count((0, False)) >= 20
 
 
 @pytest.fixture
@@ -292,6 +403,148 @@ def test_a_local_file_is_extended_like_compose_does(write):
     service = parse_compose(path).project["services"]["web"]
     assert (service["image"], service["user"]) == ("more", "1")
     assert service["environment"] == {"B": "1"}
+
+
+def test_a_file_that_changes_after_the_check_is_not_read_again(write, monkeypatch):
+    # An app that can write in its own folder can put another file there while we are busy.
+    write("services: {live: {image: from-a-live-app}}", "../live/c.yml")
+    base = write("services: {b: {image: fine}}", "base.yml")
+    path = write("services: {web: {extends: {file: base.yml, service: b}}}")
+
+    def change():
+        base.unlink()
+        base.symlink_to("../live/c.yml")
+        path.write_text("include: [../live/c.yml]\nservices: {web: {image: b}}")
+
+    monkeypatch.setattr(sandbox, "check_docker", change)
+    assert parse_compose(path).project["services"] == {
+        "web": {"image": "fine", "command": None, "entrypoint": None, "networks": {"default": None}}
+    }
+
+
+def test_everything_that_depends_on_the_folder_stays_the_same(write):
+    # We let Compose read a copy from another folder, but it has to tell about the real one.
+    base = {
+        "build": {"context": "app", "dockerfile": "../Dockerfile", "additional_contexts": ["x=.."]},
+        "volumes": ["./near:/near", "../up:/up"],
+        "env_file": ["base.env"],
+    }
+    write(json.dumps({"services": {"b": base}}), "../My App_1/sub/base.yml")
+    web = {
+        "image": "a",
+        "extends": {"file": "./sub/base.yml", "service": "b"},
+        "volumes": ["./a$$b:/a", "../../up:/more", {"type": "bind", "source": ".", "target": "/x"}],
+        "env_file": [{"path": "gone.env", "required": True}, "/etc/app.env"],
+        "environment": {"HERE": "./near", "MORE": "/tmp/x"},
+        "develop": {"watch": [{"path": "./src", "action": "sync", "target": "/src"}]},
+        "configs": ["c"],
+        "secrets": ["s"],
+    }
+    top = {"configs": {"c": {"file": "./c.txt"}}, "secrets": {"s": {"file": "../s.txt"}}}
+    volume = {"driver_opts": {"type": "none", "o": "bind", "device": "./data"}}
+    text = json.dumps({"services": {"web": web}, **top, "volumes": {"v": volume}})
+    path = write(text, "../My App_1/docker-compose.yml")
+    command = ["docker", "compose", "--env-file", "/dev/null", "-f", str(path), "config"]
+    with sandbox._clean_environment() as env:
+        command += ["--format", "json", "--no-env-resolution"]
+        real = subprocess.run(command, env=env, capture_output=True, text=True)
+    parsed = parse_compose(path).project
+    assert parsed == json.loads(real.stdout)
+    assert parsed["name"] == "myapp_1"
+    assert "unlatched-" not in str(parsed)
+
+
+def test_a_small_file_can_not_fill_the_memory(write):
+    # One text of 200 KB, and 5000 variables that all have it: 1 GB in total, and 7 GB in Compose.
+    settings = "".join(f"\n      V{number}: *t" for number in range(5000))
+    path = write(
+        f"x-t: &t {'a' * 200_000}\nservices:\n  web:\n    image: a\n    environment:{settings}"
+    )
+    before = resource.getrlimit(resource.RLIMIT_DATA), resource.getrusage(resource.RUSAGE_CHILDREN)
+    with pytest.raises(ComposeError, match="more than 2 GB of memory") as error:
+        parse_compose(path)
+    assert len(str(error.value)) < 500
+    # Everything after this can use what it needs again, such as Docker while it starts the app.
+    assert resource.getrlimit(resource.RLIMIT_DATA) == before[0]
+    assert resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss < 2.2 * 1024**2
+
+
+def test_a_crash_of_compose_without_memory_gives_the_same_message(write, monkeypatch):
+    # Not always the same error: this one came about once in ten times.
+    crash = "SIGSEGV: segmentation violation\nPC=0x48c6c8 m=0 sigcode=1 addr=0x0\n\ngoroutine 1"
+    answer = SimpleNamespace(returncode=2, stdout="", stderr=crash)
+    monkeypatch.setattr(sandbox, "check_docker", lambda: None)
+    monkeypatch.setattr(sandbox, "_run", lambda *_, **__: answer)
+    with pytest.raises(ComposeError, match="more than 2 GB of memory") as error:
+        parse_compose(write("services: {web: {image: a}}"))
+    assert "SIGSEGV" not in str(error.value)
+
+
+def test_a_lot_of_text_from_compose_can_not_fill_our_own_memory(write, monkeypatch):
+    # Compose can stay below the limit, and then it is our turn to read all of it.
+    def too_much(*_, **__):
+        raise MemoryError
+
+    monkeypatch.setattr(sandbox, "check_docker", lambda: None)
+    monkeypatch.setattr(sandbox, "_run", too_much)
+    with pytest.raises(ComposeError, match="more than 2 GB of memory"):
+        parse_compose(write("services: {web: {image: a}}"))
+
+
+@pytest.fixture
+def large_stacks():
+    """Give each thread of a new program 256 MB, as some people do with `ulimit -s`."""
+    before = resource.getrlimit(resource.RLIMIT_STACK)
+    large = 256 * 1024**2 if before[1] == resource.RLIM_INFINITY else before[1]
+    resource.setrlimit(resource.RLIMIT_STACK, (large, before[1]))
+    yield
+    resource.setrlimit(resource.RLIMIT_STACK, before)
+
+
+@pytest.mark.parametrize("services", [1, 620])
+def test_a_large_server_stays_far_below_the_limit(write, monkeypatch, large_stacks, services):
+    # This many processors need the most memory: Go starts more threads for them.
+    monkeypatch.setattr(sandbox, "READING_MEMORY", sandbox.READING_MEMORY // 2)
+    clean = sandbox._clean_environment
+
+    @contextlib.contextmanager
+    def many_processors():
+        with clean() as env:
+            yield {**env, "GOMAXPROCS": "256"}
+
+    monkeypatch.setattr(sandbox, "_clean_environment", many_processors)
+    settings = "".join(f"\n      NAME_{number}: 'value {number}'" for number in range(60))
+    service = f"    image: a\n    environment:{settings}\n    volumes: ['./data:/data']"
+    path = write("services:" + "".join(f"\n  app{n}:\n{service}" for n in range(services)))
+    if services > 1:  # then it is the largest file that we allow
+        assert 900_000 < path.stat().st_size <= 1024 * 1024
+    assert len(parse_compose(path).project["services"]) == services
+
+
+def test_two_slashes_in_front_of_the_path_are_fine(write):
+    # Such as `$DIR/$FILE` in a script, with `DIR=/`.
+    write("services: {b: {image: x, volumes: ['./data:/data']}}", "base.yml")
+    path = write("services: {web: {extends: {file: base.yml, service: b}}}")
+    assert parse_compose(Path(f"/{path}")).project == parse_compose(path).project
+
+
+@pytest.mark.parametrize("name", ["a&b", "a$b", "a<b>", 'a"b', "a b", "é"])
+def test_the_folder_for_temporary_files_can_have_any_name(write, tmp_path, monkeypatch, name):
+    # Compose writes some of these characters in another way, so we could not find our folder.
+    (tmp_path / name).mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / name))
+    path = write("services: {web: {image: a, volumes: ['./app.conf:/app.conf']}}")
+    [mount] = parse_compose(path).project["services"]["web"]["volumes"]
+    assert mount["source"] == str(path.parent / "app.conf")
+
+
+def test_an_error_of_compose_names_the_file_of_the_user(write):
+    write("services: {b: {image: x, ports: [nonsense]}}", "base.yml")
+    path = write("services: {web: {extends: {file: base.yml, service: gone}}}")
+    with pytest.raises(ComposeError) as error:
+        parse_compose(path)
+    assert str(path.parent) in str(error.value)
+    assert "unlatched-" not in str(error.value)
 
 
 def test_errors_from_compose_are_shown(write):

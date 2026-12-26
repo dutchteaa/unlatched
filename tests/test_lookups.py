@@ -6,7 +6,7 @@ import struct
 import pytest
 
 from unlatched.lookups import MAX_NAMES, Notes, read_question, refuse
-from unlatched.record import load_lookups, server_names
+from unlatched.record import MORE_NAMES, load_lookups, server_names
 
 RUN = "0123456789ab"
 
@@ -66,6 +66,19 @@ def test_an_app_can_not_fill_the_disk(tmp_path):
         for number in range(MAX_NAMES + 50):
             notes.add(f"{number}.example.com", "10.0.0.2")
     assert len((tmp_path / "notes").read_text().splitlines()) == MAX_NAMES
+
+
+def test_a_list_that_is_full_says_so(tmp_path):
+    # An app could look up many made-up names first, to hide the real one.
+    path = tmp_path / "notes"
+    for count, full in ((MAX_NAMES - 1, False), (MAX_NAMES + 50, True)):
+        with path.open("w") as file:
+            notes = Notes(file, str)
+            for number in range(count):
+                notes.add(f"{number}.example.org", "10.0.0.2")
+        found = load_lookups(path, RUN, own_names=set())
+        assert len(found["another container"]) == MAX_NAMES - 1
+        assert (MORE_NAMES in found) == full
 
 
 # --- Reading its notes ------------------------------------------------------

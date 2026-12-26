@@ -17,6 +17,8 @@ from contextlib import suppress
 from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
+MAX_PLACES = 300  # that we remember of each kind, because a page can ask for endless ones
+
 
 def words(text: str) -> str:
     """Return a pattern for whole words, for all words that are not English.
@@ -463,7 +465,12 @@ def shape(address: str) -> str:
     """Return the same text for pages that only differ in a number or a search word."""
     url = urlsplit(address)
     names = sorted(part.partition("=")[0] for part in url.query.split("&"))
-    page = re.sub(r"[0-9a-f-]{8,}|\d+", "N", f"{url.path}#{url.fragment}")
+    # A word such as `bad-facade` only looks like a hexadecimal number.
+    page = re.sub(
+        r"[0-9a-f-]{8,}|\d+",
+        lambda found: "N" if re.search(r"\d", found[0]) else found[0],
+        f"{url.path}#{url.fragment}",
+    )
     return f"{url.netloc}{page}?{'&'.join(names)}"
 
 
@@ -675,6 +682,11 @@ class Visitor:
                 port = self.container_ports.get(str(url.port or 443))
                 self.https_port = port or self.https_port
 
+    def remember(self, places: set[str], place: str):
+        """Add this to a list for the report, but not all of a very long address."""
+        if len(places) < MAX_PLACES:
+            places.add(place[:300])
+
     def remember_server(self, address: str):
         url = urlsplit(address)
         if url.scheme in ("http", "https", "ws", "wss"):
@@ -682,14 +694,14 @@ class Visitor:
             place = f"{url.scheme}://{url.netloc.rpartition('@')[2]}"
             if url.hostname not in (None, "127.0.0.1", "localhost"):
                 if self.is_container(url.hostname):
-                    self.not_reached.add(place + url.path)
+                    self.remember(self.not_reached, place + url.path)
                 else:
-                    self.contacted.add(url.hostname)
+                    self.remember(self.contacted, url.hostname)
             elif url.hostname and not self.is_ours(address):
                 if self.is_ours(on_http(address)):
-                    self.not_loaded.add(place + url.path)
+                    self.remember(self.not_loaded, place + url.path)
                 else:
-                    self.missing.add(place)
+                    self.remember(self.missing, place)
 
     def is_container(self, name: str) -> bool:
         """Tell if this name or address leads to a container of the app.
@@ -2235,7 +2247,7 @@ def main():
             try:
                 answer = commands[values.pop("do")](**values)
             except Exception as error:
-                why = f"the automatic browser failed: {error}"
+                why = f"the automatic browser failed: {str(error)[:2000]}"
                 answer = {"ok": False, "why": why, "broken": True}
             answer["contacted"] = sorted(visitor.contacted)
             answer["asked"] = sorted(visitor.asked)

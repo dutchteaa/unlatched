@@ -17,14 +17,23 @@ import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from urllib.parse import urljoin
 
 import httpx
 import pytest
-from conftest import CANARY, FakePerson, address, docker, docker_objects, eventually, start
+from conftest import (
+    CANARY,
+    FakePerson,
+    address,
+    container,
+    docker,
+    docker_objects,
+    eventually,
+    start,
+)
 from test_replay import ALICE, SECRET, App, get
 
 from unlatched import automatic, browser, sandbox
@@ -1474,7 +1483,7 @@ def test_the_steps_are_kept_if_the_browser_stops():
     outside = object.__new__(AutomaticBrowser)
     outside.steps, outside.answers = [], queue.Queue()
     lines = ['{"step": {"opened": "/"}}\n', '{"ok": true}\n', '{"step": {"opened": "/a"}}\n']
-    outside.process = SimpleNamespace(stdout=lines)
+    outside.process = SimpleNamespace(stdout=io.StringIO("".join(lines)))
     outside._read()
     assert outside.steps == [{"opened": "/"}, {"opened": "/a"}]
     assert outside.answers.get() == '{"ok": true}\n'
@@ -1926,6 +1935,27 @@ def test_a_password_is_never_one_of_the_names():
     visitor.fill_and_send(None)
     assert visitor.typed == [{"user": "test", "Login password": "ours"}]
     assert visitor.known_as() == ["test"]
+
+
+def test_a_page_can_not_fill_the_memory_with_addresses():
+    visitor = object.__new__(browser.Visitor)
+    visitor.network = ipaddress.ip_network("172.30.0.0/16")
+    visitor.places = {"http://localhost:3000"}
+    visitor.is_container = lambda name: name.startswith("db")
+    visitor.contacted, visitor.not_loaded = set(), set()
+    visitor.not_reached, visitor.missing = set(), set()
+    for number in range(1000):
+        end = f"/{number}/" + "x" * 5000
+        visitor.remember_server(f"https://{number}.{'x' * 5000}.example/")
+        visitor.remember_server(f"https://localhost:3000{end}")
+        visitor.remember_server(f"http://db{end}")
+        visitor.remember_server(f"http://localhost:{number}{end}")
+    found = visitor.contacted, visitor.not_loaded, visitor.not_reached, visitor.missing
+    for places in found:
+        assert 100 <= len(places) <= 500
+        assert max(map(len, places)) <= 500
+    # The first part is enough to know which address it was.
+    assert any(place.startswith("https://localhost:3000/0/xxx") for place in visitor.not_loaded)
 
 
 def test_the_browser_tells_which_names_our_account_has():
@@ -3933,6 +3963,72 @@ def test_nothing_is_found_in_tight():
     # Nobody could make a second account here, so this one is not called solved.
     [left] = compared.not_tested
     assert left.title == "Other accounts can open your private pages"
+
+
+@pytest.mark.docker
+def test_nobody_else_can_use_the_app_until_the_test_is_done(state_dir, monkeypatch):
+    # Another program on this computer, that asks for a page the whole time and makes an account.
+    answers, done, port = set(), Event(), sandbox.free_port()
+    monkeypatch.setattr(sandbox, "free_port", lambda **_: port)
+    url, account = f"http://127.0.0.1:{port}", {"name": "stranger", "password": "made-up"}
+    form = {**account, "repeat": "made-up", "terms": "on"}
+
+    def ask():
+        while not done.wait(0.05):
+            with contextlib.suppress(httpx.TransportError):  # the proxy has to start first
+                answers.add(httpx.get(f"{url}/notes", trust_env=False).status_code)
+                answers.add(httpx.post(f"{url}/signup", data=form, trust_env=False).status_code)
+
+    stranger, let_in = Thread(target=ask, daemon=True), sandbox.let_people_in
+
+    def test_is_done(*args):
+        done.set()
+        stranger.join()
+        return let_in(*args)
+
+    monkeypatch.setattr(sandbox, "let_people_in", test_is_done)
+    stranger.start()
+    try:
+        report = run_app(TIGHT, FakePerson(interactive=False), Options(keep=True))
+        assert report.findings == []
+        assert answers == {403}
+        # The commands of the report have to work after the test.
+        assert "Log in" in httpx.get(url, trust_env=False).text
+        # Our own browser was the first one, so it is the owner.
+        assert "already has an owner" in httpx.post(f"{url}/signup", data=form).text
+    finally:
+        done.set()
+        for run in state_dir.iterdir():
+            sandbox.cleanup(run.name)
+
+
+def send_endless(port, head):
+    """Send this and then up to 400 MB. Return how much went out before we were stopped."""
+    sent = 0
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        client.sendall(head.replace("\n", "\r\n").encode())
+        with contextlib.suppress(OSError):
+            while sent < 400_000_000:
+                client.sendall(b"186a0\r\n" + b"x" * 100_000 + b"\r\n")  # 100,000 in hexadecimal
+                sent += 100_000
+    return sent
+
+
+@pytest.mark.docker
+def test_an_endless_upload_that_we_refuse_does_not_stop_the_proxy(tiny):
+    run_id, url = tiny
+    port = int(url.rpartition(":")[2])
+    chunked = "Transfer-Encoding: chunked\n\n"
+    for head in (
+        f"POST / HTTP/1.1\nHost: evil.example\n{chunked}",
+        f"POST / HTTP/1.1\nHost: localhost\nOrigin: https://evil.example\n{chunked}",
+        f"POST /__unlatched__/canary.txt HTTP/1.1\nHost: localhost\n{chunked}",
+    ):
+        assert send_endless(port, head) < 100_000_000
+    status = docker("exec", container(run_id, "unlatched-proxy"), "cat", "/proc/1/status")
+    # The most memory that it ever used, in KB.
+    assert int(re.search(r"VmHWM:\s+(\d+)", status)[1]) < 300_000
+    assert "hello from tiny" in httpx.get(url).text
 
 
 @pytest.mark.docker

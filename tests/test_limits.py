@@ -3,6 +3,8 @@
 import contextlib
 import gzip
 import ipaddress
+import json
+import resource
 import sys
 import time
 from dataclasses import replace
@@ -26,7 +28,7 @@ from unlatched.browser import Visitor
 from unlatched.classify import Answer, is_listing, same_page
 from unlatched.compare import Check
 from unlatched.compose import local_address
-from unlatched.record import LOGGED_IN, Phase, RecordingError
+from unlatched.record import LOGGED_IN, MORE_NAMES, Phase, RecordingError
 from unlatched.replay import (
     PROXY_STOPPED,
     TIME_IS_UP,
@@ -79,6 +81,15 @@ def test_text_that_is_made_to_be_slow_is_not_slow(name):
         started = time.perf_counter()
         READERS[name]((piece * 100_000)[:100_000])
         assert time.perf_counter() - started < 2, piece
+
+
+@pytest.mark.parametrize("value", ["0" + " " * 60_000 + "x", "0;" + " " * 60_000 + "x"])
+def test_a_long_refresh_header_is_not_slow(value):
+    started = time.process_time()
+    assert not sandbox._is_reloading_page("", value)
+    assert not sandbox._is_reloading_page(f'<meta http-equiv=refresh content="{value}">')
+    assert time.process_time() - started < 1
+    assert sandbox._is_reloading_page("", "5" + " " * 100 + "; url=/")
 
 
 def test_an_address_with_thousands_of_values_is_not_slow():
@@ -183,7 +194,7 @@ SLOW = (
 
 
 @contextlib.contextmanager
-def slow_browser(tmp_path, monkeypatch, limit=None):
+def slow_browser(tmp_path, monkeypatch, limit=None, script=SLOW):
     removed = []
 
     def docker(*args):
@@ -201,7 +212,7 @@ def slow_browser(tmp_path, monkeypatch, limit=None):
     monkeypatch.setattr(automatic.sandbox, "dns_address", lambda run_id: address)
     browser = AutomaticBrowser("0123456789ab", 4000, CANARY, limit=limit)
     browser.docker_command = browser.command
-    browser.command = [sys.executable, "-c", SLOW]
+    browser.command = [sys.executable, "-c", script]
     with browser:
         yield browser, removed
 
@@ -210,6 +221,9 @@ def test_the_browser_can_not_start_endless_programs(tmp_path, monkeypatch):
     with slow_browser(tmp_path, monkeypatch) as (browser, _):
         command = browser.docker_command
     assert int(command[command.index("--pids-limit") + 1]) >= 2048  # one page can have many
+    assert command[command.index("--oom-score-adj") + 1] == "1000"
+    # Docker would save everything that it says too, and we already read that ourselves.
+    assert command[command.index("--log-driver") + 1] == "none"
 
 
 def test_a_proxy_in_the_settings_of_docker_does_not_reach_the_browser(tmp_path, monkeypatch):
@@ -241,6 +255,190 @@ def test_the_browser_stops_when_the_time_of_the_run_is_up(tmp_path, monkeypatch)
             answer = browser.do(command)
             assert not answer["ok"] and answer["why"] == TIME_IS_UP
         assert limit.not_complete == [TIME_IS_UP] and removed
+
+
+@pytest.mark.parametrize("more", [True, False])
+def test_a_run_tells_that_there_were_more_names(whole_run, monkeypatch, more):
+    found = {"web": ["a.example.org"], **({MORE_NAMES: []} if more else {})}
+    monkeypatch.setattr(run, "load_lookups", lambda *_: found)
+    contacted = whole_run()[0].contacted
+    assert contacted.services == {"web": ["a.example.org"]}
+    assert contacted.more == more
+
+
+@pytest.mark.parametrize(("count", "more"), [(299, False), (300, True)])
+def test_a_run_tells_that_the_pages_asked_for_more_servers(whole_run, monkeypatch, count, more):
+    # `remember` in browser.py stops there, so a page could hide the real one behind made-up names.
+    names = {f"{number}.example.org" for number in range(count)}
+    monkeypatch.setattr(FakeBrowser, "contacted", names)
+    contacted = whole_run()[0].contacted
+    assert len(contacted.pages) == count
+    assert contacted.more == more
+
+
+def test_lookups_that_we_can_not_read_do_not_cost_the_report(whole_run, monkeypatch):
+    def replaced(*_):
+        raise sandbox.SandboxError("notes is not a normal file")
+
+    monkeypatch.setattr(run, "load_lookups", replaced)
+    report, _, screen = whole_run()
+    assert [finding.verdict.value for finding in report.findings][:1] == ["confirmed"]
+    assert report.contacted.services == {}
+    assert report.not_complete
+    assert "not a normal file" in screen
+
+
+# --- A browser that a page broke into ---------------------------------------
+
+# It starts like the real one, and then says something else.
+TAKEN_OVER = """
+import sys
+sys.stdin.readline()
+print('{"ok": true}', flush=True)
+sys.stdin.readline()
+%s
+sys.stdout.flush()
+sys.stdin.readline()
+"""
+
+
+def says(text):
+    return TAKEN_OVER % f"sys.stdout.buffer.write({text!r} + b'\\n')"
+
+
+STRANGE = [
+    *(("use", text) for text in (b"nonsense", b"", b"[1]", b"5", b"null", b"{}", b"\xff\xfe")),
+    *(("use", text) for text in (b'{"ok": 1}', b'{"ok": false}', b'{"ok": false, "why": 5}')),
+    ("use", b"[" * 100_000),  # more than Python can read
+    ("use", b'{"step": 5'),
+    ("use", b'{"ok": true}'),  # without the numbers that we show
+    ("first look", b'{"ok": true, "contacted": 5}'),
+    ("first look", b'{"ok": true, "not_loaded": [5]}'),
+    ("first look", b'{"ok": true, "names": "bob"}'),
+    ("before", b'{"ok": true, "title": "a", "setup": "yes"}'),
+    ("enter", b'{"ok": true, "how": 5}'),
+    ("enter", b'{"ok": true, "how": "", "changed": ["bob"]}'),
+    ("enter", b'{"ok": false, "why": "", "other_port": {}}'),
+    ("second", b'{"ok": true, "sign_up": "", "no_sign_up": ""}'),
+    ("second", b'{"ok": true, "sign_up": "", "no_sign_up": "", "sign_up_page": "", "more": 1}'),
+    ("stranger", b'{"ok": true, "login": "", "no_login": "", "tried": "4", "login_page": "/"}'),
+]
+
+
+@pytest.mark.parametrize(("command", "text"), STRANGE)
+def test_a_strange_answer_is_a_browser_that_stopped(tmp_path, monkeypatch, command, text):
+    with slow_browser(tmp_path, monkeypatch, script=says(text)) as (browser, removed):
+        answer = browser.do(command, timeout=10)
+        assert answer == {"ok": False, "why": "the automatic browser stopped.", "broken": True}
+        assert removed  # it could still use the app
+        assert browser.do("leave") == answer
+
+
+@pytest.mark.parametrize("text", ["[1]", "nonsense", '{"ok": 5}'])
+def test_a_strange_first_answer_is_a_browser_that_did_not_start(tmp_path, monkeypatch, text):
+    script = f"print({text!r}, flush=True); input(); input()"
+    with (
+        pytest.raises(sandbox.SandboxError, match="did not start: the automatic browser stopped"),
+        slow_browser(tmp_path, monkeypatch, script=script),
+    ):
+        pass
+
+
+AT = {"at": "http://localhost/"}
+GOOD_STEPS = [
+    {**AT, "tries": "signing up"},
+    {**AT, "filled": [["email", "Mail", "a made-up one"], ["text", "Code", ""]]},
+    {**AT, "fields": [["password", "Password"]]},
+    {**AT, "opened": "http://localhost/a", "status": 200, "error": ""},
+    {**AT, "opened": "http://localhost/a", "error": "net::ERR_FAILED", "blocked": "https://a.b/"},
+    {**AT, "pressed": "Log in", "sent": [["http://localhost/in", 401]], "says": ["Wrong"]},
+    {**AT, "pressed": "", "failed": True},
+]
+
+
+def test_every_step_of_the_browser_is_kept(tmp_path, monkeypatch):
+    lines = "".join(json.dumps({"step": step}) + "\n" for step in GOOD_STEPS)
+    script = says(f'{lines}{{"ok": true}}'.encode())
+    with slow_browser(tmp_path, monkeypatch, script=script) as (browser, _):
+        assert browser.do("enter") == {"ok": True}
+        assert browser.steps == GOOD_STEPS
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        *(5, [5], None, "tries", {**AT, "tries": "a", "more": 1}),
+        *({**step, "at": 5} for step in GOOD_STEPS[:1]),
+        *({**AT, name: 5} for name in ("tries", "filled", "fields", "opened", "pressed")),
+        *({**AT, "filled": value} for value in ([5], [["a"]], [["a", 5, "b"]], [["a", "b", {}]])),
+        *({**AT, "fields": value} for value in ([5], ["ab"], [["a", 5]])),
+        *({**AT, "opened": "/", name: []} for name in ("status", "error", "blocked")),
+        *({**AT, "pressed": "a", "says": value} for value in ("a", [5])),
+        *({**AT, "pressed": "a", "sent": value} for value in (5, [5], [["/"]], [[5, 200]])),
+    ],
+)
+def test_a_strange_step_is_a_browser_that_stopped(tmp_path, monkeypatch, step):
+    text = json.dumps({"step": step}).encode() + b'\n{"ok": true}'
+    with slow_browser(tmp_path, monkeypatch, script=says(text)) as (browser, removed):
+        assert browser.do("enter")["why"] == "the automatic browser stopped."
+        assert removed and not browser.steps
+
+
+def test_a_step_with_text_that_nobody_can_save_does_not_stop_the_help_file(tmp_path, monkeypatch):
+    text = b'{"step": {"at": "/", "pressed": "a\\ud800"}}\n{"ok": true}'
+    with slow_browser(tmp_path, monkeypatch, script=says(text)) as (browser, _):
+        assert browser.do("enter")["ok"]
+        assert browser.steps == [{"at": "/", "pressed": "a?"}]
+
+
+def test_text_that_nobody_can_save_does_not_stop_the_report(tmp_path, monkeypatch):
+    # Half of a character that takes two places. Python can't write that to a file or a screen.
+    text = b'{"ok": true, "contacted": ["a\\ud800.example"], "how": "\\ud83d\\ude00"}'
+    with slow_browser(tmp_path, monkeypatch, script=says(text)) as (browser, _):
+        assert browser.do("enter")["how"] == "\N{GRINNING FACE}"
+        assert browser.contacted == {"a?.example"}
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "x" * 1000,  # one line without an end
+        '{"step": {"opened": "' + "x" * 1000 + '"}}\n',
+        '{"step": 0}\n',
+        "[]\n",
+    ],
+)
+def test_a_browser_that_never_stops_talking_can_not_use_up_our_memory(tmp_path, monkeypatch, said):
+    monkeypatch.setattr(automatic, "MAX_SAID", 100_000)
+    script = TAKEN_OVER % f"while True: sys.stdout.write({said!r})"
+    with slow_browser(tmp_path, monkeypatch, script=script) as (browser, removed):
+        answer = browser.do("use", timeout=10)
+        assert answer["why"] == "the automatic browser stopped."
+        assert removed
+        assert len(str(browser.steps)) <= 100_000
+        assert sum(map(len, browser.answers.queue)) <= 100_000
+
+
+def test_nobody_waits_for_a_browser_that_said_too_much(tmp_path, monkeypatch):
+    # `docker rm` stops the container, but `docker run` first wants to pass on everything it said.
+    monkeypatch.setattr(automatic, "MAX_SAID", 1000)
+    script = TAKEN_OVER % "sys.stdout.write('x' * 3_000_000); sys.exit()"
+    with slow_browser(tmp_path, monkeypatch, script=script) as (browser, _):
+        monkeypatch.setattr(automatic.sandbox, "docker", lambda *args: None)
+        started = time.monotonic()
+        assert browser.do("use", timeout=10)["broken"]
+        assert time.monotonic() - started < 5
+        assert browser.process.returncode == 0
+
+
+def test_a_browser_that_never_stops_complaining_can_not_fill_the_disk(tmp_path, monkeypatch):
+    monkeypatch.setattr(automatic, "MAX_LOG", 5000)
+    script = TAKEN_OVER % "for _ in range(3000): sys.stderr.write('x' * 1000)\nprint('stop')"
+    with slow_browser(tmp_path, monkeypatch, script=script) as (browser, _):
+        # It still gets everything that it says out, or it would hang.
+        answer = browser.do("use", timeout=10)
+    assert answer["why"] == "the automatic browser stopped. " + "x" * 500
+    assert (tmp_path / "browser.log").stat().st_size == 5000
 
 
 # --- Something breaks after we already have results -------------------------
@@ -606,3 +804,25 @@ def test_a_listing_is_found_fast_in_the_biggest_answer(start):
         started = time.perf_counter()
         is_listing(page(text))
         assert time.perf_counter() - started < 5, piece
+
+
+def test_only_docker_gets_a_small_stack(tmp_path, monkeypatch):
+    # Each thread of `docker` takes a whole stack, but Python crashes on deep JSON with a small one.
+    before, seen = resource.getrlimit(resource.RLIMIT_STACK), {}
+
+    class Output(str):
+        def replace(self, *_):
+            seen["reading"] = resource.getrlimit(resource.RLIMIT_STACK)
+            return "{}"
+
+    def docker(*_, **__):
+        seen["docker"] = resource.getrlimit(resource.RLIMIT_STACK)
+        return SimpleNamespace(returncode=0, stdout=Output(), stderr="")
+
+    monkeypatch.setattr(sandbox, "check_docker", lambda: None)
+    monkeypatch.setattr(sandbox, "_run", docker)
+    (tmp_path / "compose.yml").write_text("services: {web: {image: a}}")
+    with contextlib.suppress(sandbox.ComposeError, KeyError):  # this answer has no services
+        sandbox.parse_compose(tmp_path / "compose.yml")
+    assert seen == {"docker": (2 * 1024**2, before[1]), "reading": before}
+    assert resource.getrlimit(resource.RLIMIT_STACK) == before

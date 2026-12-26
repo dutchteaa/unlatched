@@ -113,19 +113,24 @@ def dns(monkeypatch):
 class Request(SimpleNamespace):
     """Like mitmproxy, this changes the header when you choose another server."""
 
+    is_http2 = False
+
     def __setattr__(self, name, value):
         super().__setattr__(name, value)
         if name == "host" and "headers" in vars(self):
             self.headers["Host"] = value
 
 
-def ask(proxy, host, method="GET", path="/notes?a=1", **headers):
+def ask(proxy, host, method="GET", path="/notes?a=1", client="172.31.0.1", **headers):
     request = Request(
         scheme="http", host="web", port=80, method=method, path=path, timestamp_start=1.0
     )
     request.headers = Headers({"Host": host, **headers})
     request.get_content = lambda strict: b""
     flow = SimpleNamespace(id=host, metadata={}, request=request, response=None)
+    flow.client_conn = SimpleNamespace(peername=(client, 40000))
+    flow.killed = False
+    flow.kill = lambda: vars(flow).update(killed=True)
     asyncio.run(proxy.requestheaders(flow))
     proxy.request(flow)
     proxy.recording.flush()
@@ -689,6 +694,140 @@ def test_an_address_that_no_browser_sends_is_refused(proxy, path):
     assert recorded == []
 
 
+OPEN_PATH = "/__unlatched__/open"
+IN_THE_SANDBOX = "172.30.0.7"  # only our own browser gets this far, see `client_connected`
+
+
+@pytest.fixture
+def busy(proxy, monkeypatch):
+    """The proxy while the automatic browser does the work."""
+    monkeypatch.setenv("UNLATCHED_ONLY_BROWSER", "1")
+    addon = Unlatched()
+    yield addon
+    addon.recording.close()
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize("path", ["/", "/notes/1", "/__unlatched__/canary.txt", OPEN_PATH])
+@pytest.mark.parametrize("headers", [{}, BROWSER, {"X-Unlatched-Replay": SECRET}])
+def test_nobody_else_can_use_the_app_during_the_test(busy, method, path, headers):
+    # They would open private pages, make an account or log out, and we would think it was us.
+    for _ in range(2):  # the first one didn't open anything either
+        flow, recorded = ask(busy, HOST, method, path, **headers)
+        assert flow.response.status_code == 403
+        assert flow.request.host == "web"  # nobody looked up where the app is
+        assert recorded == []
+
+
+def test_our_own_requests_and_our_browser_still_get_an_answer_during_the_test(busy):
+    assert ask(busy, HOST, **REAL)[0].response is None
+    flow, recorded = ask(busy, HOST, client=IN_THE_SANDBOX)
+    assert flow.response is None
+    assert recorded == ["/notes?a=1"]
+
+
+def test_only_we_can_let_people_in(busy):
+    # A page of the app can know the value of the browser, but that one is not enough.
+    who = {"client": IN_THE_SANDBOX, **BROWSER}
+    assert ask(busy, HOST, "POST", OPEN_PATH, **who)[0].response.status_code == 404
+    # An app can send us to this address, and then we ask for it with a GET.
+    assert ask(busy, HOST, path=OPEN_PATH, **REAL)[0].response.status_code == 404
+    assert ask(busy, HOST)[0].response.status_code == 403
+    flow, _ = ask(busy, HOST, "POST", OPEN_PATH, **REAL)
+    asyncio.run(busy.responseheaders(flow))
+    assert flow.response.status_code == 200
+    assert flow.response.headers["X-Unlatched-Answer"] == SECRET
+    flow, recorded = ask(busy, HOST)
+    assert flow.response is None
+    assert recorded == ["/notes?a=1"]
+
+
+@pytest.mark.parametrize(
+    ("body", "ends"),
+    [
+        ({"Content-Length": "9999999999"}, True),
+        ({"Transfer-Encoding": "chunked"}, True),
+        ({"Content-Length": "0"}, False),
+        ({}, False),
+    ],
+)
+def test_nobody_can_fill_our_memory_with_an_upload_that_we_refuse(busy, proxy, body, ends):
+    # mitmproxy only answers after it has everything, and keeps all of that in its memory.
+    refused = [
+        ask(busy, HOST, "POST", **body),  # a stranger during the test
+        ask(proxy, "evil.example", "POST", **body),
+        ask(proxy, HOST, "POST", Origin="https://evil.example", **body),
+        ask(proxy, HOST, "POST", "/__unlatched__/canary.txt", client=IN_THE_SANDBOX, **body),
+    ]
+    assert [flow.killed for flow, _ in refused] == [ends] * 4
+    # What the app gets, we pass on in parts.
+    assert not ask(proxy, HOST, "POST", **body)[0].killed
+
+
+def test_a_refused_request_without_the_size_of_its_body_ends_too(busy, monkeypatch):
+    monkeypatch.setattr(Request, "is_http2", True)
+    assert ask(busy, HOST, "POST")[0].killed
+
+
+AWAY_FROM_HERE = {"Sec-Fetch-Site": "cross-site"}
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},  # a page can leave out where it is, but not that it is another website
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+        {"Origin": "http://localhost.evil.example"},
+        {"Referer": "http://evil.example/http://localhost:4000/"},
+        {"Origin": "https://evil.example", "Referer": "http://localhost:4000/"},
+        # Chromium doesn't send `Sec-Fetch-Site` for a WebSocket, and an old browser never does.
+        {"Sec-Fetch-Site": "", "Upgrade": "websocket", "Origin": "https://evil.example"},
+        {"Sec-Fetch-Site": "", "Upgrade": "websocket", "Origin": "null"},  # from a closed-off frame
+        {"Sec-Fetch-Site": "", "Referer": "https://evil.example/"},
+        # Whatever the rest says: nothing on this page is ours.
+        {"Sec-Fetch-Site": "same-origin", "Origin": "https://evil.example"},
+        {"Sec-Fetch-Site": "none", "Origin": "null"},
+        # A website can ask Chromium to open a page early, and that looks like a typed address.
+        {"Sec-Fetch-Site": "none", "Sec-Purpose": "prefetch"},
+        {"Sec-Fetch-Site": "none", "Sec-Purpose": "prefetch;prerender"},
+    ],
+)
+def test_another_website_can_not_use_the_app(proxy, headers):
+    # The browser of the user has our cookies, and any website that is open can send it here.
+    headers = {name: value for name, value in {**AWAY_FROM_HERE, **headers}.items() if value}
+    flow, recorded = ask(proxy, HOST, "POST", **headers)
+    assert flow.response.status_code == 403
+    assert recorded == []
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},  # an old browser, or a program such as curl
+        {"Sec-Fetch-Site": "none"},  # someone typed the address
+        {"Sec-Fetch-Site": "same-origin"},
+        {"Sec-Fetch-Site": "same-site"},  # another part of the app: the port doesn't count
+        # For a browser, these two names of this computer are two websites.
+        {**AWAY_FROM_HERE, "Origin": "http://localhost:4000"},
+        {**AWAY_FROM_HERE, "Referer": "http://[::1]:4000/notes"},
+        {"Upgrade": "websocket", "Origin": "http://127.0.0.1:4000"},
+        # An app with `Referrer-Policy: no-referrer` sends its own login form like this.
+        {"Sec-Fetch-Site": "same-origin", "Origin": "null"},
+        {"Sec-Fetch-Site": "same-origin", "Sec-Purpose": "prefetch"},
+    ],
+)
+def test_the_pages_of_the_app_itself_still_work(proxy, headers):
+    flow, recorded = ask(proxy, HOST, **headers)
+    assert flow.response is None
+    assert len(recorded) == 1
+
+
+def test_the_automatic_browser_and_our_replays_can_come_from_another_website(proxy):
+    assert ask(proxy, HOST, client=IN_THE_SANDBOX, **AWAY_FROM_HERE)[0].response is None
+    assert ask(proxy, HOST, **REAL, **AWAY_FROM_HERE)[0].response is None
+
+
 # --- Other ways to send a browser away --------------------------------------
 
 AWAY = "http://192.0.2.9/live"
@@ -738,6 +877,15 @@ def test_an_address_in_an_answer_that_is_not_a_redirect_is_not_blocked(proxy, st
     # They do follow this one, whatever the code is.
     flow, _ = ask(proxy, HOST)
     assert answer(proxy, flow, status, Refresh=f"0; url={AWAY}").status_code == 403
+
+
+@pytest.mark.parametrize("status", [300, 301, 302, 304, 305, 399])
+def test_curl_follows_more_redirects_and_those_are_blocked_too(proxy, status):
+    # Our report has commands with `curl -L`.
+    make_plain(proxy)
+    curl = {"User-Agent": "curl/8.14.1"}
+    assert answer(proxy, ask(proxy, HOST, **curl)[0], status, Location=AWAY).status_code == 403
+    assert answer(proxy, ask(proxy, HOST, **curl)[0], status, Location="/a").status_code == status
 
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])

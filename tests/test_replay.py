@@ -7,6 +7,8 @@ import socket
 import sys
 import threading
 import time
+import tracemalloc
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -15,11 +17,12 @@ import pytest
 
 from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER, request_value
 from unlatched.classify import Answer, Verdict
-from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, Phase
+from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, NotOurNotes, Phase
 from unlatched.replay import (
     PROXY_STOPPED,
     Replayer,
     Session,
+    TimeLimit,
     check_after_logout,
     check_listings,
     check_logged_out,
@@ -278,6 +281,39 @@ def test_the_real_app_on_the_same_address_is_never_asked(web):
         live.server.server_close()
 
 
+OPEN = "/__unlatched__/open"  # our proxy lets everyone in if we ask for this
+
+
+@pytest.mark.parametrize("path", [OPEN, OPEN + "?a=1", "http://localhost:8000" + OPEN])
+def test_we_never_ask_our_own_proxy_for_something(web, path):
+    web.default = "hello"
+    assert Replayer(web.url, SECRET, pause=0).get(path, []) is None
+    assert web.seen == []
+
+
+@pytest.mark.parametrize(
+    "path", ["/" + OPEN, "/%5F%5Funlatched__/open", OPEN.upper(), "/a/.." + OPEN, "/a" + OPEN]
+)
+def test_an_address_that_only_looks_like_ours_goes_to_the_app(web, path):
+    # Our proxy only looks at how the address starts, exactly as we send it.
+    web.default = "hello"
+    assert Replayer(web.url, SECRET, pause=0).get(path, []).ok
+    assert [seen for seen, _ in web.seen] == [path]
+
+
+def test_an_app_can_not_send_us_to_our_own_proxy(web):
+    web.default = CANARY
+    web.pages = {path: (302, {"Location": OPEN}, "") for path in ("/", "/a")}
+    assert own(web) is None
+    # Without its session, the second one is an address of ours, and so is the folder of the third.
+    paths = ["/a", "/__unlatched__;sid=x/open", "/__unlatched__;sid=x/a.png"]
+    pages = [get(path, COOKIE) for path in paths]
+    assert Verdict.CONFIRMED not in verdicts(check(web, pages)).values()
+    recorded = {BEFORE: [], ALICE: pages}
+    check_listings(Replayer(web.url, SECRET, pause=0), recorded, canary=CANARY)
+    assert not [path for path, _ in web.seen if path.startswith("/__unlatched__/")]
+
+
 def test_an_app_that_redirects_forever_is_not_a_problem(web):
     web.pages["/"] = 302, {"Location": "/"}, ""
     assert own(web) is None
@@ -321,6 +357,84 @@ def test_a_header_from_before_login_is_harmless_if_the_value_is_the_same():
 )
 def test_credentials_are_removed_from_the_address(path, clean):
     assert without_credentials(path, secrets={"s1secret"}) == clean
+
+
+TOKEN = "tok-0123456789"
+
+
+@pytest.mark.parametrize(
+    ("path", "clean"),
+    [
+        (f"/a?authorization=Bearer%20{TOKEN}&b=1", "/a?b=1"),
+        (f"/a?by=Bearer+{TOKEN}&b=1", "/a?b=1"),
+        (f"/a?q=%7B%22t%22%3A%22{TOKEN}%22%7D&b=1", "/a?b=1"),
+        (f"/a;jsessionid={TOKEN}?b=1", "/a?b=1"),
+        ("/a;jsessionid=other;v=1/b", "/a;v=1/b"),
+        (f"/a;x={TOKEN}/b", "/a/b"),
+        (f"/x/{TOKEN}/b?c=1", "/x/your-login/b?c=1"),
+        ("/x/tok%2D0123456789.png", "/x/your-login.png"),
+        ("/a;v=1/b;c", "/a;v=1/b;c"),
+        ("/a%2Fb/c%20d", "/a%2Fb/c%20d"),
+        (f"/\udcff{TOKEN}/\udcff", "/%FFyour-login/\udcff"),
+    ],
+)
+def test_a_token_is_removed_from_every_place_in_an_address(path, clean):
+    assert without_credentials(path, secrets={TOKEN}, tokens={TOKEN}) == clean
+
+
+def test_only_a_sure_token_is_removed_from_the_path(web):
+    # Without the name in it, this address would be closed, and then the leak would stay hidden.
+    web.pages["/users/jane-austen/notes"] = f"mine {CANARY}"
+    names = ("user", "author", "theme", "auth_user", "session_user", "sess_name", "auth_email")
+    for name in (*names, "authenticated_user"):
+        page = get("/users/jane-austen/notes", ("Cookie", f"{name}=jane-austen"))
+        assert verdicts(check(web, [page])) == {page.path: Verdict.CONFIRMED}
+
+
+@pytest.mark.parametrize(
+    ("value", "path"),
+    [
+        ("unlatched", f"/n/unlatched/{CANARY}"),  # the name of our account is in our text too
+        ("unlatched", "/notes?owner=unlatched"),
+        ("Robin-Tester", "/n/robin-tester/Robin-Tester"),
+        ("robin%40example.com", "/n/robin@example.com/1"),
+    ],
+)
+@pytest.mark.parametrize("header", ["Cookie", "Authorization"])
+def test_our_own_name_in_a_login_does_not_hide_a_leak(web, header, value, path):
+    login = f"auth={value}" if header == "Cookie" else f"Bearer {value}"
+    web.pages[path] = f"mine {CANARY}"
+    names = ["robin-tester", "robin@example.com"]
+    report = check(web, [get(path, (header, login))], names=names)
+    assert verdicts(report) == {path: Verdict.CONFIRMED}
+    # The same for the folder of a file.
+    web.pages["/up/unlatched/"] = listing(f"{CANARY}.txt")
+    recorded = {BEFORE: [], ALICE: [get(f"/up/unlatched/{CANARY}.txt", (header, "auth=unlatched"))]}
+    replayer = Replayer(web.url, SECRET, pause=0)
+    folders = check_listings(replayer, recorded, canary=CANARY, names=names)
+    assert [result.path for result in folders.results] == ["/up/unlatched/"]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        ("Authorization", f"Bearer {TOKEN}"),
+        ("Cookie", f"connect.sid={TOKEN}"),
+        ("Cookie", f"PHPSESSID={TOKEN}"),
+        ("Cookie", f"my_session={TOKEN}"),
+        ("Cookie", f"oauth2_proxy={TOKEN}"),
+    ],
+)
+def test_a_page_with_the_session_in_its_path_is_not_a_leak(web, header):
+    web.pages[f"/export/{TOKEN}/all.txt"] = f"mine {CANARY}"
+    web.pages["/export/your-login/"] = listing("all.txt")
+    pages = [get(f"/export/{TOKEN}/all.txt", header)]
+    assert verdicts(check(web, pages)) == {"/export/your-login/all.txt": Verdict.PROTECTED}
+    # The folders above it are in the report too.
+    recorded = {BEFORE: [], ALICE: pages}
+    folders = check_listings(Replayer(web.url, SECRET, pause=0), recorded, canary=CANARY)
+    assert folders.closed == ["/export/"]
+    assert [result.path for result in folders.results] == ["/export/your-login/"]
 
 
 def test_the_setup_code_counts_as_a_credential(web):
@@ -572,6 +686,223 @@ def test_a_session_that_ends_during_the_check_is_noticed(web):
     assert not check(web, [get("/private", COOKIE)]).session_ended
 
 
+# --- A login page with the time on it ---------------------------------------
+
+
+def clock(web, more=""):
+    """Every page has the time on it. That stays the same for our first requests to the login."""
+
+    def everywhere(request):
+        if "session=s1" in request.headers.get("Cookie", ""):
+            return f"<p>my page {request.path}</p>"
+        now = "12:31:07" if len(web.seen) > 10 else "12:30:01"
+        text = more if request.path == "/leak" else ""
+        return f"<form>Log in <input name=password></form>{text}<p>made at {now}</p>"
+
+    web.default = everywhere
+    return check(
+        web,
+        [get(path, COOKIE) for path in ("/one", "/two", "/three", "/leak", "/four")],
+        [get("/login", started=1.0, response_headers=[("Content-Type", "text/html")])],
+    )
+
+
+def test_a_login_page_with_another_time_on_it_is_still_the_login_page(web):
+    assert set(verdicts(clock(web)).values()) == {Verdict.PROTECTED}
+    # One more request is enough: after that, we know which part is the time.
+    assert len(web.headers_for("/login")) == 3
+
+
+@pytest.mark.parametrize("more", ["<p>mail for bob</p>", " bob ", f"<li>{CANARY}</li>"])
+def test_something_else_on_the_login_page_is_not_the_time(web, more):
+    wanted = Verdict.CONFIRMED if CANARY in more else Verdict.REVIEW
+    result = verdicts(clock(web, more))
+    assert result.pop("/leak") == wanted
+    assert set(result.values()) == {Verdict.PROTECTED}
+
+
+def test_one_other_word_on_the_login_page_is_not_the_time(web):
+    login = [get("/login", started=1.0, response_headers=[("Content-Type", "text/html")])]
+    web.pages["/login"] = "<p>Log in as guest</p>"
+    web.pages["/me"] = lambda r: "mine" if "Cookie" in r.headers else "<p>Log in as bob</p>"
+    assert verdicts(check(web, [get("/me", COOKIE)], login)) == {"/me": Verdict.REVIEW}
+
+
+# --- A page behind a redirect -----------------------------------------------
+
+FILE = f"/files/{CANARY}.txt"
+
+
+def moved(to, stranger=None):
+    """A page that sends everyone on, and a visitor to another place if there is a `stranger`."""
+
+    def page(request):
+        with_login = "session=s1" in request.headers.get("Cookie", "")
+        return 302, {"Location": to if with_login or stranger is None else stranger}, ""
+
+    return page
+
+
+@pytest.mark.parametrize("path", ["/attachments/1", FILE])
+@pytest.mark.parametrize("signed", ["/blob/1?signature=a1", f"/blob/{CANARY}.txt?signature=a1"])
+def test_a_private_file_behind_a_redirect_is_a_leak(web, path, signed):
+    web.pages = {path: moved("/step"), "/step": moved(f"..{signed}"), signed: f"mine {CANARY}"}
+    report = check(web, [get(path, COOKIE)])
+    assert verdicts(report) == {path: Verdict.CONFIRMED}
+    # Nothing of the session goes along.
+    [_, alone] = web.headers_for(path)
+    assert "cookie" not in alone
+    assert not any("cookie" in headers for headers in web.headers_for(signed))
+    # Someone who opens this address with `curl` has to follow it too.
+    assert report.results[0].redirected
+    assert report.results[0].reason == f"after a redirect, the answer contains {CANARY}"
+
+
+def test_a_redirect_on_the_own_address_of_the_app_is_followed_too(web):
+    web.pages = {"/a/1": moved("http://localhost:3000/blob/1"), "/blob/1": CANARY}
+    host = ("Host", "localhost:3000")
+    assert verdicts(check(web, [get("/a/1", COOKIE, host)])) == {"/a/1": Verdict.CONFIRMED}
+    assert web.headers_for("/blob/1")[0]["host"] == "localhost:3000"
+    part = "http://localhost:8000/a/1"
+    assert verdicts(check(web, [get(part, COOKIE)])) == {part: Verdict.PROTECTED}
+
+
+@pytest.mark.parametrize(
+    "to",
+    [
+        "/logout?next=/blob/1",
+        "/account/sign-out",
+        "/go?to=%2Flogout",
+        "http://localhost:9000/blob/1",  # another part of the app
+        "https://cloud.example.com/blob/1",
+        "//cloud.example.com/blob/1",
+        "http://[/blob/1",
+        "/blob/1?s=s3ss10n-0f-al1ce",  # something of the session
+        "/blob/1/s3ss10n%2D0f-al1ce",
+    ],
+)
+def test_some_redirects_are_never_followed(web, to):
+    web.default = f"mine {CANARY}"
+    web.pages = {"/attachments/1": moved(to)}
+    cookie = ("Cookie", "session=s1; key=s3ss10n-0f-al1ce")
+    report = check(web, [get("/attachments/1", cookie)])
+    assert verdicts(report) == {"/attachments/1": Verdict.PROTECTED}
+    assert not [path for path, _ in web.seen if "blob" in path or "out" in path]
+
+
+def test_a_redirect_to_a_login_page_is_protected(web):
+    def everywhere(request):
+        if request.path.startswith("/files/"):
+            return moved("/blob/1", f"/sign-in?next={request.path}")(request)
+        return f"<p>Log in to see {request.path}</p>"  # it also repeats the name of the file
+
+    web.default = everywhere
+    web.pages = {"/notes/1": moved("/notes/1/read", "/login?next=1")}
+    before = [get("/login", started=1.0)]
+    report = check(web, [get("/notes/1", COOKIE), get(FILE, COOKIE)], before)
+    assert set(verdicts(report).values()) == {Verdict.PROTECTED}
+    # What visitors opened before the login is a page for visitors, so there is nothing to see.
+    assert not web.headers_for("/login?next=1")
+
+
+def log_in_first(request):
+    """A login page that says where you go after it. Its own address only has that in code."""
+    wanted = base64.urlsafe_b64decode(request.path.partition("=")[2]).decode()
+    return f"<p>Log in to open {wanted}</p>"
+
+
+def ask_for_a_login(request):
+    code = base64.urlsafe_b64encode(request.path.encode()).decode()
+    return 302, {"Location": f"/sso?state={code}"}, ""
+
+
+def test_a_login_page_that_says_where_you_go_next_is_not_a_leak(web):
+    def everywhere(request):
+        if request.path.startswith("/sso"):
+            return log_in_first(request)
+        with_login = "session=s1" in request.headers.get("Cookie", "")
+        return moved("/blob/1")(request) if with_login else ask_for_a_login(request)
+
+    web.default = everywhere
+    # Only someone with a login goes to the file. A visitor is sent to another place.
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.PROTECTED}
+    assert not [path for path, _ in web.seen if path.startswith("/sso")]
+
+
+def test_a_login_page_after_a_second_redirect_is_not_a_leak(web):
+    # Many apps first add the `/` at the end, and only then ask for a login.
+    note = f"/notes/{CANARY}"
+
+    def everywhere(request):
+        if request.path.startswith("/sso"):
+            return log_in_first(request)
+        if not request.path.endswith("/"):
+            return moved(request.path + "/")(request)
+        with_login = "session=s1" in request.headers.get("Cookie", "")
+        return "my note" if with_login else ask_for_a_login(request)
+
+    web.default = everywhere
+    pages = [replace(get(note, COOKIE), status=302), get(note + "/", COOKIE)]
+    report = check(web, pages)
+    assert verdicts(report) == dict.fromkeys([note, note + "/"], Verdict.PROTECTED)
+
+
+def test_a_page_that_only_sends_us_on_with_a_login_is_not_followed(web):
+    # Such as a login page. A visitor gets no redirect there, so there is nothing to follow.
+    with_login = moved("/")
+    page = lambda r: with_login(r) if "Cookie" in r.headers else f"log in {CANARY}"  # noqa: E731
+    web.pages = {f"/login?for={CANARY}": page}
+    web.default = lambda r: f"log in {r.path.partition('=')[2]}"
+    check(web, [get(f"/login?for={CANARY}", COOKIE)])
+    made_up = [path for path, _ in web.seen if path.startswith("/login?for=unlatched-")]
+    assert len(made_up) == 4  # with a login, without one, and two made-up names
+
+
+LOST = (502, {"Server": "mitmproxy 1.0"}, "server closed connection")  # the proxy got no answer
+
+
+@pytest.mark.parametrize("answer", [(503, {}, "busy"), (429, {}, ""), LOST])
+def test_an_error_behind_a_redirect_does_not_make_it_protected(web, answer):
+    web.pages = {"/a/1": moved("/blob/1"), "/blob/1": answer}
+    assert verdicts(check(web, [get("/a/1", COOKIE)])) == {"/a/1": Verdict.SKIPPED}
+    web.pages["/blob/1"] = (403, {}, "no")
+    assert verdicts(check(web, [get("/a/1", COOKIE)])) == {"/a/1": Verdict.PROTECTED}
+
+
+def test_a_redirect_that_never_ends_is_protected(web):
+    web.pages = {"/a": moved("/b"), "/b": moved("/a")}
+    assert verdicts(check(web, [get("/a", COOKIE)])) == {"/a": Verdict.PROTECTED}
+    assert len(web.seen) < 12
+
+
+def test_a_page_behind_a_redirect_that_we_can_not_judge_is_not_called_protected(web):
+    # The made-up names get no answer, so our text can be just the address again.
+    where = f"/blob/{CANARY}.txt"
+    web.default = lambda r: (404, {}, "") if CANARY in r.path else (429, {}, "")
+    web.pages = {"/a/1": moved("/step"), "/step": moved(where), where: f"mine {CANARY}"}
+    assert verdicts(check(web, [get("/a/1", COOKIE)])) == {"/a/1": Verdict.SKIPPED}
+
+
+# --- An error in the middle -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (NotOurNotes("not a normal file"), "notes of our own proxy or DNS server were changed"),
+        (SandboxError("no such container"), "Docker gave an error"),
+        (MemoryError(), "not enough memory"),
+    ],
+)
+def test_an_error_keeps_the_results_and_says_why_it_stopped(error, reason):
+    limit = TimeLimit()
+    with limit.keep_results():
+        raise error
+    assert limit.error is error
+    assert len(limit.not_complete) == 1
+    assert reason in limit.stopped
+
+
 # --- Check 2 ----------------------------------------------------------------
 
 
@@ -607,6 +938,24 @@ def test_a_listing_with_the_name_the_app_gave_our_file_is_confirmed(web):
     assert found == {"/media/": Verdict.CONFIRMED}
 
 
+def test_a_list_with_our_file_is_confirmed_in_every_format(web):
+    file = f"/media/{CANARY}.txt"
+    web.pages["/media/"] = f'["a.txt", "{CANARY}.txt"]'
+    assert folders(web, file) == {"/media/": Verdict.CONFIRMED}
+    # Our text alone can be on every page, and then this is not about a list.
+    web.pages["/media/"] = f"<h1>{CANARY}</h1>"
+    assert folders(web, file) == {}
+
+
+def test_a_folder_page_with_our_file_is_not_always_a_list(web):
+    # Check 1 already looks at what the browser opened.
+    web.pages["/album/"] = f"<img src={CANARY}.png>"
+    assert folders(web, "/album/", f"/album/{CANARY}.png") == {}
+    # This only repeats the address.
+    web.default = lambda request: f"no page {request.path}"
+    assert folders(web, f"/thumbs/{CANARY}.png/small.png") == {}
+
+
 def test_any_other_listing_needs_review(web):
     web.pages["/static/"] = listing("a.css")
     assert folders(web, "/static/a.css?v=1") == {"/static/": Verdict.REVIEW}
@@ -617,6 +966,14 @@ def test_every_parent_folder_is_asked_once_and_the_root_never(web):
     asked = [p for p, _ in web.seen if re.fullmatch(r"/(\w/)*", p)]
     assert sorted(asked) == ["/a/", "/a/b/"]
     assert not any("cookie" in headers for _, headers in web.seen)
+
+
+def test_a_very_long_address_does_not_fill_the_memory(web):
+    tracemalloc.start()
+    assert folders(web, "/a" * 5_000 + "/x.png") == {}
+    assert tracemalloc.get_traced_memory()[1] < 10_000_000
+    tracemalloc.stop()
+    assert [path for path, _ in web.seen] == ["/a" * count + "/" for count in range(1, 21)]
 
 
 def test_folder_pages_that_are_not_listings_are_ignored(web):

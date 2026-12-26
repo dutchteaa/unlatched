@@ -6,13 +6,17 @@
 import contextlib
 import json
 import os
+import pwd
 import re
 import time
 from ipaddress import ip_interface
 from pathlib import Path
+from threading import Timer
+from types import SimpleNamespace
 
 import pytest
 
+from unlatched import compose
 from unlatched.compose import (
     LABEL,
     BuiltImage,
@@ -104,11 +108,19 @@ def test_include_is_refused(text):
         "services: {a: {extends: {file: !!binary YmFzZS55bWw=, service: b}}}",
         "!mine services: {}",
         "services: {a: {? [x] : 1}}",
+        # Compose merges each of these, so it sees an `include` in there.
+        "x-a: &a {include: [other.yml]}\n!!merge x: *a\nservices: {}",
+        "x-a: &a {include: [other.yml]}\n!<tag:yaml.org,2002:merge> x: *a\nservices: {}",
+        "x-a: &a {file: ../live/c.yml}\nservices: {a: {extends: {!!merge x: *a, service: b}}}",
     ],
 )
 def test_a_key_that_compose_can_read_in_another_way_is_refused(text):
     with pytest.raises(ComposeError, match="unusual way"):
         check_raw(text)
+
+
+def test_a_normal_merge_is_fine():
+    check_raw("x-a: &a {image: a}\nservices: {a: {<<: *a}, b: {!!merge <<: [*a]}, c: {'<<': *a}}")
 
 
 def test_normal_keys_that_are_not_text_are_fine():
@@ -132,6 +144,109 @@ def extending(folder, file, name="docker-compose.yml"):
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"services": {"a": {"extends": {"file": file, "service": "b"}}}}))
     return path
+
+
+def test_we_get_exactly_what_was_checked(folder):
+    (folder / "base.yml").write_bytes(b"services: {b: {image: x}} # \xc3\xa9\r\n")
+    path = extending(folder, "base.yml")
+    assert check_files(path) == {file: file.read_bytes() for file in (path, folder / "base.yml")}
+
+
+def test_a_pipe_or_a_device_is_not_a_compose_file(folder):
+    pipe, device = folder / "pipe.yml", folder / "device.yml"
+    os.mkfifo(pipe)
+    device.symlink_to("/dev/null")  # with /dev/zero, a mistake here would fill the memory
+    end = Timer(1, os.close, [os.open(pipe, os.O_RDWR)])  # so a mistake can't wait forever
+    end.start()
+    for file in (pipe, device):
+        with pytest.raises(ComposeError, match="not a normal file"):
+            check_files(file)
+    end.join()
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yml", "base.yml"])
+def test_a_very_large_compose_file_is_refused(folder, name):
+    path = extending(folder, "base.yml")
+    (folder / name).write_text("services: {b: {image: x}}\n" + "#" * 1024 * 1024)
+    with pytest.raises(ComposeError, match="larger than 1 MB"):
+        check_files(path)
+
+
+def test_a_file_that_becomes_a_link_after_the_check_is_not_read(folder, tmp_path, monkeypatch):
+    live = tmp_path / "live.yml"
+    live.write_text("services: {b: {image: x, environment: {PASS: real}}}")
+    (folder / "base.yml").write_text("services: {b: {image: x}}")
+    path, read = extending(folder, "base.yml"), compose._read
+
+    def swap(file, *args):
+        if file.name == "base.yml":
+            file.unlink()
+            file.symlink_to(live)
+        return read(file, *args)
+
+    monkeypatch.setattr(compose, "_read", swap)
+    with pytest.raises(ComposeError, match="changed"):
+        check_files(path)
+
+
+def test_the_compose_file_itself_can_be_a_link(folder, tmp_path):
+    (tmp_path / "real.yml").write_text("services: {b: {image: x}}")
+    (folder / "docker-compose.yml").symlink_to(tmp_path / "real.yml")
+    assert check_files(folder / "docker-compose.yml")
+
+
+def test_a_long_text_in_a_setting_is_not_slow():
+    # Every letter can be the start of a `scheme://`.
+    project = {"services": {"web": {"environment": {"A": "a" * 200_000, "B": "a-." * 60_000}}}}
+    started = time.process_time()
+    assert find_real_addresses(project, "127.0.0.1:4000") == []
+    assert time.process_time() - started < 2
+
+
+@pytest.mark.parametrize(
+    ("value", "suggestion"),
+    [
+        ("-Durl=-https://cloud.example.com/x", "-Durl=-http://PUBLIC/x"),
+        ("1https://cloud.example.com", "1http://PUBLIC"),
+        ("jdbc:postgresql://db.example.com:5432/a", "jdbc:postgresql://127.0.0.1:5432/a"),
+        ("a" * 50 + "://db.example.com/a", "a" * 50 + "://127.0.0.1/a"),
+    ],
+)
+def test_an_address_is_found_whatever_is_in_front_of_it(value, suggestion):
+    project = {"services": {"web": {"environment": {"A": value}}}}
+    [found] = find_real_addresses(project, "127.0.0.1:4000")
+    assert found.suggestion == suggestion.replace("PUBLIC", "127.0.0.1:4000")
+
+
+@pytest.mark.parametrize(
+    ("expose", "ports"),
+    [
+        (["80", "90-92", "53/udp", "443/tcp"], [80, 90, 91, 92, 443]),
+        # `${NOPE}` without a value leaves nothing.
+        (["", "/tcp", "80-", "-", "a-b", "8080"], [80, 8080]),
+        (["65535-70000", "70000", "1-4000000000", "9" * 5000, "80-" + "9" * 5000], [65535]),
+    ],
+)
+def test_only_real_ports_count(expose, ports):
+    project = {"services": {"web": {"image": "a", "expose": expose}}}
+    assert entry_candidates(project) == [("web", port) for port in ports if port != 443]
+
+
+def test_many_ranges_of_ports_can_not_fill_the_memory():
+    # Compose keeps a range as one short text, so a small file can have millions of ports.
+    ranges = [f"{first}-65535" for first in range(1, 300)]
+    services = {f"app{number}": {"image": "a", "expose": ranges} for number in range(300)}
+    started = time.process_time()
+    found = entry_candidates({"services": {"web": {"image": "a", "expose": ["80"]}, **services}})
+    assert found[0] == ("web", 80)
+    assert len(found) <= 100_000
+    assert time.process_time() - started < 2
+
+
+def test_very_deep_yaml_gets_a_clear_error():
+    for text in ("services: " + "[" * 5000 + "]" * 5000, "a: " + "{a: " * 5000 + "}" * 5000):
+        with pytest.raises(ComposeError, match="too many"):
+            check_raw(text)
 
 
 @pytest.mark.parametrize("file", ["base.yml", "./base.yml", "sub/base.yml", "./v1.2/base-1.yml"])
@@ -366,6 +481,20 @@ def test_keys_that_ask_for_host_power_are_dropped_and_flagged(build, key, value)
     sandbox = build({key: value})
     assert key not in web(sandbox)
     assert change(sandbox, key).host_power
+
+
+def test_only_limits_that_apps_need_are_copied(build):
+    # With one of these three, a program of the app can take all processors for itself.
+    fine = {"nofile": {"soft": 1, "hard": 2}, "nproc": 9, "memlock": -1, "core": 0, "stack": 1}
+    power = {"rtprio": 99, "rttime": 9, "nice": 40}
+    sandbox = build({"ulimits": {**fine, **power, "fsize": 9, "a_new_one": 1}})
+    assert web(sandbox)["ulimits"] == fine
+    for name in (*power, "fsize", "a_new_one"):
+        found = change(sandbox, f"ulimits.{name}")
+        assert found.what == "removed"
+        assert found.host_power == (name in power)
+    assert not [c for c in sandbox.changes if c.key.endswith(tuple(fine))]
+    assert "ulimits" not in web(build({"ulimits": {"rtprio": 99}}))
 
 
 @pytest.mark.parametrize("key", ["restart", "extra_hosts", "sysctls", "some_new_key"])
@@ -641,6 +770,93 @@ def test_env_files_are_never_copied(build, folder, name):
 def test_a_file_that_only_looks_like_an_env_file_is_copied(build, folder, name):
     (folder / name).write_text("x")
     assert len(build({"volumes": [bind(folder / name)]}).copies) == 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *(".ssh/id_ed25519", ".gnupg/a/key", ".aws/credentials", ".kube/config", ".git/config"),
+        *(".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", "conf/.docker/config.json"),
+    ],
+)
+def test_a_private_file_is_never_copied(build, folder, name):
+    (folder / name).parent.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text("private")
+    sandbox = build({"volumes": [bind(folder / name)]})
+    assert_replaced_by_an_empty_volume(sandbox)
+    assert "is often private" in change(sandbox, "volumes").what
+    # A link from or to it doesn't help.
+    (folder / "app.conf").symlink_to(name)
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "app.conf")]}))
+
+
+def test_a_private_link_to_a_folder_is_private_too(build, folder):
+    (folder / "vault").mkdir()
+    (folder / "vault" / "key").write_text("private")
+    (folder / ".ssh").symlink_to("vault")
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / ".ssh" / "key")]}))
+
+
+HIDDEN = [".docker/nginx/default.conf", ".config/app.yml", ".htaccess", "web/.docker/php.ini"]
+
+
+@pytest.mark.parametrize("name", [*HIDDEN, "docker/config.json", ".docker/config.json/a"])
+@pytest.mark.parametrize("home", ["", "/", "/bin", "/nonexistent", "{folder}/..", "{folder}-2"])
+def test_hidden_settings_of_a_project_are_copied(build, folder, monkeypatch, home, name):
+    # Also in a folder of a home folder. And system users can have any folder as their home.
+    user = SimpleNamespace(pw_dir=home.format(folder=folder))
+    monkeypatch.setattr(pwd, "getpwall", lambda: [user])
+    monkeypatch.setenv("HOME", str(folder.parent))
+    monkeypatch.chdir(folder)
+    (folder / name).parent.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text("fine")
+    assert len(build({"volumes": [bind(folder / name)]}).copies) == 1
+
+
+@pytest.mark.parametrize("name", HIDDEN)
+@pytest.mark.parametrize("home", [".", "me", "people/me"])
+@pytest.mark.parametrize("known_by", ["HOME", "the list of users", "a link"])
+def test_nothing_hidden_is_copied_from_a_home_folder(
+    build, folder, monkeypatch, tmp_path, known_by, home, name
+):
+    # Programs keep passwords there in files that nobody can list, such as in `.config`.
+    place = folder / home
+    if known_by == "a link":
+        place = tmp_path / "link"
+        place.symlink_to(folder / home)
+    monkeypatch.setenv("HOME", str(place if known_by == "HOME" else tmp_path))
+    users = [] if known_by == "HOME" else [SimpleNamespace(pw_dir=str(place))]
+    monkeypatch.setattr(pwd, "getpwall", lambda: users)
+    (folder / name).parent.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text("private")
+    sandbox = build({"volumes": [bind(folder / name)]})
+    assert_replaced_by_an_empty_volume(sandbox)
+    assert "is often private" in change(sandbox, "volumes").what
+    (folder / "app.conf").write_text("fine")
+    assert len(build({"volumes": [bind(folder / "app.conf")]}).copies) == 1
+
+
+def test_two_slashes_in_front_of_the_compose_folder_change_nothing(folder, tmp_path):
+    (folder / "vault").mkdir()
+    (folder / "vault" / "key").write_text("private")
+    (folder / ".ssh").symlink_to("vault")
+    project = {"services": {"web": {"image": "a", "volumes": [bind(folder / ".ssh" / "key")]}}}
+    place = Path(f"/{folder}")
+    found = build_sandbox(project, compose_dir=place, run_id=RUN, run_dir=tmp_path / "run")
+    assert_replaced_by_an_empty_volume(found)
+
+
+def test_a_dot_above_the_compose_folder_does_not_count(tmp_path):
+    # Such as an app in ~/.apps/wiki.
+    folder = tmp_path / ".apps" / "wiki"
+    (folder / "conf.d").mkdir(parents=True)
+    (folder / "conf.d" / "app.v1.conf").write_text("x")
+    (tmp_path / "link").symlink_to(".apps/wiki")
+    for place in (folder, tmp_path / "link"):
+        mount = bind(place / "conf.d" / "app.v1.conf")
+        project = {"services": {"web": {"image": "a", "volumes": [mount]}}}
+        found = build_sandbox(project, compose_dir=place, run_id=RUN, run_dir=tmp_path / "run")
+        assert len(found.copies) == 1
 
 
 def test_an_env_file_behind_a_harmless_name_is_never_copied(build, folder):
@@ -1098,6 +1314,11 @@ def test_only_the_proxy_has_a_published_port(build, tmp_path):
     assert compose["networks"]["outside"]["labels"] == {LABEL: RUN}
 
 
+def test_the_network_with_the_port_has_no_internet(build, tmp_path):
+    options = with_proxy(build(), tmp_path)["networks"]["outside"]["driver_opts"]
+    assert options == {"com.docker.network.bridge.enable_ip_masquerade": "false"}
+
+
 def test_the_proxy_service(build, tmp_path):
     proxy = with_proxy(build(), tmp_path)["services"]["unlatched-proxy"]
     assert set(proxy["networks"]) == {"app", "outside"}
@@ -1175,6 +1396,8 @@ def test_no_container_can_use_up_this_computer(build, tmp_path, memory):
     for service in services.values():
         assert 0 < service["mem_limit"] < memory
         assert service["pids_limit"] >= 4096  # some databases don't start with less
+        # If the memory is full, Linux stops the sandbox and not a program of the user.
+        assert service["oom_score_adj"] == 1000
         # Also if Docker normally sends logs somewhere else. The user can read these.
         assert service["logging"]["driver"] == "json-file"
         assert service["logging"]["options"]["max-size"]

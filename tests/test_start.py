@@ -142,6 +142,18 @@ def test_the_dns_server_can_not_reach_the_internet_or_the_host(tiny):
         assert python_in(dns, CONNECT, bridge, str(port)).startswith("blocked")
 
 
+def test_the_proxy_gets_no_answer_from_the_internet(tiny):
+    # It is also on a normal network, for its port. An app that breaks into it is not outside yet.
+    run_id, url = tiny
+    proxy = container(run_id, "unlatched-proxy")
+    # First prove that this test can fail: a normal container does get an answer.
+    normal = ("run", "--rm", "python:3-alpine", "python3", "-c", CONNECT)
+    for address, port in (("1.1.1.1", "443"), ("8.8.8.8", "53")):
+        assert docker(*normal, address, port) == "connected"
+        assert python_in(proxy, CONNECT, address, port).startswith("blocked")
+    assert "hello from tiny" in httpx.get(url).text
+
+
 def test_the_app_can_not_reach_a_service_on_the_host(tiny):
     app = container(tiny[0], "web")
     bridge = docker("network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}")
@@ -262,6 +274,14 @@ def test_every_container_has_limits(tiny):
         assert int(memory) > 0
         assert int(programs) > 0
         assert json.loads(log)["Config"]["max-size"]
+
+
+def test_linux_stops_the_sandbox_first_if_there_is_no_memory_left(tiny):
+    # All containers together can use more than this computer has. Then it is not the turn of the
+    # programs of the user.
+    score = "print(open('/proc/1/oom_score_adj').read())"
+    for service in ("web", "cache", "unlatched-proxy", "unlatched-dns"):
+        assert python_in(container(tiny[0], service), score) == "1000"
 
 
 def test_we_notice_that_our_proxy_stopped(run_id, tmp_path):

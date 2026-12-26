@@ -15,7 +15,7 @@ from typing import Protocol
 from unlatched import automatic, sandbox
 from unlatched.addon import HTTPS_HEADER
 from unlatched.automatic import AutomaticBrowser, SetupCode, StrangerCheck, find_setup_code
-from unlatched.browser import CAPTCHA, ONLY_ERRORS, VERIFY_EMAIL
+from unlatched.browser import CAPTCHA, MAX_PLACES, ONLY_ERRORS, VERIFY_EMAIL
 from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
 from unlatched.compose import (
@@ -46,6 +46,7 @@ from unlatched.record import (
     AFTER_LOGOUT,
     BEFORE_LOGIN,
     LOGGED_IN,
+    MORE_NAMES,
     SIGNING_IN,
     Contacted,
     Exchange,
@@ -121,9 +122,12 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         "run_id": run_id,
         "run_dir": sandbox.run_dir(run_id),
         "test_env": parsed.test_env,
-        "built": parsed.built,
+        "built": {**sandbox.own_images(parsed.project), **parsed.built},
     }
     preview = build_sandbox(parsed.project, **settings)
+    if compose_file.is_symlink() or compose_file.absolute().parent.is_symlink():
+        real = one_line(f"this file is really {compose_file.resolve()}")
+        preview.changes.insert(0, Change(one_line(compose_file.name), "link", real))
     addresses = find_real_addresses(parsed.project, public)
     _show_changes(person, preview, parsed, options)
     if not options.manual:
@@ -149,6 +153,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         entry=entry,
         port=port,
         places=places,
+        only_browser=not options.manual,
     )
     notes = sandbox.lookups_file(run_id).parent
     compose = add_dns(compose, run_id=run_id, script=sandbox.LOOKUPS, notes=notes, user=user)
@@ -201,7 +206,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         kept = False
         try:
             keep = options.keep and finished
-            if keep and not _can_be_opened(run_id):
+            if keep and not _can_be_opened(run_id, port):
                 person.show("\nThe sandbox can't be opened anymore, because its proxy stopped.")
                 keep = False
             if keep:
@@ -233,10 +238,20 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
     return report
 
 
-def _can_be_opened(run_id: str) -> bool:
-    """Tell if the user can still reach the app. An error here may not cost them the report."""
+def _is_saved(exchanges: list[Exchange]) -> bool:
+    """Tell if our test text is in the app. Sending it is not enough: the app can refuse it."""
+    return any(
+        e.canary_received and e.method == "GET" and 200 <= (e.status or 0) < 300 for e in exchanges
+    )
+
+
+def _can_be_opened(run_id: str, port: int) -> bool:
+    """Let the user in, and tell if they can still reach the app.
+
+    An error here may not cost them the report.
+    """
     with contextlib.suppress(SandboxError):
-        return sandbox.proxy_runs(run_id)
+        return sandbox.proxy_runs(run_id) and sandbox.let_people_in(run_id, port)
     return False
 
 
@@ -445,11 +460,12 @@ class _Test:
                 started=started,
                 setup_code=code,
                 passwords=passwords,
+                names=visitor.names,
             )
             limit = replayer.limit
             if limit.error and not logged_out.results:
                 raise limit.error
-            listings = check_listings(replayer, recorded, canary=self.canary)
+            listings = check_listings(replayer, recorded, canary=self.canary, names=visitor.names)
             well_known = check_well_known(replayer, recorded, self.parts.others)
             # Now and at the end, because some apps forget it after a few minutes.
             check_not_banned(replayer, logged_out)
@@ -500,8 +516,11 @@ class _Test:
                     stranger = replace(stranger, no_login=NOT_TESTED + reason)
                 if not (login_headers.user or login_headers.place or login_headers.not_tested):
                     login_headers = LoginHeaderCheck(not_tested=reason)
-            looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
-            contacted = Contacted(looked_up, visitor.contacted)
+            looked_up = {}
+            with limit.keep_results():
+                looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
+            more = looked_up.pop(MORE_NAMES, None) is not None or visitor.more_contacted
+            contacted = Contacted(looked_up, visitor.contacted, more)
             crashed = []
             with limit.keep_results():
                 crashed = self.explain_crashes()
@@ -520,7 +539,7 @@ class _Test:
             logout=logout,
             changes=preview.changes,
             opened_by=visitor.name,
-            canary_seen=any(e.canary_sent or e.canary_received for e in used),
+            canary_seen=_is_saved(used),
             stranger=stranger,
             others=others,
             well_known=well_known,
@@ -614,7 +633,9 @@ class _Test:
                         + advice
                     ) from None
                 # An open page can keep sending requests, and those are not the user's.
-                browser.close()
+                browser.remove()
+                if not sandbox.let_people_in(self.run_id, self.port):
+                    raise SandboxError("The proxy of the sandbox stopped.") from None
                 _show_cannot_enter(
                     self.person, problem, browser, has_login=bool(self.options.login)
                 )
@@ -714,6 +735,10 @@ class ByBrowser:
         return server_names(self.browser.contacted)
 
     @property
+    def more_contacted(self) -> bool:
+        return len(self.browser.contacted) >= MAX_PLACES
+
+    @property
     def not_loaded(self) -> set[str]:
         return self.browser.not_loaded
 
@@ -775,7 +800,7 @@ class ByBrowser:
         self.person.show("Trying to get in...")
         # Apart, because these pages are neither public by design nor private.
         self.recording.start(SIGNING_IN)
-        self.person.show(f"  {self.do('enter')['how']}")
+        self.person.show(f"  {self.do('enter').get('how', 'got in')}")
         if setup:
             # Only now the app has a start page and a login page for visitors.
             self.do("pause")
@@ -829,6 +854,7 @@ class ByHand:
 
     name = "you, in your own browser"
     contacted = None  # we can't see what someone's own browser loads from other servers
+    more_contacted = False
     not_loaded = not_reached = ()  # the same, but then they see it themselves
     own = None  # someone's own browser always uses the address of the sandbox
     names = ()  # we don't know what the user called their account

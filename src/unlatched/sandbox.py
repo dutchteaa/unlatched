@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import re
+import resource
 import secrets
 import shlex
 import shutil
@@ -23,10 +24,11 @@ from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
+from typing import BinaryIO
 
 import httpx
 
-from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER, request_value
+from unlatched.addon import ANSWER_HEADER, OPEN_PATH, REPLAY_HEADER, request_value
 from unlatched.compose import (
     COPIES_NAME,
     DNS_SERVICE,
@@ -54,6 +56,9 @@ LOOKUPS = Path(__file__).with_name("lookups.py")
 NETWORK_SETTINGS = Path("/proc/sys/net/ipv4/conf")
 MAX_SECRET_SIZE = 1024  # bytes
 MAX_LOG_LINE = 2000  # characters
+SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+READING_MEMORY = 2 * 1024**3  # bytes. `docker` and Compose need less than 0.3 GB each
+THREAD_STACK = 2 * 1024**2  # bytes. Also what C takes if there is no limit
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
 START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
@@ -88,6 +93,10 @@ DOCKER_ELSEWHERE = (
 )
 DOCKER_ROOTLESS = (
     "This is rootless Docker: it runs as a normal user, in a network of its own. " + NEEDS_ENGINE
+)
+TOO_MUCH_MEMORY = (
+    f"Docker Compose needs more than {READING_MEMORY // 1024**3} GB of memory to read this file, "
+    "so we stopped it. That happens if the file uses a long text many times, with `&` and `*`."
 )
 # Runs created in this process that have not yet asked Docker to make any container or network.
 _untouched: set[str] = set()
@@ -174,20 +183,50 @@ def docker(*args: str) -> str:
 @contextlib.contextmanager
 def _clean_environment():
     """Yield an environment for `docker compose` without the user's variables and settings."""
-    with tempfile.TemporaryDirectory(prefix="unlatched-") as home:
+    # Compose writes some characters in another way, such as `$` and `&`. Then `parse_compose` can't
+    # find this folder in its answer.
+    normal = re.fullmatch(r"[\w/.-]+", tempfile.gettempdir())
+    with tempfile.TemporaryDirectory(prefix="unlatched-", dir=None if normal else "/tmp") as home:
         # Compose can be installed as a plugin in the user's own Docker folder.
         plugins = Path.home() / ".docker" / "cli-plugins"
         if plugins.is_dir():
             (Path(home) / ".docker").mkdir()
             (Path(home) / ".docker" / "cli-plugins").symlink_to(plugins)
+        docker_folder = os.path.dirname(shutil.which("docker") or "/usr/bin/docker")
         yield {
-            "PATH": os.environ.get("PATH", ""),
+            # Not the one of the user, because a compose file can ask for it with `${PATH}`.
+            "PATH": f"{docker_folder}:{SYSTEM_PATH}",
             "HOME": home,
             # Compose can download a part of a compose file. We never want that, and `check_files`
             # refuses it too, because an experimental setting can disappear.
             "COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false",
             "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false",
         }
+
+
+@contextlib.contextmanager
+def _limited_memory():
+    """Limit the memory of this program, and of each program that it starts here.
+
+    With `&` and `*`, a small file can hold the same text thousands of times. This only counts
+    memory that a program can really use. Go reserves many times more, for each processor.
+    """
+    with _limit(resource.RLIMIT_DATA, READING_MEMORY):
+        try:
+            yield
+        except MemoryError:
+            raise ComposeError(TOO_MUCH_MEMORY) from None
+
+
+@contextlib.contextmanager
+def _limit(kind: int, most: int):
+    before = resource.getrlimit(kind)
+    lowest = min(limit for limit in (most, *before) if limit != resource.RLIM_INFINITY)
+    resource.setrlimit(kind, (lowest, before[1]))
+    try:
+        yield
+    finally:
+        resource.setrlimit(kind, before)
 
 
 def check_docker() -> None:
@@ -291,7 +330,7 @@ def pull_images(images: list[str], tell: Callable[[str], None] | None = None) ->
             raise SandboxError(
                 f"The image {image} comes from an address or a local name instead of a public "
                 "registry, and that can be anything in your own network. If it is your own "
-                f"registry, run `docker pull {image}` yourself first."
+                f"registry, run `docker pull {shlex.quote(image)}` yourself first."
             )
         say(f"Downloading {image}...")
         if _pull(image, say).returncode:
@@ -319,8 +358,11 @@ def image_digest(image: str) -> str:
 
 
 def was_downloaded(image: str) -> bool:
-    """Tell if this image is from a registry. Newer versions of Docker can't always tell."""
-    return bool(json.loads(docker("image", "inspect", image))[0].get("RepoDigests"))
+    """Tell if this image is from a registry. Some versions of Docker can't always tell."""
+    found = json.loads(docker("image", "inspect", image))[0]
+    # Since Docker keeps images in containerd, one that was built here can have a digest too.
+    built_here = (found.get("Identity") or {}).get("Build")
+    return bool(found.get("RepoDigests")) and not built_here
 
 
 # --- Reading the compose file -----------------------------------------------
@@ -337,14 +379,14 @@ class Parsed:
 def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
     """Let Compose parse the file, without the user's `.env`, shell variables or `env_file:`s."""
     given = path
-    path = path.absolute()
+    path = Path("/", *path.absolute().parts[1:])  # the first part can be `//`
     if path.is_dir():
         raise ComposeError(
             f"{given} is a folder. Pass the compose file inside it, such as "
             f"{given / 'docker-compose.yml'}."
         )
     try:
-        check_files(path)
+        checked = check_files(path)
     except FileNotFoundError:
         raise ComposeError(f"File not found: {given}") from None
     except ComposeError as error:
@@ -358,23 +400,40 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
         raise ComposeError(f"Can't read {given}: {why}") from error
     if env_file:
         env_file = env_file.absolute()
-        _refuse_real_env_file(env_file, [path.parent / ".env"])
+        # Without `..`, because `/tests/../app` is not in `/tests`. And the file can be a link.
+        folders = {*Path(os.path.normpath(path)).parents, *path.resolve().parents}
+        _refuse_real_env_file(env_file, [folder / ".env" for folder in folders])
 
     check_docker()  # now, so nobody has to answer a question first
-    with _clean_environment() as env:
+    with _clean_environment() as env, _limited_memory():
+        # Compose reads copies, below a folder of ours but with the same path. So it can't get
+        # anything that we didn't check, and `name:` and `./data` still count from the same folder.
+        ours = Path(env["HOME"]) / "checked"
+        for file, content in checked.items():
+            copy = ours / file.relative_to("/")
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(content)
 
         def config(file: Path, *args: str) -> dict:
             command = ["docker", "compose", "--env-file", str(env_file or "/dev/null")]
             command += ["-f", str(file), "config", "--format", "json", *args]
-            result = _run(command, env=env)
+            # Each thread of `docker` takes a stack as large as `ulimit -s`, and all of it counts as
+            # memory. Only do this here, because Python with a small stack crashes on deep JSON.
+            with _limit(resource.RLIMIT_STACK, THREAD_STACK):
+                result = _run(command, env=env)
             if result.returncode:
                 if _compose_missing(result.stderr):
                     raise SandboxError(NO_COMPOSE)
-                raise ComposeError(f"Compose can't read this file:\n{result.stderr.strip()}")
-            return json.loads(result.stdout or "null") or {}
+                no_memory = r"(?m)^(SIGSEGV: |(fatal error|runtime.*): .*(memory|pthread))"
+                if re.search(no_memory, result.stderr):
+                    raise ComposeError(TOO_MUCH_MEMORY)
+                error = result.stderr.strip().replace(str(ours), "")
+                raise ComposeError(f"Compose can't read this file:\n{error}")
+            return json.loads(result.stdout.replace(str(ours), "") or "null") or {}
 
         test_env = _read_test_values(config, env_file, Path(env["HOME"])) if env_file else {}
-        variables = config(path, "--variables")
+        copy = ours / path.relative_to("/")
+        variables = config(copy, "--variables")
         unset = {n: v for n, v in variables.items() if n not in test_env and not v["DefaultValue"]}
         missing = sorted(n for n, v in unset.items() if v["Required"])
         if missing:
@@ -382,7 +441,7 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
                 f"This app needs a value for: {', '.join(missing)}. Put test values in a file, "
                 "one NAME=value per line, and pass it with --env-file. Don't use your real ones."
             )
-        project = config(path, "--no-env-resolution")
+        project = config(copy, "--no-env-resolution")
 
     if not project.get("services"):
         raise ComposeError("There are no services to start in this file.")
@@ -411,6 +470,21 @@ def _local_image(name: str) -> tuple[str, str] | None:
     return image_id, (found.get("Created") or "")[:10]
 
 
+def own_images(project: dict) -> dict[str, BuiltImage]:
+    """Return which services use an image that the user built, as far as Docker can tell.
+
+    The maker of a compose file can guess its name, and the user's own settings can be in it.
+    """
+    found = {}
+    for name, service in project["services"].items():
+        image = service.get("image") or "-"  # with `provider:`, there is none
+        if image.startswith("-") or not has_image(image) or was_downloaded(image):
+            continue
+        if local := _local_image(image):
+            found[name] = BuiltImage(image, local[1])
+    return found
+
+
 def _resolve_built_images(project: dict, path: Path) -> dict[str, BuiltImage]:
     """Replace services without `image:` with the id of the image the user built locally.
 
@@ -425,7 +499,8 @@ def _resolve_built_images(project: dict, path: Path) -> dict[str, BuiltImage]:
         image = f"{project_name}-{name}"
         found = _local_image(image)
         if found is None:
-            command = f"docker compose -f {shlex.quote(str(path))} -p {project_name} build"
+            where = shlex.join(["-f", str(path), "-p", project_name])
+            command = f"docker compose {where} build"
             raise ComposeError(
                 f"Service `{name}` is built from source, and the image `{image}` is not on this "
                 f"computer. unlatched never builds apps itself. Run `{command}` first, and try "
@@ -547,7 +622,7 @@ def check_isolation(run_id: str) -> None:
         docker(
             *("run", "--detach", "--label", label, "--name", name, "--network", name),
             *(f"--cap-drop={capability}" for capability in DROPPED_CAPABILITIES),
-            *("--entrypoint", "sleep", PROXY_IMAGE, "60"),
+            *("--oom-score-adj=1000", "--entrypoint", "sleep", PROXY_IMAGE, "60"),
         )
         bridge = bridge_name(network)
         found = reachable_addresses(_host_addresses(bridge))
@@ -605,6 +680,18 @@ def free_port(avoid: Container[int] = ()) -> int:
             return port
 
 
+def open_file(path: Path) -> BinaryIO:
+    """Open a file where another program can have put something else, and refuse all but a file.
+
+    A link can lead to any other file of the user, and opening a pipe can take forever.
+    """
+    file = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(file).st_mode):
+        os.close(file)
+        raise OSError(f"{path} is not a normal file")
+    return os.fdopen(file, "rb")
+
+
 def copy_file(copy: FileCopy) -> None:
     """Copy a file of the user, but only the one that we checked.
 
@@ -615,13 +702,13 @@ def copy_file(copy: FileCopy) -> None:
         f"{copy.source} changed since we checked it, so we don't use it. Please start again."
     )
     try:
-        file = os.open(copy.source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        source = open_file(copy.source)
     except OSError:
         raise changed from None
-    with os.fdopen(file, "rb") as source:
-        found = os.fstat(file)
+    with source:
+        found = os.fstat(source.fileno())
         same = (found.st_dev, found.st_ino) == copy.identity
-        if not same or not stat.S_ISREG(found.st_mode) or found.st_size > MAX_FILE_SIZE:
+        if not same or found.st_size > MAX_FILE_SIZE:
             raise changed
         content = source.read(MAX_FILE_SIZE + 1)  # it can still grow
     if len(content) > MAX_FILE_SIZE:
@@ -701,7 +788,7 @@ def _make_volumes_writable(run_id: str) -> None:
     mounts = [f"--volume={name}:/v/{number}" for number, name in enumerate(volumes)]
     docker(
         *("run", "--rm", "--label", f"{LABEL}={run_id}", "--name", f"unlatched-{run_id}-volumes"),
-        *("--network", "none", "--pull", "never"),
+        *("--network", "none", "--pull", "never", "--oom-score-adj=1000"),
         *("--cap-drop", "ALL", "--user", "0:0", "--entrypoint", "sh", *mounts),
         *(PROXY_IMAGE, "-c", script),
     )
@@ -739,6 +826,8 @@ def _peek_html(response: httpx.Response) -> str | None:
 
 def _reloads_itself(value: str) -> bool:
     """Tell if a Refresh value reloads `/` instead of sending the browser somewhere else."""
+    if len(value) > 200:  # the app decides what is in it, and this pattern is slow for a long text
+        return False
     match = re.fullmatch(
         r"\s*\d+(?:\.\d+)?\s*(?:;\s*(?:url\s*=\s*)?['\"]?([^'\";\s]*)['\"]?)?\s*", value, re.I
     )
@@ -833,6 +922,20 @@ def proxy_runs(run_id: str) -> bool:
     return _states(run_id, PROXY_SERVICE) == ["running"]
 
 
+def let_people_in(run_id: str, port: int) -> bool:
+    """Let everyone on this computer use the app from now on, and tell if that worked.
+
+    Until then the proxy only answers the automatic browser and us.
+    """
+    ours = secret(run_id)
+    headers = {REPLAY_HEADER: request_value(ours)}
+    with contextlib.suppress(httpx.HTTPError):  # the proxy can just have stopped
+        url = f"http://127.0.0.1:{port}{OPEN_PATH}"
+        answer = httpx.post(url, headers=headers, timeout=5, trust_env=False)
+        return answer.headers.get(ANSWER_HEADER) == ours
+    return False
+
+
 def _states(run_id: str, service: str) -> list[str]:
     return docker(
         *("ps", "--all", "--format", "{{.State}}"),
@@ -862,8 +965,13 @@ def crashed_services(run_id: str) -> list[str]:
 
 
 def printable(text: str) -> str:
-    """Leave out control characters. In text from an app, they could change the user's terminal."""
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
+    """Leave out control characters. In text from an app, they could change the user's terminal.
+
+    Also half a character, because printing that is an error, and what turns a line around.
+    """
+    control, half = r"\x00-\x08\x0b-\x1f\x7f-\x9f", r"\ud800-\udfff"
+    turns = r"\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
+    return re.sub(f"[{control}{half}{turns}]", "", text)
 
 
 def app_containers(run_id: str) -> list[tuple[str, str]]:

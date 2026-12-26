@@ -97,6 +97,22 @@ def test_what_the_browser_opened_is_left_to_the_first_check(web):
     assert result.asked == 11
 
 
+def test_an_open_address_with_a_link_on_the_start_page_is_found(web):
+    # Check 1 calls these public, because the browser opened them before the login.
+    web.pages = dict(EXAMPLES)
+    before = [get("/.git/config", started=1.0), get("/metrics", started=1.0)]
+    result = found(run(web, before=before, logged_in=[get("/metrics", COOKIE)]))
+    assert result["/.git/config"] == Verdict.CONFIRMED
+    assert result["/metrics"] == Verdict.REVIEW
+
+
+def test_an_address_that_opened_only_after_the_login_is_left_to_the_first_check(web):
+    web.pages = dict(EXAMPLES)
+    before = [get("/metrics", started=1.0, status=401), get("/debug/vars?a=1", started=1.0)]
+    logged_in = [get("/metrics", COOKIE), get("/debug/vars", COOKIE)]
+    assert not {"/metrics", "/debug/vars"} & set(found(run(web, before, logged_in)))
+
+
 def test_no_session_is_ever_sent(web):
     page = get("/", COOKIE, ("Authorization", "Bearer x"), ("Accept", "text/html"), started=1.0)
     run(web, before=[page], logged_in=[page])

@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import shlex
 import shutil
 import tempfile
 import textwrap
@@ -135,6 +134,18 @@ WELL_KNOWN = {
 WITH_LINK = {LEAK: SECRET_LINK, OTHER_ACCOUNT: OTHER_ACCOUNT_LINK}
 
 
+# For `curl`, `[1-9]` is nine addresses, and `/a/../b` is `/b`.
+CHANGED_BY_CURL = re.compile(r"[][{}]|/(\.|%2e){1,2}([/?#]|$)", re.IGNORECASE)
+
+
+def _quote(text: str) -> str:
+    """Quote a text for a shell. In fish, a backslash also means something between single quotes."""
+    if re.fullmatch(r"[\w@%+=:,./-]+", text, re.ASCII):
+        return text
+    inside = {"'": "'\"'\"'", "\\": "'\"\\\\\"'"}
+    return "'" + re.sub(r"['\\]", lambda found: inside[found[0]], text) + "'"
+
+
 @dataclass(frozen=True)
 class Finding:
     verdict: Verdict
@@ -147,14 +158,19 @@ class Finding:
     login: str = ""  # the headers that the curl command needs to get in
     steps: str = ""  # what to do in a browser, for what one curl command can't show
     own: str = ""  # the address that the app needs, if it doesn't work on every address
+    redirected: bool = False  # it is behind a redirect
 
     @property
     def curl(self) -> str:
         if self.steps:
             return ""
         part, path = split_address(self.paths[0])
-        host = f"-H 'Host: {part or self.own}'" if part or self.own else ""
-        return " ".join(filter(None, ["curl", shlex.quote(self.url + path), host, self.login]))
+        host = f"-H {_quote(f'Host: {part or self.own}')}" if part or self.own else ""
+        # Not with a `Host`: that app can send you to its own address, and there it is the live app.
+        follow = "-L" if self.redirected and not host else ""
+        exact = "-g --path-as-is" if CHANGED_BY_CURL.search(path) else ""
+        parts = ["curl", follow, exact, _quote(self.url + path), host, self.login]
+        return " ".join(filter(None, parts))
 
 
 @dataclass
@@ -288,7 +304,9 @@ def build_report(
         findings.append(Finding(Verdict.CONFIRMED, *old_session))
     findings += _as_a_stranger(stranger, url, own, https)
     if login_headers.user:
-        findings.append(_by_header(Check.LOGIN_HEADER, login_headers.user, url, LOGIN_HEADER))
+        hidden = [(name, _hide(value, codes)) for name, value in login_headers.user.headers]
+        user = replace(login_headers.user, headers=hidden)
+        findings.append(_by_header(Check.LOGIN_HEADER, user, url, LOGIN_HEADER))
     if login_headers.place:
         findings.append(_by_header(Check.LOCAL_HEADER, login_headers.place, url, LOCAL_HEADER))
     findings = [replace(finding, own=own) for finding in findings]
@@ -350,14 +368,17 @@ def build_report(
         images=images,
         kept=kept,
     )
-    return _hide(report, codes)
+    return _hide(report, codes, finished=FINISHED)
 
 
 ADDRESSES = {"path", "paths", "sign_up_page", "login_page", "not_loaded", "not_reached"}
 ALWAYS_OURS = {"title", "why"}
+# Commands, steps and our own address. The secrets are already out of their parts. An app can choose
+# a secret such as our own quotes, and without those a shell would run what comes after them.
+FINISHED = {"login", "steps", "url", "own"}
 
 
-def _hide(value, secrets: dict[str, str]):
+def _hide(value, secrets: dict[str, str], finished: Iterable[str] = ()):
     """Take out the secrets, which can be anywhere in an address.
 
     An app can choose a code such as `without`. Other texts have sentences of ours in them, so there
@@ -368,7 +389,7 @@ def _hide(value, secrets: dict[str, str]):
     clear = private_passwords(("", s) for s in secrets)
 
     def change(text: str, field: str) -> str:
-        if field in ALWAYS_OURS:
+        if field in ALWAYS_OURS or field in finished:
             return text
         wanted = secrets if field in ADDRESSES else clear
         return _without_secrets(text, [patterns[s] for s in wanted] + ours)
@@ -501,7 +522,7 @@ def _as_a_stranger(
 def _by_header(check: Check, believed: Believed, url: str, text: tuple[str, str]) -> Finding:
     lines = [f"{name}: {value}" for name, value in believed.headers]
     reason = f"private pages with our test text open with {', '.join(lines)}"
-    extra = " ".join(f"-H {shlex.quote(line)}" for line in lines)
+    extra = " ".join(f"-H {_quote(line)}" for line in lines)
     return Finding(Verdict.CONFIRMED, *text, reason, believed.paths, check, url, extra)
 
 
@@ -545,7 +566,7 @@ def _group(
     check: Check, results: list[Result], url: str, confirmed: tuple, review: tuple, login: str = ""
 ) -> list[Finding]:
     """Put pages with the same problem together, so ten pages don't look like ten problems."""
-    groups: dict[tuple[Verdict, tuple, str], list[str]] = {}
+    groups: dict[tuple[Verdict, tuple, str, bool], list[str]] = {}
     for result in results:
         if result.verdict == Verdict.CONFIRMED:
             with_link = WITH_LINK.get(confirmed)
@@ -554,10 +575,14 @@ def _group(
             text = review
         else:
             continue
-        groups.setdefault((result.verdict, text, result.reason), []).append(result.path)
+        group = (result.verdict, text, result.reason, result.redirected)
+        groups.setdefault(group, []).append(result.path)
     return [
-        Finding(verdict, *text, reason, list(dict.fromkeys(paths)), check, url, login)
-        for (verdict, text, reason), paths in groups.items()
+        Finding(
+            *(verdict, *text, reason, list(dict.fromkeys(paths)), check, url, login),
+            redirected=redirected,
+        )
+        for (verdict, text, reason, redirected), paths in groups.items()
     ]
 
 
@@ -608,7 +633,7 @@ def _conclusion(report: Report) -> str:
     but = []
     # Without it, we can't recognise a leak. Often a form was too unusual for the browser.
     if not report.canary_seen:
-        but.append("our test text could not be saved in the app")
+        but.append("our test text did not come back on any page that we opened")
     if report.well_known_only_ports:
         but.append(f"we only took a quick look at {_first(report.well_known_only_ports)}")
     # Someone who only reads this line would miss that a login may work.
@@ -738,8 +763,8 @@ def _details(report: Report) -> list[str]:
             else ""
         )
         lines.append(
-            "Careful: our test text could not be saved in the app, so a leak can only show up as "
-            f"something to review.{advice}"
+            "Careful: our test text did not come back on any page that we opened, so a leak can "
+            f"only show up as something to review.{advice}"
         )
     if report.host_power:
         lines.append(
@@ -764,6 +789,8 @@ def _contacted(report: Report, shown: int | None = None) -> list[str]:
         return ", ".join(servers[:shown]) + (f" and {more} more" if more > 0 else "")
 
     lines = [f"{name}: {names(found)}" for name, found in report.contacted.services.items()]
+    if report.contacted.more:
+        lines.append("It looked up more names than we write down, so this list is not complete")
     lines = lines or ["The app looked up no names during this test"]
     if report.contacted.pages is None:
         lines.append("pages in your browser: not tested, only the automatic browser can see this")
@@ -1017,7 +1044,11 @@ def to_json(report: Report) -> str:
             "well_known_addresses": report.well_known_addresses,
             "session_ended": report.session_ended,
             "canary_seen": report.canary_seen,
-            "contacted": asdict(report.contacted),
+            "contacted": {
+                "services": report.contacted.services,
+                "pages": report.contacted.pages,
+            },
+            "more_contacted": report.contacted.more,
             "images": report.images,
             "pages": [asdict(page) for page in report.pages],
             "untested_ports": report.untested_ports,

@@ -7,11 +7,14 @@ writes every `$` as `$$`. We leave that as it is, because our own file is read b
 
 import json
 import os
+import pwd
 import re
 import socket
+import stat
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from ipaddress import IPv4Interface, IPv6Address
+from itertools import islice
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -47,6 +50,10 @@ ISOLATED_NETWORK = {
     "enable_ipv6": False,
     "driver_opts": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
 }
+# The proxy needs this network for its port. Without the address of the host on what it sends, no
+# answer from the internet can find the way back. An app that breaks into it can still send
+# something, but it gets nothing.
+PORT_NETWORK = {"driver_opts": {"com.docker.network.bridge.enable_ip_masquerade": "false"}}
 # With raw sockets an app can still send packets to the host's link-local address on the bridge.
 DROPPED_CAPABILITIES = ["NET_RAW"]
 
@@ -62,10 +69,15 @@ COPIED_KEYS = (
     "user",
     "tmpfs",
     "shm_size",
-    "ulimits",
 )
+COPIED_ULIMITS = ("nofile", "nproc", "memlock", "core", "stack")
+# With one of these, a program can go before all others on this computer.
+HOST_POWER_ULIMITS = ("rtprio", "rttime", "nice")
 # These get their own handling below, so they are not reported as "any other key".
-HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file", "build")
+HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file", "build", "ulimits")
+# These have logins or keys in them. The same goes for `.docker/config.json`.
+PRIVATE_NAMES = {".ssh", ".gnupg", ".aws", ".kube", ".git", ".netrc", ".pgpass", ".npmrc"}
+PRIVATE_NAMES |= {".pypirc", ".git-credentials"}
 HOST_POWER_KEYS = ("privileged", "cap_add", "devices", "device_cgroup_rules", "use_api_socket")
 HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
 
@@ -102,9 +114,9 @@ class RealAddress:
 
 @dataclass(frozen=True)
 class BuiltImage:
-    """A local image that the user built for a service without an `image:` line."""
+    """A local image that the user built."""
 
-    name: str  # `<project>-<service>`, for the report
+    name: str  # for the report. Without an `image:` line, it is `<project>-<service>`
     date: str  # YYYY-MM-DD, when it was built
 
 
@@ -115,21 +127,44 @@ class Sandbox:
     copies: list[FileCopy] = field(default_factory=list)
 
 
-def check_files(path: Path) -> None:
+def check_files(path: Path) -> dict[Path, bytes]:
     """Check a compose file and every file that it extends, before Compose reads them.
 
     Compose can also get them from a server, or from the folder of a live app with its settings. So
     only files in the folder of the compose file are allowed.
+
+    Return what is in each file. Compose has to read that, because the files can change after this.
     """
-    todo, seen = [path], set()
+    todo, seen = [path], {}
     while todo:
         file = todo.pop()
         if file in seen:
             continue
-        seen.add(file)
+        seen[file] = _read(file, None if file == path else path.parent)
         if len(seen) > 100:  # a link to its own folder gives new names without an end
             raise ComposeError("This compose file extends too many other files.")
-        todo += [_extended_file(name, file, path.parent) for name in check_raw(file.read_text())]
+        extended = check_raw(seen[file].decode())
+        todo += [_extended_file(name, file, path.parent) for name in extended]
+    return seen
+
+
+def _read(file: Path, folder: Path | None) -> bytes:
+    """Read a file that still has to be in this folder. A pipe or a device never ends."""
+
+    def opener(name: str, flags: int) -> int:
+        return os.open(name, flags | os.O_NONBLOCK)
+
+    with open(file, "rb", opener=opener) as opened:
+        if not stat.S_ISREG(os.fstat(opened.fileno()).st_mode):
+            raise ComposeError(f"{file} is not a normal file.")
+        # `_extended_file` looked at the name, and that can be a link to another place by now.
+        real = Path(os.readlink(f"/proc/self/fd/{opened.fileno()}"))
+        if folder and not real.is_relative_to(folder.resolve()):
+            raise ComposeError(f"{file} changed while we read it. Please start again.")
+        content = opened.read(MAX_FILE_SIZE + 1)
+    if len(content) > MAX_FILE_SIZE:
+        raise ComposeError(f"{file} is larger than 1 MB, and that is too large for this test.")
+    return content
 
 
 def _extended_file(name: str, extended_by: Path, folder: Path) -> Path:
@@ -193,6 +228,8 @@ def check_raw(text: str) -> list[str]:
         documents = [d for d in yaml.compose_all(text, Loader=yaml.SafeLoader) if d]
     except yaml.YAMLError as error:
         raise ComposeError(f"This is not a valid YAML file:\n{error}") from error
+    except RecursionError:
+        raise ComposeError("This file has too many lists or keys inside each other.") from None
     if not documents or not all(isinstance(d, yaml.MappingNode) for d in documents):
         raise ComposeError("This does not look like a compose file.")
     mappings = [mapping for document in documents for mapping in _mappings(document)]
@@ -216,7 +253,9 @@ def check_raw(text: str) -> list[str]:
 
 
 def _refuse_unusual(node: yaml.Node) -> None:
-    if not isinstance(node, yaml.ScalarNode) or node.tag not in PLAIN:
+    # Compose merges every key with the tag of `<<`, whatever its name is. We only follow `<<`.
+    hidden_merge = node.tag == "tag:yaml.org,2002:merge" and node.value != "<<"
+    if not isinstance(node, yaml.ScalarNode) or node.tag not in PLAIN or hidden_merge:
         raise ComposeError(
             f"Line {node.start_mark.line + 1} of this file is written in an unusual way, so we "
             "can't tell how Docker reads it. Write it as normal text."
@@ -279,7 +318,7 @@ def build_sandbox(
 
     `test_env` holds the values from the user's `--env-file`, as Compose wrote them.
     `replacements` maps (service, variable) to what the user typed.
-    `built` maps services without an `image:` line to the local image the user built.
+    `built` maps services to the local image that the user built.
     """
     labels = {LABEL: run_id}
     sandbox = Sandbox(
@@ -290,7 +329,7 @@ def build_sandbox(
         }
     )
     env_files = {Path(p).resolve() for paths in env_file_paths(project).values() for p in paths}
-    mounts = _Mounts(sandbox, compose_dir.resolve(), run_dir, env_files, labels)
+    mounts = _Mounts(sandbox, compose_dir, run_dir, env_files, labels)
 
     built_images = built or {}
     for name, original in project["services"].items():
@@ -305,6 +344,11 @@ def build_sandbox(
                     f"The name `{other}` of service `{name}` is one of unlatched itself. Rename it "
                     "first."
                 )
+        if not original.get("image") and not original.get("build"):  # it has a `provider:`
+            raise ComposeError(
+                f"Service `{name}` is started by another program (`provider:`), and unlatched "
+                "can't do that. Give it an `image:` for the test, or remove it."
+            )
         if not original.get("image"):
             raise ComposeError(
                 f"Service `{name}` is built from source. Build it first with "
@@ -312,6 +356,9 @@ def build_sandbox(
             )
         service = {key: original[key] for key in COPIED_KEYS if original.get(key) is not None}
         environment = _environment(name, original, test_env or {}, replacements or {})
+        limits = original.get("ulimits") or {}
+        if copied := {key: limits[key] for key in COPIED_ULIMITS if key in limits}:
+            service["ulimits"] = copied
         service.pop("environment", None)
         if environment:
             service["environment"] = environment
@@ -409,31 +456,34 @@ def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> 
         changes.append(Change(name, "container_name", "kept as a hostname only"))
     if set(service.get("networks") or {}) - {"default"}:
         changes.append(Change(name, "networks", "replaced by one isolated network"))
-    if service.get("build"):
-        if built is not None:
-            when = f" on {built.date}" if built.date else ""
-            changes.append(
-                Change(
-                    name,
-                    "build",
-                    f"uses the image `{built.name}` that you built{when}. Everything that your "
-                    "Dockerfile copied or set is in it, so maybe also your .env. Build it again "
-                    "if you changed something",
-                )
+    if built is not None:
+        when = f" on {built.date}" if built.date else ""
+        changes.append(
+            Change(
+                name,
+                "build" if service.get("build") else "image",
+                f"uses the image `{built.name}` that you built{when}. Everything that your "
+                "Dockerfile copied or set is in it, so maybe also your .env. Build it again "
+                "if you changed something",
             )
-        else:
-            # Many projects publish their image and also keep `build:` in the same file, so we
-            # don't refuse. Warn clearly in case the name is only meant for a local build.
-            changes.append(
-                Change(
-                    name,
-                    "build",
-                    f"not built; downloads `{service['image']}` if it is not on this computer "
-                    "yet. If you build it yourself, run `docker compose build` first so Docker "
-                    "doesn't download someone else's image with that name",
-                    warning=True,
-                )
+        )
+    elif service.get("build"):
+        # Many projects publish their image and also keep `build:` in the same file, so we
+        # don't refuse. Warn clearly in case the name is only meant for a local build.
+        changes.append(
+            Change(
+                name,
+                "build",
+                f"not built; downloads `{service['image']}` if it is not on this computer "
+                "yet. If you build it yourself, run `docker compose build` first so Docker "
+                "doesn't download someone else's image with that name",
+                warning=True,
             )
+        )
+    for limit in service.get("ulimits") or {}:
+        if limit not in COPIED_ULIMITS:
+            power = limit in HOST_POWER_ULIMITS
+            changes.append(Change(name, f"ulimits.{limit}", "removed", host_power=power))
     for key, value in service.items():
         if key in COPIED_KEYS or key in HANDLED_KEYS or not value:
             continue
@@ -441,12 +491,21 @@ def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> 
     return changes
 
 
+def _has_a_home(folder: Path) -> bool:
+    """Tell if this is the home folder of a user, or a folder above one."""
+    homes = [str(Path.home()), *(user.pw_dir for user in pwd.getpwall())]
+    return any(Path(os.path.realpath(home)).is_relative_to(folder) for home in homes if home)
+
+
 class _Mounts:
     """Replace every volume and bind mount. Remembers them, so services can still share one."""
 
     def __init__(self, sandbox, compose_dir, run_dir, env_files, labels):
         self.sandbox = sandbox
-        self.compose_dir = compose_dir
+        # As Compose writes it: it can have a link in it, but not two slashes in front.
+        self.given_dir = Path("/", *compose_dir.parts[1:])
+        self.compose_dir = compose_dir.resolve()
+        self.has_a_home = _has_a_home(self.compose_dir)
         self.run_dir = run_dir
         self.env_files = env_files
         self.labels = labels
@@ -492,6 +551,15 @@ class _Mounts:
             return "it is not a regular file"
         if real.stat().st_size > MAX_FILE_SIZE:
             return "it is larger than 1 MB"
+        paths = [real.relative_to(self.compose_dir)]
+        if source.is_relative_to(self.given_dir):
+            paths.append(source.relative_to(self.given_dir))
+        for path in paths:
+            if PRIVATE_NAMES.intersection(path.parts) or path.match(".docker/config.json"):
+                return "a file with this name or in this folder is often private"
+            # Many projects have settings in `.docker/`. But in a home folder, it can be anything.
+            if self.has_a_home and any(part.startswith(".") for part in path.parts):
+                return "a hidden file in a home folder is often private"
         return None
 
     def _copy(self, service: str, source: Path, mount: dict) -> dict:
@@ -544,7 +612,8 @@ def _unescape(text: str) -> str:
 
 # --- Addresses of the real app ----------------------------------------------
 
-_URL = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<netloc>[^/\s,;\"'?#]+)", re.IGNORECASE)
+# Real schemes are short. Without a maximum, this is slow for a long text without spaces.
+_URL = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]{0,30})://(?P<netloc>[^/\s,;\"'?#]+)", re.IGNORECASE)
 _HOST = re.compile(
     r"(?<![\w.@/:-])(?P<host>(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+|\d{1,3}(?:\.\d{1,3}){3})"
     r"(?P<port>:\d+)?(?![\w./-])",
@@ -718,7 +787,8 @@ def entry_candidates(
 
     candidates = [(n, p) for n, s in services.items() for p in _published_ports(s)]
     if not candidates:
-        candidates = [(n, p) for n, s in services.items() for p in _exposed_ports(s)]
+        exposed = ((n, p) for n, s in services.items() for p in _exposed_ports(s))
+        candidates = list(islice(exposed, 100_000))  # a small file can have millions of them
     if port is not None:
         candidates = [c for c in candidates if c[1] == port] or [(n, port) for n in services]
     candidates = list(dict.fromkeys(candidates))
@@ -749,14 +819,14 @@ def _published_ports(service: dict) -> list[int]:
     ]
 
 
-def _exposed_ports(service: dict) -> list[int]:
-    ports = []
+def _exposed_ports(service: dict) -> Iterator[int]:
     for entry in service.get("expose") or []:
         numbers, _, protocol = str(entry).partition("/")
         if protocol in ("", "tcp"):
-            first, _, last = numbers.partition("-")
-            ports += range(int(first), int(last or first) + 1)
-    return ports
+            # A variable without a value leaves nothing, and Compose accepts any number here.
+            if found := re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{0,5}))?", numbers):
+                first, last = found[1], found[2] or found[1]
+                yield from range(int(first), min(int(last), 65535) + 1)
 
 
 # --- Proxy ------------------------------------------------------------------
@@ -773,6 +843,7 @@ def add_proxy(
     entry: tuple[str, int],
     port: int,
     places: dict[str, tuple[str, int]] | None = None,
+    only_browser: bool = False,
 ) -> dict:
     """Return the compose file with our proxy added: the only way in, and no way out.
 
@@ -781,6 +852,8 @@ def add_proxy(
 
     `user` is the "uid:gid" of the person who runs unlatched. The recordings hold working
     sessions, so the proxy writes them as that person into a folder nobody else can open.
+
+    With `only_browser`, nobody but the automatic browser can use the app, until `let_people_in`.
     """
     labels = {LABEL: run_id}
     service, service_port = entry
@@ -813,6 +886,7 @@ def add_proxy(
         "environment": {
             "UNLATCHED_UPSTREAM": f"{service}:{service_port}",
             "UNLATCHED_PLACES": _escape(json.dumps(places or {})),
+            "UNLATCHED_ONLY_BROWSER": "1" if only_browser else "",
             "UNLATCHED_CANARY": canary,
             "UNLATCHED_RECORDING": f"/unlatched/recordings/{RECORDING_NAME}",
         },
@@ -830,7 +904,7 @@ def add_proxy(
     return {
         **compose,
         "services": {**compose["services"], PROXY_SERVICE: proxy},
-        "networks": {**compose["networks"], OUTSIDE_NETWORK: {"labels": labels}},
+        "networks": {**compose["networks"], OUTSIDE_NETWORK: {**PORT_NETWORK, "labels": labels}},
     }
 
 
@@ -882,6 +956,8 @@ def add_limits(compose: dict, memory: int) -> dict:
             # A request can still make the proxy use a lot of memory, for example a packed upload.
             "mem_limit": min(PROXY_MEMORY, most) if name == PROXY_SERVICE else most,
             "pids_limit": 8192,  # programs and threads together
+            # If the memory is full, Linux stops these first, and not the programs of the user.
+            "oom_score_adj": 1000,
             "logging": {"driver": "json-file", "options": {"max-size": "50m"}},
         }
     return {**compose, "services": services}
