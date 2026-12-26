@@ -369,6 +369,7 @@ def test_the_last_messages_need_no_answer_from_the_app(monkeypatch):
     assert "localhost:3000" in parts.https()
     parts.replayer.limit.stop("the proxy stopped")
     parts.replayer.limit.error = SandboxError("gone")
+    monkeypatch.undo()
     assert parts.link("localhost:3000") == "https://localhost:3000"
 
 
