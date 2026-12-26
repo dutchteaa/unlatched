@@ -78,6 +78,8 @@ HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file", "b
 # These have logins or keys in them. The same goes for `.docker/config.json`.
 PRIVATE_NAMES = {".ssh", ".gnupg", ".aws", ".kube", ".git", ".netrc", ".pgpass", ".npmrc"}
 PRIVATE_NAMES |= {".pypirc", ".git-credentials"}
+# Always a file, and an empty volume is a folder. Docker refuses to put that in the place of a file.
+TIME_ZONE = ("/etc/localtime", "/etc/timezone")
 HOST_POWER_KEYS = ("privileged", "cap_add", "devices", "device_cgroup_rules", "use_api_socket")
 HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
 
@@ -526,6 +528,10 @@ class _Mounts:
             problem = self._why_not_copy(Path(source))
             if problem is None:
                 return self._copy(service, Path(source).resolve(), mount)
+            if os.path.normpath(_unescape(target)) in TIME_ZONE:
+                what = f"{_unescape(target)} is left out, so the app can use another time zone"
+                self._note(service, "volumes", what)
+                return None
             what = f"{source} is not mounted ({problem}), {_unescape(target)} starts empty"
             self._note(service, "volumes", what, warning=True)
         else:

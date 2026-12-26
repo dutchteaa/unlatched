@@ -733,6 +733,31 @@ def test_a_file_outside_the_folder_is_not_copied(build, tmp_path):
     assert_replaced_by_an_empty_volume(build({"volumes": [bind(tmp_path / "private.conf")]}))
 
 
+@pytest.mark.parametrize("target", ["/etc/localtime", "/etc/timezone", "/etc//localtime"])
+def test_the_time_zone_of_this_computer_is_left_out(build, tmp_path, target):
+    # An empty volume is a folder. In the image this is a file, and then Docker refuses to start it.
+    for source in ("/etc/localtime", tmp_path / "missing"):
+        sandbox = build({"volumes": [bind(source, target), bind(tmp_path, "/data")]})
+        [mount] = web(sandbox)["volumes"]
+        assert (mount["target"], sandbox.copies) == ("/data", [])
+        [left_out, other] = [c for c in sandbox.changes if c.key == "volumes"]
+        assert "/data starts empty" in other.what and other.warning
+        assert target in left_out.what and "empty" not in left_out.what
+        assert "time zone" in left_out.what
+
+
+def test_only_the_place_of_the_time_zone_is_left_out(build):
+    # The name on this computer says nothing about what the image has in that place.
+    sandbox = build({"volumes": [bind("/etc/localtime", "/data")]})
+    assert_replaced_by_an_empty_volume(sandbox)
+
+
+def test_a_time_zone_that_belongs_to_the_project_is_still_copied(build, folder):
+    (folder / "localtime").write_text("x")
+    sandbox = build({"volumes": [bind(folder / "localtime", "/etc/localtime")]})
+    assert len(sandbox.copies) == len(web(sandbox)["volumes"]) == 1
+
+
 def test_a_folder_is_not_mounted(build, folder):
     (folder / "photos").mkdir()
     sandbox = build({"volumes": [bind(folder / "photos")]})
