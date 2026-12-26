@@ -1115,8 +1115,10 @@ def check_after_logout(
 
 
 def _has_our_text(page: Private, answer: Answer, canary: str) -> bool:
-    """Tell if our text is on this page, and not because it repeats the address."""
-    return bool(canary) and canary not in unquote(page.exchange.path) and contains(answer, canary)
+    """Tell if our text is on this page, and not because it repeats the address or a cookie."""
+    sent = [page.exchange.path, *page.session.cookies.values()]
+    repeats = any(canary in unquote(text) for text in sent)
+    return bool(canary) and not repeats and contains(answer, canary)
 
 
 def _is_for_visitors(replayer: Replayer, page: Private) -> bool:

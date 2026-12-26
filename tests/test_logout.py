@@ -69,6 +69,23 @@ def test_a_page_that_changed_can_still_be_open(web, stranger):
     assert (result.tested, result.unanswered) == (1, 1)
 
 
+def test_our_text_in_a_cookie_does_not_prove_that_the_session_still_works(web):
+    # The app keeps the last search in the browser, and shows it on its login page.
+    ended = []
+
+    def page(request):
+        cookies = request.headers.get("Cookie", "")
+        if "session=s1" in cookies and not ended:
+            return "mine"
+        return f"<p>Log in</p><p>You looked for {CANARY}</p>" if "last=" in cookies else "Log in"
+
+    web.pages, web.default = {}, page
+    first = check(web, [get("/a", ("Cookie", f"session=s1; last={CANARY}"))])
+    ended.append(True)
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert first.private and result.still_open == []
+
+
 def test_pages_that_all_changed_do_not_prove_that_the_session_ended(web):
     change = lambda: web.pages.update({"/a": private("other"), "/b": private("news")})  # noqa: E731
     result = run(web, [logout()], change)
