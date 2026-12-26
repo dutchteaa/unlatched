@@ -15,11 +15,12 @@ import pytest
 
 from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER, request_value
 from unlatched.classify import Answer, Verdict
-from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, Phase
+from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, NotOurNotes, Phase
 from unlatched.replay import (
     PROXY_STOPPED,
     Replayer,
     Session,
+    TimeLimit,
     check_after_logout,
     check_listings,
     check_logged_out,
@@ -657,6 +658,25 @@ def test_a_page_behind_a_redirect_that_we_can_not_judge_is_not_called_protected(
     web.default = lambda r: (404, {}, "") if CANARY in r.path else (429, {}, "")
     web.pages = {"/a/1": moved("/step"), "/step": moved(where), where: f"mine {CANARY}"}
     assert verdicts(check(web, [get("/a/1", COOKIE)])) == {"/a/1": Verdict.SKIPPED}
+
+
+# --- An error in the middle -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (NotOurNotes("not a normal file"), "notes of our own proxy or DNS server were changed"),
+        (SandboxError("no such container"), "Docker gave an error"),
+    ],
+)
+def test_an_error_keeps_the_results_and_says_why_it_stopped(error, reason):
+    limit = TimeLimit()
+    with limit.keep_results():
+        raise error
+    assert limit.error is error
+    assert len(limit.not_complete) == 1
+    assert reason in limit.stopped
 
 
 # --- Check 2 ----------------------------------------------------------------

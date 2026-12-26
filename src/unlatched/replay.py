@@ -32,7 +32,14 @@ from unlatched.classify import (
 )
 from unlatched.compose import local_address, local_host
 from unlatched.login_headers import Headers, from_this_computer, usable, who_is_asking
-from unlatched.record import BEFORE_LOGIN, Exchange, Phase, RecordingError, split_address
+from unlatched.record import (
+    BEFORE_LOGIN,
+    Exchange,
+    NotOurNotes,
+    Phase,
+    RecordingError,
+    split_address,
+)
 from unlatched.sandbox import SandboxError
 from unlatched.well_known import ADDRESSES, Kind, what_it_shows
 
@@ -130,6 +137,9 @@ class TimeLimit:
             yield
         except RecordingError as error:
             self.stop("the app sent or got too many requests to keep them all")
+            self.error = error
+        except NotOurNotes as error:
+            self.stop("the notes of our own proxy or DNS server were changed")
             self.error = error
         except SandboxError as error:
             if not self.stopped:  # `Replayer` already gave the reason
