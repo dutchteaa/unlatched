@@ -104,6 +104,14 @@ def test_an_image_from_a_registry_with_a_name_is_downloaded(monkeypatch, hosts, 
     assert commands[-1] == ["docker", "pull", image]
 
 
+def test_text_of_an_app_can_always_be_shown():
+    # Half a character stops the program, and the others change the order of a line.
+    text = "caf\u00e9 \ud83d \u202eabc\u202c \u2066x\u2069\u200f \x1b[2J\tone\r\ntwo \U0001f600"
+    shown = sandbox.printable(text)
+    assert shown == "caf\u00e9  abc x [2J\tone\ntwo \U0001f600"
+    assert shown.encode()
+
+
 def test_a_command_that_we_advise_is_always_one_command(monkeypatch, tmp_path):
     # People paste it, and the name of the image comes from the compose file.
     monkeypatch.setattr(sandbox, "has_image", lambda image: False)

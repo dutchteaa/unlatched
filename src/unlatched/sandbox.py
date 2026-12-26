@@ -949,8 +949,13 @@ def crashed_services(run_id: str) -> list[str]:
 
 
 def printable(text: str) -> str:
-    """Leave out control characters. In text from an app, they could change the user's terminal."""
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
+    """Leave out control characters. In text from an app, they could change the user's terminal.
+
+    Also half a character, because printing that is an error, and what turns a line around.
+    """
+    control, half = r"\x00-\x08\x0b-\x1f\x7f-\x9f", r"\ud800-\udfff"
+    turns = r"\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
+    return re.sub(f"[{control}{half}{turns}]", "", text)
 
 
 def app_containers(run_id: str) -> list[tuple[str, str]]:
