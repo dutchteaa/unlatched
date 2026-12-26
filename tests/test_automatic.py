@@ -457,6 +457,7 @@ ONLY_ENGLISH = {
     "SETUP": r"\b(set ?up|install(ation|er)?|wizard|first run|onboarding)\b",
     "GO_AWAY": r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close"
     r"|dismiss)\b",
+    "RESTORES": r"restor|recover|migrat|\b(import|upload)\b",
     "NOT_SEND": r"cancel|back|show|hide|forgot|help|language|theme",
     "CODE": r"secret|token|code",
     "MAILED_CODE": r"(?<![a-z])(otp|pin)(?![a-z])|\bdigits?\b",
@@ -4871,6 +4872,7 @@ def test_a_sign_up_waits_until_the_app_wants_to_look_at_it():
     visitor.lines = list
     visitor.fill_and_send = lambda root: visitor.fill(root, "guest") or visitor.send(root)
     visitor.is_sign_up, visitor.time_left = (lambda: False), (lambda: True)
+    visitor.starts_setup = lambda: False
     visitor.find = lambda *_, **__: None
     visitor.let_in = lambda **_: visitor.got_in()
     visitor.gets_in = True
@@ -5060,7 +5062,7 @@ class SignUps(LoginPage):
         self.go_to_sign_up = lambda: True
         self.look = lambda _: ("/signup", f"Message {len(self.sent_logins)}")
         self.lines = list
-        self.is_sign_up = lambda: True
+        self.is_sign_up, self.starts_setup = (lambda: True), (lambda: False)
         self.wait_for_restart = lambda: None
         self.find = lambda *_, **__: None
         self.log_in = lambda *_: self.logins_tried.append(1)
@@ -5413,6 +5415,16 @@ def test_leaks_in_an_app_with_one_address_are_found():
 def test_an_app_that_needs_a_setup_first_is_tested_completely():
     person = FakePerson(interactive=False)
     report = run_app(APPS / "setup" / "docker-compose.yml", person)
+    assert "created an account" in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert report.findings == []
+
+
+@pytest.mark.docker
+def test_an_app_made_of_web_components_is_tested_completely():
+    person = FakePerson(interactive=False)
+    report = run_app(APPS / "parts" / "docker-compose.yml", person)
     assert "created an account" in person.screen
     assert report.canary_seen
     assert "the old session stopped working" in report.logout
@@ -5950,6 +5962,301 @@ def test_a_page_that_goes_around_our_proxy_is_not_a_clean_result(tmp_path):
     assert report.not_reached == ["http://notes:8000/open/notes"]
     assert report.incomplete
     assert "http://notes:8000/open/notes" in to_text(report)
+
+
+# One page in the real browser, without an app or a network. Then we do some steps, and look at what
+# those leave in `result`.
+ON_PAGE = """
+import json, sys, time
+sys.path.insert(0, "/unlatched")
+import browser
+from playwright.sync_api import sync_playwright
+
+config, html, steps = json.loads(sys.stdin.read())
+sent = []
+
+def app(route):
+    request = route.request
+    if request.method == "POST":
+        sent.append([request.url.rpartition("/")[2], request.post_data])
+    route.fulfill(content_type="text/html", body=html)
+
+with sync_playwright() as playwright:
+    visitor = browser.Visitor(playwright.chromium.launch(args=browser.ARGUMENTS), config)
+    visitor.context.route("**/*", app)
+    visitor.deadline = time.monotonic() + 60
+    visitor.open("/")
+    page, body = visitor.page, visitor.page.locator("body")
+    result = {}
+    exec(steps)
+    print(json.dumps(result))
+"""
+
+
+def on_page(html, steps):
+    config = {
+        **{"address": "127.0.0.1:1", "places": [], "container_ports": {}, "canary": CANARY},
+        **{"password": "Secret-1", "given_logins": [], "common_logins": [], "only_given": False},
+        **{"network": "172.20.0.0/16", "not_recorded": ""},
+    }
+    done = subprocess.run(
+        [
+            *("docker", "run", "--rm", "--interactive", "--network", "none"),
+            *("--volume", f"{automatic.SCRIPT}:/unlatched/browser.py:ro"),
+            *("--volume", f"{download_packages()}:/unlatched/packages:ro"),
+            *("--env", "PYTHONPATH=/unlatched/packages", "--env", "PYTHONDONTWRITEBYTECODE=1"),
+            *(automatic.IMAGE, "python3", "-c", ON_PAGE),
+        ],
+        input=json.dumps([config, html, steps]),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+# Web components. The words of the first two are on the page around them, and those of <x-delete>
+# are only inside.
+COMPONENTS = """<script>
+const part = (name, html) => customElements.define(name, class extends HTMLElement {
+  constructor() { super(); this.attachShadow({mode: "open"}).innerHTML = html }
+});
+part("x-button", "<style>b { color: red }</style><button><slot></slot></button>");
+part("x-field", "<label><slot></slot> <input></label>");
+part("x-delete", "<b>Delete</b>");
+part("x-page", "<h1>My lists</h1><p hidden>Nobody sees this</p><div><slot></slot></div>");
+part("x-row", "<x-field>Item</x-field><x-button>Add</x-button>");
+part("x-danger", "<x-field>Item</x-field><x-button>Delete list</x-button>");
+part("x-error", "<p role=alert>That name is taken</p>");
+const pressed = [];
+addEventListener("click", event => {
+  const button = event.composedPath().find(e => e.localName === "button");
+  if (button) pressed.push(button.getRootNode().host?.innerText || button.id || "?");
+});
+addEventListener("keydown", event => pressed.push(event.key));
+</script>"""
+FORM = "<form onsubmit='return false'><input name=title>{}</form>"
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("buttons", "pressed"),
+    [
+        ("<x-button>Delete account</x-button>", []),
+        ("<x-button>Delete account</x-button><x-button>Save</x-button>", ["Save"]),
+        ("<button id=inside><x-delete></x-delete></button>", []),
+        ("<x-button><i class='bi bi-trash'></i></x-button>", []),
+        ("<x-button label=Delete></x-button>", []),
+        ("<button id=icon><x-icon icon='mdi:trash-can'></x-icon></button>", []),
+        # Without any words or clue, it is still the button of our form.
+        ("<x-button id=plain></x-button>", ["?"]),
+    ],
+)
+def test_the_words_on_a_web_component_are_read_before_we_press_it(buttons, pressed):
+    steps = """
+visitor.fill(page.locator("form"), "a text")
+visitor.send(page.locator("form"))
+result["pressed"] = page.evaluate("pressed")
+visitor.open("/?again")
+visitor.find_log_out(nameless=True)
+result["to log out"] = page.evaluate("pressed")
+"""
+    found = on_page(COMPONENTS + FORM.format(buttons), steps)
+    assert found["pressed"] == pressed
+    assert "Delete" not in str(found["to log out"])
+
+
+@pytest.mark.docker
+def test_the_words_and_fields_of_web_components_are_read():
+    page = "<x-page><x-field>Email</x-field><x-button>Create my home</x-button></x-page>"
+    steps = """
+result["text"] = visitor.look(page)[1]
+result["lines"] = visitor.lines()
+result["errors"] = page.evaluate(browser.READ_ERRORS, True)
+result["buttons"] = [info["label"] for info, _ in visitor.controls()]
+result["fields"] = [info["label"] for info, _ in visitor.fields()]
+result["said"] = visitor.label(page.locator("button"))
+"""
+    assert on_page(COMPONENTS + page + "<x-error></x-error>", steps) == {
+        "text": "My lists Email Create my home That name is taken",
+        "lines": ["My lists", "Email Create my home", "That name is taken"],
+        "errors": ["That name is taken"],
+        "buttons": ["Create my home"],
+        "fields": ["Email"],
+        "said": "Create my home",
+    }
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("title", "page", "pressed"),
+    [
+        ("Setup", "<button type=button id=go>Get started</button>", ["go"]),
+        ("Setup", "<button type=button id=go>Create my home</button>", ["go"]),
+        (
+            "Setup",
+            "<button id=copy>Import</button><button id=no>Reset</button><button id=go>Go</button>",
+            ["go"],
+        ),
+        # Nothing here that surely goes on to a new account.
+        ("Setup", "<button type=button>Upload a copy</button>", None),
+        ("Setup", "<button type=button>Restore</button><button type=button>Theme</button>", None),
+        ("Setup", "<button type=button>Delete all and start</button>", None),
+        ("Setup", "<a href=/other>Create my home</a>", None),
+        ("Setup", "<a href=/login>Log in</a><button type=button>Create a map</button>", None),
+        ("Setup", "<input type=password><button type=button id=go>Create</button>", ["go"]),
+        ("Setup", "<h1>Log in</h1><input type=password><button type=button>Go</button>", None),
+        # A normal page without a login. Nobody asks us to set it up.
+        ("My notes", "<button type=button>Create</button>", None),
+    ],
+)
+def test_a_setup_can_start_with_only_a_button(title, page, pressed):
+    steps = """
+result["starts"] = visitor.go_to_sign_up()
+if result["starts"]:
+    visitor.fill_and_send(body)
+result["pressed"] = page.evaluate("pressed")
+"""
+    found = on_page(f"<title>{title}</title>{COMPONENTS}{page}", steps)
+    assert found == {"starts": pressed is not None, "pressed": pressed or []}
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("page", "after", "says"),
+    [
+        # A message without any sign that it is an error, next to labels that do have one.
+        (
+            "<label class=is-invalid>Email <b>(required)</b><input></label><p id=said></p>",
+            "said.textContent = 'Your address is not allowed'",
+            ["Your address is not allowed"],
+        ),
+        # A real error goes before other new texts.
+        (
+            "<p id=said></p><p id=other></p>",
+            "other.textContent = 'Version 2'; said.role = 'alert'; said.textContent = 'Too short'",
+            ["Too short"],
+        ),
+        # The second time, the same error is not new. But it is still the reason.
+        ("<p role=alert>Too short</p>", "", ["Too short"]),
+        ("<form><input required></form>", "", ["Please fill out this field."]),
+    ],
+)
+def test_the_help_file_gets_the_message_and_not_the_labels(page, after, says):
+    steps = f"""
+notes = []
+visitor.note, visitor.noting = lambda **step: notes.append(step), True
+before, visitor.sent = visitor.lines(), []
+page.evaluate({after!r})
+visitor.note_answer("Send", before)
+result["says"] = notes[0]["says"]
+"""
+    assert on_page(page, steps) == {"says": says}
+
+
+TOUR = """<ul id=list></ul><input id=item><button id=add>Add</button>
+<button id=page>Close</button><div role=dialog style="position: fixed; inset: 0; background: #eee">
+{}</div><script>
+add.onclick = () => fetch("/add", {{method: "POST", body: item.value}});
+for (const button of document.querySelectorAll("[role=dialog] button"))
+  button.onclick = () => button.parentElement.remove();
+</script>"""
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("dialog", "pressed", "saved"),
+    [
+        ("Welcome to your list! <button id=x aria-label='Close tour'>x</button>", "x", True),
+        ("Here you add things. <button id=n>Next</button><button id=s>Skip</button>", "s", True),
+        # This asks something, or does something. It is no introduction.
+        ("Your name? <input name=who><button id=x>Close</button>", None, False),
+        ("Your trial is over. <button id=x>Close account</button>", None, False),
+        # Some apps show a whole page in a dialog, and this is what you can do there.
+        ("Your lists <button id=n>New list</button><button id=x>Close</button>", None, False),
+        ("Files <input type=file hidden><button id=x>Close</button>", None, False),
+    ],
+)
+def test_an_introduction_on_top_of_a_page_is_closed(dialog, pressed, saved):
+    steps = """
+sent.clear()
+visitor.open = lambda address: None  # it opens the page again when it is done
+visitor.close_tour()
+result["pressed"] = page.evaluate("pressed")
+visitor.use_loose_fields(page.url)
+result["saved"] = sent == [["add", visitor.canary]]
+"""
+    found = on_page(COMPONENTS + TOUR.format(dialog), steps)
+    assert found == {"pressed": [pressed] if pressed else [], "saved": saved}
+
+
+SIGN_UP_BY_SCRIPT = """<a href='#/join'>Create an account</a>
+<p id=said></p><input name=email><p id=more></p><button type=button id=go>Continue</button><script>
+let step = 0;
+go.onclick = () => {{ step += 1; said.textContent = "Message " + "x".repeat(step); {} }};
+</script>"""
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("script", "pressed"),
+    [
+        # The page refuses it and says so, but it sends nothing.
+        ("", 1),
+        # The next step has the same field, and wants something new in it.
+        ("const at = document.querySelector('input'); at.value = ''; step === 3 && at.remove()", 8),
+        # Or it has no field, and only something to read.
+        ("document.querySelector('input')?.remove(); if (step === 4) go.remove()", 4),
+        # It was sent, and the app can say something else now.
+        ("fetch('/join', {method: 'POST', body: 'x'}); if (step === 3) go.remove()", 3),
+    ],
+)
+def test_a_sign_up_that_only_the_page_refuses_is_not_repeated(script, pressed):
+    steps = """
+visitor.logged_in = lambda landed=None: False
+visitor.sign_up()
+result["pressed"] = page.evaluate("pressed.length")
+visitor.sign_up()  # this opens the page again, so it starts with 0
+result["later"] = page.evaluate("pressed.length")
+"""
+    found = on_page(COMPONENTS + SIGN_UP_BY_SCRIPT.format(script), steps)
+    assert found == {"pressed": pressed, "later": pressed if script else 0}
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("page", "loose", "pressed"),
+    [
+        ("<x-row></x-row>", [True], ["Add"]),
+        # Enter can do the same as the button next to the field.
+        ("<x-danger></x-danger>", [True], []),
+        ("<form><x-field>Item</x-field><button id=save>Save</button></form>", [False], []),
+    ],
+)
+def test_a_field_in_a_web_component_knows_what_is_around_it(page, loose, pressed):
+    steps = """
+result["loose"] = [browser.is_loose(info) for info, _ in visitor.fields()]
+visitor.open = lambda address: None  # it opens the page again when it is done
+visitor.use_loose_fields(page.url)
+result["pressed"] = page.evaluate("pressed")
+"""
+    assert on_page(COMPONENTS + page, steps) == {"loose": loose, "pressed": pressed}
+
+
+@pytest.mark.docker
+def test_a_long_page_with_web_components_is_read_quickly():
+    line = "<p><a href=/{0}><x-delete></x-delete> {0}</a><x-button>Open {0}</x-button></p>"
+    page = "<x-page>" + "".join(line.format(number) for number in range(1000)) + "</x-page>"
+    steps = """
+started = time.monotonic()
+result["controls"] = len(visitor.controls())
+visitor.look(page)
+result["seconds"] = time.monotonic() - started
+"""
+    found = on_page(COMPONENTS + page, steps)
+    assert found["controls"] == 2000
+    assert found["seconds"] < 5
 
 
 @pytest.mark.docker

@@ -187,6 +187,13 @@ SETUP = re.compile(
     r"|premi[èe]re (utilisation|connexion)|configuraci[óo]n inicial)\b",
     re.I,
 )
+# A setup can also put back what another copy of the app had. Then the logins of that one count.
+RESTORES = re.compile(
+    r"restor|recover|migrat|\b(import|upload)\b"
+    r"|terugzetten|importe(er|ren)|wiederherstell|importier|restaur(er|ar|aci)|r[ée]cup[ée]r|importar|"
+    + words(r"herstel(len)?|importer|migrer|migrar"),
+    re.I,
+)
 GO_AWAY = re.compile(
     r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|dismiss"
     r"|close(?!.{0,15}\b(account|sessions?)\b)"
@@ -332,10 +339,55 @@ CAPTCHA_FIELD = re.compile(
     re.I,
 )
 
+# Many apps are made of web components: parts of a page with a small page of their own inside, the
+# shadow root. A button in there can show words from outside it, and `innerText` has neither those
+# nor what is inside. So put the words of such parts together in the way a person sees them.
+TEXT_OF = """
+const roots = [document];
+for (const root of roots)  // this list grows on the way
+  for (const e of root.querySelectorAll('*')) if (e.shadowRoot) roots.push(e.shadowRoot);
+const deep = selector => roots.flatMap(root => [...root.querySelectorAll(selector)]);
+const outer = e => e.parentElement || e.getRootNode().host;
+// Everything that has such a part in it, or words from outside.
+const mixed = new Set();
+const mix = e => {
+  for (; e && !mixed.has(e); e = e.assignedSlot || outer(e)) mixed.add(e);
+};
+for (const root of roots.slice(1)) {
+  mix(root.host);
+  for (const slot of root.querySelectorAll('slot')) if (slot.assignedNodes().length) mix(slot);
+}
+const shown = e => e.shadowRoot ? [...e.shadowRoot.childNodes]
+  : e.localName === 'slot' && e.assignedNodes().length ? e.assignedNodes() : [...e.childNodes];
+const join = e => !mixed.has(e) ? e.innerText || '' : shown(e).map(part => {
+  if (part.nodeType === Node.TEXT_NODE)
+    return getComputedStyle(e).visibility === 'visible' ? part.data.replace(/\\s+/g, ' ') : '';
+  const display = part.nodeType === Node.ELEMENT_NODE ? getComputedStyle(part).display : 'none';
+  if (display === 'none') return '';
+  return /^(inline|contents)/.test(display) ? join(part) : `\\n${join(part)}\\n`;
+}).join('');
+const textOf = e => !mixed.has(e) ? e.innerText || ''
+  : join(e).replace(/\\s*\\n\\s*/g, '\\n').trim();
+const below = e => !mixed.has(e) ? [...e.querySelectorAll('*')]
+  : shown(e).filter(part => part.nodeType === Node.ELEMENT_NODE).flatMap(e => [e, ...below(e)]);
+// Such a part often has its name on the outside, as in <x-button label="Delete">.
+const outside = (e, ...names) => names.map(name => e.getRootNode().host?.getAttribute(name))
+  .filter(Boolean).join(' ');
+"""
+READ_TEXT = "e => {" + TEXT_OF + "return textOf(e); }"
+READ_LABEL = (
+    "e => {"
+    + TEXT_OF
+    + """
+  return (e.getAttribute('aria-label') || textOf(e) || e.value || e.title
+    || outside(e, 'aria-label', 'label', 'title')).trim();
+}"""
+)
 # Which form an element is in: null for none, and -1 for one that is hidden in a part of the page.
 FORM_OF = """
 const formOf = e => {
-  const form = e.form || e.closest('form');
+  let form = e.form;
+  for (let at = e; at && !form; at = at.getRootNode().host) form = at.closest('form');
   return form ? [...document.forms].indexOf(form) : null;
 };
 """
@@ -349,7 +401,7 @@ const visible = e => {
 # Links with the full address of an app that speaks HTTPS. Our proxy does that, and we use http.
 USE_HTTP = """
 for (const [name, elements] of [["href", "a[href]"], ["action", "form[action]:not([action=''])"]]) {
-  for (const e of document.querySelectorAll(elements)) {
+  for (const e of deep(elements)) {
     const address = URL.parse(e.getAttribute(name), document.baseURI);
     if (address && address.protocol === "https:" && hosts.includes(address.host)) {
       e.setAttribute(name, address.href.replace("https:", "http:"));
@@ -359,6 +411,7 @@ for (const [name, elements] of [["href", "a[href]"], ["action", "form[action]:no
 """
 READ_CONTROLS = (
     "(els, hosts) => {"
+    + TEXT_OF
     + USE_HTTP
     + FORM_OF
     + VISIBLE
@@ -370,25 +423,34 @@ READ_CONTROLS = (
   const nameOf = (e, text) => [...new Set([e.getAttribute('aria-label'), e.title,
     text.replace(/^([a-z_]{3,})(?=[A-Z])/, '$1 ')])].filter(Boolean).join(' ').trim().slice(0, 200);
   // Some menus are around their own links. When they are open, those words are not of the menu.
-  const ownText = e => els.filter(other => other !== e && e.contains(other))
-    .reduce((text, other) => text.replace(other.innerText, ''), e.innerText || '');
+  const ownText = e => {
+    const inside = new Set(below(e));
+    return els.filter(other => inside.has(other))
+      .reduce((text, other) => text.replace(textOf(other), ''), textOf(e));
+  };
   // Where it is in the page, without the numbers that an app makes up.
   const placeOf = e => e && e !== document.body
-    ? `${e.tagName}#${/\\d/.test(e.id) ? '' : e.id}<${placeOf(e.parentElement)}` : '';
+    ? `${e.tagName}#${/\\d/.test(e.id) ? '' : e.id}<${placeOf(outer(e))}` : '';
   return els.map((e, index) => {
-    const use = e.querySelector('use');
+    const parts = below(e), first = selector => parts.find(part => part.matches(selector));
+    const use = first('use');
     const useHref = use ? (use.getAttribute('href') || use.getAttribute('xlink:href') || '') : '';
     const formAction = e.type === 'submit' && e.form
       ? (URL.parse(e.form.getAttribute('action') || '', document.baseURI)?.pathname || '')
       : '';
-    const icons = [e, ...e.querySelectorAll('i, svg, span')].flatMap(iconNames);
+    const icons = [e, ...parts.filter(part => part.matches('i, svg, span'))]
+      .flatMap(iconNames);
+    // An icon can be such a part itself: <x-icon name="trash">.
+    const own = parts.filter(part => part.localName.includes('-'))
+      .flatMap(part => [part.getAttribute('icon'), part.getAttribute('name')]);
     const hint = [
-      e.querySelector('svg title')?.textContent,
-      e.querySelector('img[alt]')?.alt,
+      first('svg title')?.textContent,
+      first('img[alt]')?.alt,
       e.id, e.name, e.getAttribute('data-action'), e.getAttribute('data-testid'),
-      useHref.replace(/^#/, ''), ...icons, formAction,
+      useHref.replace(/^#/, ''), ...icons, ...own, outside(e, 'id', 'icon'), formAction,
     ].filter(Boolean).join(' ').replace(/[-_]+/g, ' ').trim().slice(0, 200);
-    const label = nameOf(e, e.innerText || e.value || '');
+    const label = nameOf(e, textOf(e) || e.value || '')
+      || outside(e, 'aria-label', 'label', 'title').trim().slice(0, 200);
     const menu = e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]');
     return {
       index, visible: visible(e) && !e.disabled, href: e.tagName === 'A' ? e.href : null,
@@ -400,8 +462,26 @@ READ_CONTROLS = (
   });
 }"""
 )
+# What is around a field in a shadow root, the closest first, as places in the list of all elements.
+# XPath can't look out of such a part. The form or dialog that it is in, if there is one, is `form`.
+AROUND = (
+    "(all, field) => {"
+    + TEXT_OF
+    + """
+  // A part with only this field in it is the field itself, such as <x-input>.
+  let at = field;
+  for (let root; (root = at.getRootNode()).host; at = root.host)
+    if (roots.filter(other => root === other || root.contains(other.host)).flatMap(
+      other => [...other.querySelectorAll('button, input, textarea, select, a')]).length > 1) break;
+  const near = [];
+  while ((at = outer(at)) && !at.matches('body, main')) near.push(at);
+  const form = near.find(e => e.matches('form, dialog, [role=dialog]'));
+  return {near: near.slice(0, 6).map(e => all.indexOf(e)), form: all.indexOf(form)};
+}"""
+)
 READ_FIELDS = (
     "(els, hosts) => {"
+    + TEXT_OF
     + USE_HTTP
     + FORM_OF
     + VISIBLE
@@ -417,12 +497,14 @@ READ_FIELDS = (
     search: e.type === 'search' || e.getAttribute('role') === 'searchbox' || e.name === 'q'
       || /"""
     + SEARCH
-    + """/i.test(e.placeholder || e.getAttribute('aria-placeholder') || ''),
+    + """/i.test(e.placeholder || e.getAttribute('aria-placeholder')
+        || outside(e, 'placeholder')),
     name: [e.name, e.id, e.placeholder, e.autocomplete, e.getAttribute('aria-label'),
       e.getAttribute('aria-placeholder'),
-      e.labels && e.labels[0] && e.labels[0].innerText].filter(Boolean).join(' '),
-    label: ((e.labels && e.labels[0] && e.labels[0].innerText) || e.getAttribute('aria-label')
-      || e.placeholder || e.name || '').trim(),
+      e.labels && e.labels[0] && textOf(e.labels[0]),
+      outside(e, 'name', 'id', 'label', 'aria-label', 'placeholder')].filter(Boolean).join(' '),
+    label: ((e.labels && e.labels[0] && textOf(e.labels[0])) || e.getAttribute('aria-label')
+      || e.placeholder || outside(e, 'label', 'aria-label', 'placeholder') || e.name || '').trim(),
     options: e.tagName === 'SELECT' ? [...e.options].map(o => o.value) : [],
   }));
 }"""
@@ -433,18 +515,26 @@ READ_FIELDS = (
 # re-rendered form has empty required fields too, and those would hide the real message.
 READ_ERRORS = (
     "(sent) => {"
+    + TEXT_OF
     + VISIBLE
     + """
-  const named = [...document.querySelectorAll(
-    "[role=alert], [aria-live=assertive], [class*=error i], [class*=invalid i], [class*=alert i]")];
+  const named = deep(
+    "[role=alert], [aria-live=assertive], [class*=error i], [class*=invalid i], [class*=alert i]");
   // Only the innermost ones, because a whole page can have such a name too.
   const texts = named.filter(e => visible(e) && !named.some(o => e !== o && e.contains(o)))
-    .map(e => e.innerText);
-  const wrong = sent ? [] : [...document.querySelectorAll("input, textarea, select")]
+    .map(textOf);
+  const wrong = sent ? [] : deep("input, textarea, select")
     .filter(e => visible(e) && !e.checkValidity()).map(e => e.validationMessage);
   return [...new Set([...texts, ...wrong].map(text => (text || '').trim()).filter(Boolean))];
 }"""
 )
+
+# Also a field in a web component. The page around it only knows the component.
+LEAVE_FIELD = """() => {
+  let at = document.activeElement;
+  while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+  at?.blur();
+}"""
 
 # Tell if a page has `upgrade-insecure-requests` in it. In a header, our proxy takes that out.
 READ_POLICY = """() => [
@@ -454,6 +544,7 @@ READ_POLICY = """() => [
 # Visible captcha widget on a sign-up page. We never try to solve one.
 HAS_CAPTCHA = (
     "() => {"
+    + TEXT_OF
     + VISIBLE
     + """
   const sel = [
@@ -461,7 +552,7 @@ HAS_CAPTCHA = (
     "iframe[src*=captcha i]", "iframe[src*=turnstile i]",
     "img[src*=captcha i]", "img[alt*=captcha i]",
   ].join(", ");
-  return [...document.querySelectorAll(sel)].some(e => visible(e));
+  return deep(sel).some(e => visible(e));
 }"""
 )
 
@@ -1073,7 +1164,7 @@ class Visitor:
 
     def lines(self) -> list[str]:
         with suppress(Exception):
-            return self.page.locator("body").inner_text(timeout=1000).splitlines()
+            return self.page.locator("body").evaluate(READ_TEXT, timeout=1000).splitlines()
         return []
 
     def note_answer(self, pressed: str, before: list[str], **step):
@@ -1081,16 +1172,17 @@ class Visitor:
         texts = []
         with suppress(Exception):
             texts = self.page.evaluate(READ_ERRORS, bool(self.sent))
-        # Without anything that looks like an error, it can be in whatever is new on the page.
-        texts = texts or [line for line in self.lines() if line.strip() and line not in before]
+        # Some pages call every field that is still empty "invalid", and then its label looks like
+        # an error. So what is new goes first, also if it doesn't look like one.
+        new = [line for line in self.lines() if line.strip() and line not in before]
+        known = {line.strip() for line in before}
+        errors = [t for t in texts if {line.strip() for line in t.splitlines()} - known - {""}]
+        texts = errors or new or texts
         self.note(pressed=pressed, sent=self.sent, says=[t[:200] for t in texts[:3]], **step)
 
     def label(self, control) -> str:
         with suppress(Exception):
-            script = (
-                "e => (e.getAttribute('aria-label') || e.innerText || e.value || e.title).trim()"
-            )
-            return control.evaluate(script, timeout=1000)[:200]
+            return control.evaluate(READ_LABEL, timeout=1000)[:200]
         return ""
 
     def controls(self, root=None):
@@ -1236,7 +1328,7 @@ class Visitor:
                             self.last_field = info, field
         # Some apps only check a field, or enable their button, after you leave it.
         with suppress(Exception):
-            self.page.evaluate("document.activeElement && document.activeElement.blur()")
+            self.page.evaluate(LEAVE_FIELD)
             self.page.wait_for_timeout(100)
         self.note_fields([info for info, _ in fields], done)
         return filled
@@ -1337,9 +1429,21 @@ class Visitor:
 
     def around(self, field):
         """Return the form or the dialog around a field, or otherwise what is right around it."""
+        if places := self.out_of_part(field):
+            every = self.page.locator("*")
+            return every.nth(places["form"] if places["form"] >= 0 else places["near"][0])
         near = "ancestor::*[self::form or self::dialog or @role='dialog'][1]"
         found = field.locator(f"xpath={near}")
         return found if found.count() else field.locator("xpath=..")
+
+    def out_of_part(self, field) -> dict | None:
+        """Tell what is around a field that is in a web component, or None for all other fields."""
+        with suppress(Exception):
+            if field.evaluate("e => !!e.getRootNode().host", timeout=1000) is True:
+                element = field.element_handle(timeout=1000)
+                places = self.page.locator("*").evaluate_all(AROUND, element)
+                return places if places["near"] else None
+        return None
 
     def send_button(self, root, outside: bool = False, sign_up: bool = False, clear: bool = False):
         """Find the best button. With `outside`, it is not in the form, so be more careful.
@@ -1347,9 +1451,11 @@ class Visitor:
         `clear`: its words have to say that it sends something, because "Menu" doesn't. The same for
         "Add" if that opens a menu.
         """
-        options = []
+        options, setup = [], self.in_setup()
         for info, control in self.controls(root):
             label = info["label"]
+            # In a setup, "Get started" goes on too.
+            goes_on = NEXT.search(label) or (setup and SIGN_UP.search(label))
             if not info["visible"] or is_dangerous(info) or OTHER_LOGIN.search(label):
                 continue
             # "Save and log out" can be the button of our form, but not one outside of it.
@@ -1363,14 +1469,16 @@ class Visitor:
                 continue  # this shows the password
             if outside and (LOG_IN.search(label) or label in self.old_labels):
                 continue
-            if clear and (info["menu"] or not (SEND.search(label) or NEXT.search(label))):
+            if clear and (info["menu"] or not (SEND.search(label) or goes_on)):
                 continue
-            if info["submit"] or SEND.search(label) or NEXT.search(label):
+            if info["submit"] or SEND.search(label) or goes_on:
                 # A link such as "Next step" is only used if there is no real button.
                 old = label in self.old_labels
                 # In a setup, other buttons add something optional and only "Next" moves on.
-                other = self.in_setup() and not NEXT.search(label)
-                rank = (bool(info["href"]), old, other, not info["submit"], not SEND.search(label))
+                other = setup and not NEXT.search(label)
+                last = setup and bool(RESTORES.search(label))
+                rank = (bool(info["href"]), old, last, other, not info["submit"])
+                rank = (*rank, not SEND.search(label))
                 # One form can have a button to log in and another one to sign up.
                 login = sign_up and bool(LOG_IN.search(label))
                 options.append((login, *rank, info["index"], control))
@@ -1710,7 +1818,7 @@ class Visitor:
 
     def look(self, page) -> tuple[str, str]:
         with suppress(Exception):
-            text = re.sub(r"[\d\s]+", " ", page.locator("body").inner_text())
+            text = re.sub(r"[\d\s]+", " ", page.locator("body").evaluate(READ_TEXT))
             return urlsplit(page.url).path, text
         return "", ""
 
@@ -2091,7 +2199,7 @@ class Visitor:
         return True
 
     tried_sign_up = False
-    answered = frozenset()  # sign-up forms that got an answer, but didn't let us in
+    answered = frozenset()  # sign-up forms that didn't let us in, and would say the same again
 
     def sign_up(self) -> bool:
         if not self.go_to_sign_up():
@@ -2107,6 +2215,9 @@ class Visitor:
             form = self.this_form()
             # The page can say something else now, but we would only send the same once more.
             if form in sent and self.passwords():
+                break
+            if form in sent and not self.wrote and self.is_filled_in():
+                answered.add(form)  # only the page itself looked at it, such as "Not a valid name"
                 break
             secret = secret or bool(self.passwords()) or self.asks_for_our_code()
             if self.has_captcha():
@@ -2133,12 +2244,12 @@ class Visitor:
             now = self.look(self.page), self.page.url
             if now == before or not self.time_left():
                 break
-            if self.passwords() == 1 and not self.is_sign_up():
+            if self.passwords() == 1 and not (self.is_sign_up() or self.starts_setup()):
                 break  # we have an account, and now the app wants us to log in
             more = self.find(SEND, avoid=NOT_SEND, icons=False)
             more = more or self.find(NEXT, avoid=NOT_SEND, icons=False)
             # In a setup, the button can be off until you choose something.
-            if not self.passwords() and not more and not self.is_sign_up():
+            if not (self.passwords() or more or self.is_sign_up() or self.starts_setup()):
                 break
             if self.find(LOG_OUT, visible=False):
                 break
@@ -2172,6 +2283,12 @@ class Visitor:
         fields = [info for info, _ in self.fields() if info["visible"] and not info["search"]]
         return self.page.url, *((info["kind"], info["name"]) for info in fields)
 
+    def is_filled_in(self) -> bool:
+        """Tell if there are text fields here, and each of them has something in it."""
+        kinds = ("text", "email", "tel", "url", "number", "textarea")
+        fields = [i for i, _ in self.fields() if i["visible"] and i["kind"] in kinds]
+        return bool(fields) and not any(info["empty"] for info in fields)
+
     def finish_setup(self):
         """Go through the setup that some apps show after the first login."""
         sent = set()
@@ -2192,7 +2309,7 @@ class Visitor:
 
     def go_to_sign_up(self) -> bool:
         self.open("/")
-        if self.is_sign_up():
+        if self.is_sign_up() or self.starts_setup():
             return True
         found = self.find(SIGN_UP, avoid=OTHER_LOGIN)
         if found and self.click(found[1]) and any(i["visible"] for i, _ in self.fields()):
@@ -2202,6 +2319,17 @@ class Visitor:
             if found and self.click(found[1]) and any(i["visible"] for i, _ in self.fields()):
                 return True
         return any(self.open(path) and self.is_sign_up() for path in SIGNUP_PATHS)
+
+    def starts_setup(self) -> bool:
+        """Tell if this is a page of a setup with only a button that goes on, such as "Get started".
+
+        Only for the page where the app itself sends every visitor. If we choose an address such as
+        /setup, many apps show their normal page there.
+        """
+        if not self.in_setup() or self.find(LOG_IN) or LOG_IN.search(self.look(self.page)[1]):
+            return False
+        button = self.send_button(self.page.locator("body"), outside=True, clear=True)
+        return bool(button) and not RESTORES.search(self.label(button))
 
     def is_sign_up(self) -> bool:
         if self.passwords() > 1 or self.asks_for_our_code():
@@ -2243,6 +2371,23 @@ class Visitor:
             found = self.find(GO_AWAY, avoid=NOT_AWAY, icons=False)
             if not found or not self.click(found[1]):
                 return
+
+    def close_tour(self):
+        """Close a dialog with only something to read, such as an introduction to this page.
+
+        Everything below only looks in an open dialog, so the page itself would stay unused. Only
+        a button in the dialog counts, because "Close" on the page can be for what it shows. Some
+        apps show a whole page in a dialog, so one with something to add or to fill in stays open.
+        """
+        dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
+        if not dialogs.count():
+            return
+        if any(info["visible"] or info["kind"] == "file" for info, _ in self.fields(dialogs.last)):
+            return
+        if any(adds_something(info) for info, _ in self.controls(dialogs.last)):
+            return
+        if found := self.find(GO_AWAY, dialogs.last, avoid=NOT_AWAY, icons=False):
+            self.click(found[1])
 
     def open_menus(self) -> list[str]:
         """Return the links to the main parts that are only in the page after we open a menu.
@@ -2357,6 +2502,7 @@ class Visitor:
 
     def create_things(self, address: str):
         """Fill in the forms on this page, and the ones behind buttons such as "New note"."""
+        self.close_tour()
         self.use_forms(address)
         self.use_loose_files(address)
         self.use_loose_texts(address)
@@ -2488,8 +2634,12 @@ class Visitor:
 
     def with_button(self, field):
         """Return the smallest part of the page with this field and a button to save it."""
-        for step in range(1, 7):
-            near = field.locator(f"xpath=ancestor::*[not(self::body or self::main)][{step}]")
+        if places := self.out_of_part(field):
+            around = [self.page.locator("*").nth(place) for place in places["near"]]
+        else:
+            up = "xpath=ancestor::*[not(self::body or self::main)]"
+            around = [field.locator(f"{up}[{step}]") for step in range(1, 7)]
+        for near in around:
             if not near.count():
                 return None
             if self.send_button(near, outside=True, clear=True):
