@@ -57,7 +57,7 @@ unlatched docker-compose.yml --keep
 
 Then run the `curl` command from the report, or open the address in a private window. For a login or a sign-up page, the report says what to fill in.
 
-Is there `<your-session-cookie>` or `<copy-from-your-browser>` in the command? Those are secrets, so unlatched leaves them out. Copy them from your own browser: press F12, open **Network** and click on a request of the app. Some apps want more than a cookie, and the command then has all the headers that the page needs.
+Is there `<your-session-cookie>` or `<copy-from-your-browser>` in the command? Those are secrets, so unlatched leaves them out. Copy them from your own browser: press F12, open **Network** and look for a request that has all the headers of the command. Some apps want more than a cookie, and the command then has all the headers that the page needs.
 
 Does the command have something like `Host: localhost:3000` in it? Then only use the command. That app has an address of its own, and it can send your browser to your real app instead of the test. If the command also has a header such as `Next-Url`, keep it: without it, the app doesn't show what we saw. If the report says "after a redirect", that command only shows the first step, and not the page behind it.
 

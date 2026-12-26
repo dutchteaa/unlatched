@@ -91,8 +91,8 @@ OLD_SESSION = (
 )
 
 COPY_HEADERS = (
-    "press F12 in your browser, open Network and click on a request of the app. Copy the whole "
-    "value of each header from there."
+    "press F12 in your browser, open Network and look for a request that has all these headers. "
+    "Copy the whole value of each one."
 )
 # In a report, `COPY_THIS` is only in the commands of these checks.
 FILL_IN = {

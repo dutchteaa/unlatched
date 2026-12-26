@@ -468,6 +468,8 @@ def test_a_command_has_all_headers_that_the_page_needs(write):
     cookie = "-H 'Cookie: <session-cookie-of-another-account>'"
     assert f"curl {URL}/notes/7 {headers} {cookie}" in text
     assert "with the other account" in " ".join(text.split())
+    # Not every request of an app has them.
+    assert "a request that has all these headers" in " ".join(text.split())
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
