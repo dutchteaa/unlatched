@@ -1040,6 +1040,25 @@ def test_the_advice_after_too_many_requests_is_about_that_limit():
         assert "limit" not in script + " ".join(person)
 
 
+def test_a_failed_download_says_which_variable_has_no_value(monkeypatch):
+    monkeypatch.setattr(sandbox, "has_image", lambda image: False)
+    failed = SimpleNamespace(returncode=1, stdout="", stderr="")
+    monkeypatch.setattr(sandbox, "_pull", lambda image, say: failed)
+
+    def why(image):
+        services = {"web": {"image": image}}
+        empty = {"me/app:": ["VERSION"]}
+        with pytest.raises(sandbox.SandboxError) as error:
+            run._get_ready(FakePerson(), {"services": services}, Options(manual=True), empty)
+        return str(error.value)
+
+    text = why("me/app:")
+    assert "me/app:" in text and "VERSION has no value" in text and "--env-file" in text
+    assert "docker compose build" not in text
+    # The version is there, so this one can be an image that the user has to build.
+    assert "docker compose build" in why("me/app:1") and "VERSION" not in why("me/app:1")
+
+
 def test_browser_download_message_says_4_gb(monkeypatch):
     monkeypatch.setattr(sandbox, "has_image", lambda image: False)
 

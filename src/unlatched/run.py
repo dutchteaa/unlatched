@@ -180,7 +180,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
     finished = False
     try:
         sandbox.create_run_dir(run_id)
-        _get_ready(person, compose, options)
+        _get_ready(person, compose, options, parsed.empty_in_image)
         started = time.time()
         person.show("Checking that Docker can isolate the app...")
         sandbox.check_isolation(run_id)
@@ -1150,7 +1150,12 @@ def _choose_entry(person: Person, project: dict, options: Options) -> tuple[str,
     return candidates[int(answer) - 1]
 
 
-def _get_ready(person: Person, compose: dict, options: Options) -> None:
+def _get_ready(
+    person: Person,
+    compose: dict,
+    options: Options,
+    empty_in_image: dict[str, list[str]] | None = None,  # see Parsed
+) -> None:
     images = [service["image"] for service in compose["services"].values()]
     if not options.manual:
         images.append(automatic.IMAGE)
@@ -1163,7 +1168,16 @@ def _get_ready(person: Person, compose: dict, options: Options) -> None:
         else:
             person.show(message)
 
-    sandbox.pull_images(images, tell=tell)
+    try:
+        sandbox.pull_images(images, tell=tell)
+    except sandbox.DownloadError as error:
+        if not (names := (empty_in_image or {}).get(error.image)):
+            raise
+        has = "has" if len(names) == 1 else "have"
+        raise SandboxError(
+            f"Could not download the image {error.image}. In your compose file, "
+            f"{' and '.join(names)} {has} no value there. {sandbox.HOW_TO_GIVE_VALUES}"
+        ) from None
     if not options.manual:
         automatic.download_packages()
 

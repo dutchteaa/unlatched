@@ -141,6 +141,12 @@ class SandboxError(Exception):
     """Docker can't do what we need. The message is shown to the user."""
 
 
+class DownloadError(SandboxError):
+    def __init__(self, image: str, hint: str):
+        super().__init__(f"Could not download the image {image}.{hint}")
+        self.image = image
+
+
 # --- Running docker ---------------------------------------------------------
 
 
@@ -348,7 +354,7 @@ def pull_images(images: list[str], tell: Callable[[str], None] | None = None) ->
                 if "@sha256:" in image
                 else " If you build it yourself, build it with `docker compose build` first."
             )
-            raise SandboxError(f"Could not download the image {image}.{hint}")
+            raise DownloadError(image, hint)
 
 
 def versions() -> str:
@@ -384,6 +390,8 @@ class Parsed:
     blank_variables: list[str] = field(default_factory=list)
     built: dict[str, BuiltImage] = field(default_factory=dict)
     home: str = ""  # what `~` was for Compose: a folder of ours, that is gone again
+    # Images, and the variables in their name that have no value.
+    empty_in_image: dict[str, list[str]] = field(default_factory=dict)
 
 
 def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
@@ -461,13 +469,24 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
                 f"These variables have no value: {', '.join(blank)}. {HOW_TO_GIVE_VALUES}\n{error}"
             ) from None
 
+        empty = [n for n, v in variables.items() if not (test_env.get(n) or v["DefaultValue"])]
+        empty_in_image = {}
+        if empty:
+            with contextlib.suppress(ComposeError):  # this is only for a better message
+                raw = config(copy, "--no-env-resolution", "--no-interpolate").get("services") or {}
+                for name, service in (project.get("services") or {}).items():
+                    written = str((raw.get(name) or {}).get("image") or "")
+                    names = [n for n in empty if re.search(rf"\$\{{?{re.escape(n)}\b", written)]
+                    if names:
+                        empty_in_image[str(service.get("image"))] = names
+
     if not project.get("services"):
         raise ComposeError("There are no services to start in this file.")
     if env_file:
         used = [Path(p) for paths in env_file_paths(project).values() for p in paths]
         _refuse_real_env_file(env_file, used)
     built = _resolve_built_images(project, path)
-    return Parsed(project, test_env, blank, built, env["HOME"])
+    return Parsed(project, test_env, blank, built, env["HOME"], empty_in_image)
 
 
 def _local_image(name: str) -> tuple[str, str] | None:

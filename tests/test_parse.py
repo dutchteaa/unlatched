@@ -106,6 +106,19 @@ def test_optional_variables_without_a_value_are_reported(write):
     assert parsed.blank_variables == ["OPT"]
 
 
+def test_images_with_an_empty_variable_in_their_name_are_known(write):
+    path = write(
+        "x-base: &base {image: 'example.com/me/app:${VERSION}'}\n"
+        "services: {web: *base, two: {image: 'app:1$SUFFIX'}, three: {image: 'app:${V:-3}'},"
+        " four: {image: 'app:4', environment: {A: '$VERSION'}}, five: {image: 'five:$GIVEN'}}"
+    )
+    images = {"example.com/me/app:": ["VERSION"], "app:1": ["SUFFIX"]}
+    assert parse_compose(path, write("GIVEN=5", "test.txt")).empty_in_image == images
+    # A line without a value in the file with test values is just as empty.
+    images["five:"] = ["GIVEN"]
+    assert parse_compose(path, write("GIVEN=", "test.txt")).empty_in_image == images
+
+
 def test_test_values_are_used(write):
     values = write("PASS=a b\nQUOTED='c$d'\n", "test-values.txt")
     path = write("services: {web: {image: a, environment: {A: '${PASS:?}'}}}")
