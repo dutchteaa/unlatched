@@ -57,7 +57,8 @@ NETWORK_SETTINGS = Path("/proc/sys/net/ipv4/conf")
 MAX_SECRET_SIZE = 1024  # bytes
 MAX_LOG_LINE = 2000  # characters
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-READING_MEMORY = 2 * 1024**3  # bytes. Compose needs less than 0.7 GB, with 256 processors
+READING_MEMORY = 2 * 1024**3  # bytes. `docker` and Compose need less than 0.3 GB each
+THREAD_STACK = 2 * 1024**2  # bytes. Also what C takes if there is no limit
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
 START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
@@ -210,15 +211,22 @@ def _limited_memory():
     With `&` and `*`, a small file can hold the same text thousands of times. This only counts
     memory that a program can really use. Go reserves many times more, for each processor.
     """
-    before = resource.getrlimit(resource.RLIMIT_DATA)
-    lowest = min(limit for limit in (READING_MEMORY, *before) if limit != resource.RLIM_INFINITY)
-    resource.setrlimit(resource.RLIMIT_DATA, (lowest, before[1]))
+    with _limit(resource.RLIMIT_DATA, READING_MEMORY):
+        try:
+            yield
+        except MemoryError:
+            raise ComposeError(TOO_MUCH_MEMORY) from None
+
+
+@contextlib.contextmanager
+def _limit(kind: int, most: int):
+    before = resource.getrlimit(kind)
+    lowest = min(limit for limit in (most, *before) if limit != resource.RLIM_INFINITY)
+    resource.setrlimit(kind, (lowest, before[1]))
     try:
         yield
-    except MemoryError:
-        raise ComposeError(TOO_MUCH_MEMORY) from None
     finally:
-        resource.setrlimit(resource.RLIMIT_DATA, before)
+        resource.setrlimit(kind, before)
 
 
 def check_docker() -> None:
@@ -409,7 +417,10 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
         def config(file: Path, *args: str) -> dict:
             command = ["docker", "compose", "--env-file", str(env_file or "/dev/null")]
             command += ["-f", str(file), "config", "--format", "json", *args]
-            result = _run(command, env=env)
+            # Each thread of `docker` takes a stack as large as `ulimit -s`, and all of it counts as
+            # memory. Only do this here, because Python with a small stack crashes on deep JSON.
+            with _limit(resource.RLIMIT_STACK, THREAD_STACK):
+                result = _run(command, env=env)
             if result.returncode:
                 if _compose_missing(result.stderr):
                     raise SandboxError(NO_COMPOSE)

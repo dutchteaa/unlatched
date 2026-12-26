@@ -491,8 +491,19 @@ def test_a_lot_of_text_from_compose_can_not_fill_our_own_memory(write, monkeypat
         parse_compose(write("services: {web: {image: a}}"))
 
 
-def test_the_largest_file_that_we_allow_stays_far_below_the_limit(write, monkeypatch):
-    # This many processors need the most memory: Go keeps some ready for each of them.
+@pytest.fixture
+def large_stacks():
+    """Give each thread of a new program 256 MB, as some people do with `ulimit -s`."""
+    before = resource.getrlimit(resource.RLIMIT_STACK)
+    large = 256 * 1024**2 if before[1] == resource.RLIM_INFINITY else before[1]
+    resource.setrlimit(resource.RLIMIT_STACK, (large, before[1]))
+    yield
+    resource.setrlimit(resource.RLIMIT_STACK, before)
+
+
+@pytest.mark.parametrize("services", [1, 620])
+def test_a_large_server_stays_far_below_the_limit(write, monkeypatch, large_stacks, services):
+    # This many processors need the most memory: Go starts more threads for them.
     monkeypatch.setattr(sandbox, "READING_MEMORY", sandbox.READING_MEMORY // 2)
     clean = sandbox._clean_environment
 
@@ -504,10 +515,10 @@ def test_the_largest_file_that_we_allow_stays_far_below_the_limit(write, monkeyp
     monkeypatch.setattr(sandbox, "_clean_environment", many_processors)
     settings = "".join(f"\n      NAME_{number}: 'value {number}'" for number in range(60))
     service = f"    image: a\n    environment:{settings}\n    volumes: ['./data:/data']"
-    services = "".join(f"\n  app{number}:\n{service}" for number in range(620))
-    path = write(f"services:{services}")
-    assert 900_000 < path.stat().st_size <= 1024 * 1024
-    assert len(parse_compose(path).project["services"]) == 620
+    path = write("services:" + "".join(f"\n  app{n}:\n{service}" for n in range(services)))
+    if services > 1:  # then it is the largest file that we allow
+        assert 900_000 < path.stat().st_size <= 1024 * 1024
+    assert len(parse_compose(path).project["services"]) == services
 
 
 def test_two_slashes_in_front_of_the_path_are_fine(write):

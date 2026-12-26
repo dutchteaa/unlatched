@@ -4,6 +4,7 @@ import contextlib
 import gzip
 import ipaddress
 import json
+import resource
 import sys
 import time
 from dataclasses import replace
@@ -803,3 +804,25 @@ def test_a_listing_is_found_fast_in_the_biggest_answer(start):
         started = time.perf_counter()
         is_listing(page(text))
         assert time.perf_counter() - started < 5, piece
+
+
+def test_only_docker_gets_a_small_stack(tmp_path, monkeypatch):
+    # Each thread of `docker` takes a whole stack, but Python crashes on deep JSON with a small one.
+    before, seen = resource.getrlimit(resource.RLIMIT_STACK), {}
+
+    class Output(str):
+        def replace(self, *_):
+            seen["reading"] = resource.getrlimit(resource.RLIMIT_STACK)
+            return "{}"
+
+    def docker(*_, **__):
+        seen["docker"] = resource.getrlimit(resource.RLIMIT_STACK)
+        return SimpleNamespace(returncode=0, stdout=Output(), stderr="")
+
+    monkeypatch.setattr(sandbox, "check_docker", lambda: None)
+    monkeypatch.setattr(sandbox, "_run", docker)
+    (tmp_path / "compose.yml").write_text("services: {web: {image: a}}")
+    with contextlib.suppress(sandbox.ComposeError, KeyError):  # this answer has no services
+        sandbox.parse_compose(tmp_path / "compose.yml")
+    assert seen == {"docker": (2 * 1024**2, before[1]), "reading": before}
+    assert resource.getrlimit(resource.RLIMIT_STACK) == before
