@@ -666,7 +666,9 @@ def check_logged_out(
                     ):
                         leave = for_visitors, known_secrets, leads_to
                         end = _follow(replayer, anonymous, headers, *leave)
-                        if end and end.ok:
+                        if says_nothing(end):
+                            anonymous = None
+                        elif end.ok:
                             shown = _shows_canary(replayer, end.path, headers, end, canary)
                             anonymous = {True: end, False: anonymous, None: None}[shown]
                     if anonymous and contains(anonymous, canary) and canary in unquote(path):
@@ -867,14 +869,14 @@ def _follow(
     known_secrets: set[str],
     leads_to: dict[str, tuple[int, str]],
 ) -> Answer | None:
-    """Return the page that a visitor ends up on after a redirect, if we may go there.
+    """Return the page that a visitor ends up on after a redirect, or the last redirect that we saw.
 
     Many apps keep files in another place, and send you there with a link that works for everyone.
     Stay inside this part of the app. A page that was opened before the login, such as the login
     page, is for visitors, so we don't have to look there.
 
     `leads_to` has what the browser got with a login. If a visitor is sent to another place halfway,
-    the app asks for a login there.
+    the app asks for a login there. The answer is None if we got none.
     """
     for _ in range(5):
         if answer is None or answer.status not in REDIRECTS:
@@ -884,14 +886,14 @@ def _follow(
         host = part or sent.get("host") or replayer.url.netloc.decode()
         path = _next_path(answer, host, path)
         if path is None or is_logout(path) or path.partition("?")[0] in for_visitors:
-            return None
+            return answer
         if any(secret in unquote(path) for secret in known_secrets):
-            return None
+            return answer
         answer = replayer.get((f"http://{part}" if part else "") + path, headers)
         if answer and answer.status in REDIRECTS:
             if leads_to.get(_page(answer.path), _leads_to(answer)) != _leads_to(answer):
-                return None
-    return None
+                return answer
+    return answer
 
 
 def _shows_canary(

@@ -854,6 +854,17 @@ def test_a_page_that_only_sends_us_on_with_a_login_is_not_followed(web):
     assert len(made_up) == 4  # with a login, without one, and two made-up names
 
 
+LOST = (502, {"Server": "mitmproxy 1.0"}, "server closed connection")  # the proxy got no answer
+
+
+@pytest.mark.parametrize("answer", [(503, {}, "busy"), (429, {}, ""), LOST])
+def test_an_error_behind_a_redirect_does_not_make_it_protected(web, answer):
+    web.pages = {"/a/1": moved("/blob/1"), "/blob/1": answer}
+    assert verdicts(check(web, [get("/a/1", COOKIE)])) == {"/a/1": Verdict.SKIPPED}
+    web.pages["/blob/1"] = (403, {}, "no")
+    assert verdicts(check(web, [get("/a/1", COOKIE)])) == {"/a/1": Verdict.PROTECTED}
+
+
 def test_a_redirect_that_never_ends_is_protected(web):
     web.pages = {"/a": moved("/b"), "/b": moved("/a")}
     assert verdicts(check(web, [get("/a", COOKIE)])) == {"/a": Verdict.PROTECTED}
