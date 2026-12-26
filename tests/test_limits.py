@@ -26,7 +26,7 @@ from unlatched.browser import Visitor
 from unlatched.classify import Answer, is_listing, same_page
 from unlatched.compare import Check
 from unlatched.compose import local_address
-from unlatched.record import LOGGED_IN, Phase, RecordingError
+from unlatched.record import LOGGED_IN, MORE_NAMES, Phase, RecordingError
 from unlatched.replay import (
     PROXY_STOPPED,
     TIME_IS_UP,
@@ -243,6 +243,25 @@ def test_the_browser_stops_when_the_time_of_the_run_is_up(tmp_path, monkeypatch)
             answer = browser.do(command)
             assert not answer["ok"] and answer["why"] == TIME_IS_UP
         assert limit.not_complete == [TIME_IS_UP] and removed
+
+
+@pytest.mark.parametrize("more", [True, False])
+def test_a_run_tells_that_there_were_more_names(whole_run, monkeypatch, more):
+    found = {"web": ["a.example.org"], **({MORE_NAMES: []} if more else {})}
+    monkeypatch.setattr(run, "load_lookups", lambda *_: found)
+    contacted = whole_run()[0].contacted
+    assert contacted.services == {"web": ["a.example.org"]}
+    assert contacted.more == more
+
+
+@pytest.mark.parametrize(("count", "more"), [(299, False), (300, True)])
+def test_a_run_tells_that_the_pages_asked_for_more_servers(whole_run, monkeypatch, count, more):
+    # `remember` in browser.py stops there, so a page could hide the real one behind made-up names.
+    names = {f"{number}.example.org" for number in range(count)}
+    monkeypatch.setattr(FakeBrowser, "contacted", names)
+    contacted = whole_run()[0].contacted
+    assert len(contacted.pages) == count
+    assert contacted.more == more
 
 
 def test_lookups_that_we_can_not_read_do_not_cost_the_report(whole_run, monkeypatch):

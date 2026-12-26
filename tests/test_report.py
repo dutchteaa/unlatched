@@ -703,6 +703,19 @@ def test_servers_that_the_app_tried_to_contact_are_not_a_finding(write):
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
+@pytest.mark.parametrize("services", [{}, {"web": ["a.example.com"]}])
+def test_a_list_of_servers_that_is_not_complete_says_so(write, services):
+    built = report([FINE], contacted=Contacted(services=services, pages=[], more=True))
+    text = " ".join(write(built).split())
+    assert "more names than we write down, so this list is not complete" in text
+    assert "looked up no names" not in text
+    assert json.loads(to_json(built))["more_contacted"] is True
+    complete = report([FINE], contacted=Contacted(services=services, pages=[]))
+    assert "not complete" not in write(complete)
+    assert json.loads(to_json(complete))["more_contacted"] is False
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_no_lookups_does_not_mean_that_the_app_contacts_nobody(write):
     text = " ".join(write(report([FINE])).split())
     assert "The app looked up no names during this test" in text

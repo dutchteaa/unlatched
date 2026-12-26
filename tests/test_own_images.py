@@ -299,6 +299,7 @@ def test_report_shows_readable_name_while_docker_only_gets_the_id(tmp_path, monk
         own=None,
         names=set(),
         contacted=None,
+        more_contacted=False,
         not_loaded=(),
         uploads_failed=False,
         pages_left=False,

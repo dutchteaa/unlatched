@@ -15,7 +15,7 @@ from typing import Protocol
 from unlatched import automatic, sandbox
 from unlatched.addon import HTTPS_HEADER
 from unlatched.automatic import AutomaticBrowser, SetupCode, StrangerCheck, find_setup_code
-from unlatched.browser import CAPTCHA, ONLY_ERRORS, VERIFY_EMAIL
+from unlatched.browser import CAPTCHA, MAX_PLACES, ONLY_ERRORS, VERIFY_EMAIL
 from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
 from unlatched.compose import (
@@ -46,6 +46,7 @@ from unlatched.record import (
     AFTER_LOGOUT,
     BEFORE_LOGIN,
     LOGGED_IN,
+    MORE_NAMES,
     SIGNING_IN,
     Contacted,
     Exchange,
@@ -507,7 +508,8 @@ class _Test:
             looked_up = {}
             with limit.keep_results():
                 looked_up = load_lookups(sandbox.lookups_file(self.run_id), self.run_id, self.names)
-            contacted = Contacted(looked_up, visitor.contacted)
+            more = looked_up.pop(MORE_NAMES, None) is not None or visitor.more_contacted
+            contacted = Contacted(looked_up, visitor.contacted, more)
             crashed = []
             with limit.keep_results():
                 crashed = self.explain_crashes()
@@ -722,6 +724,10 @@ class ByBrowser:
         return server_names(self.browser.contacted)
 
     @property
+    def more_contacted(self) -> bool:
+        return len(self.browser.contacted) >= MAX_PLACES
+
+    @property
     def not_loaded(self) -> set[str]:
         return self.browser.not_loaded
 
@@ -837,6 +843,7 @@ class ByHand:
 
     name = "you, in your own browser"
     contacted = None  # we can't see what someone's own browser loads from other servers
+    more_contacted = False
     not_loaded = not_reached = ()  # the same, but then they see it themselves
     own = None  # someone's own browser always uses the address of the sandbox
     names = ()  # we don't know what the user called their account

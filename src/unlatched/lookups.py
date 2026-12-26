@@ -38,7 +38,7 @@ def container_at(address: str) -> str:
 
 
 class Notes:
-    """Writes down every name once for each container."""
+    """Writes down every name once for each container, until the list is full."""
 
     def __init__(self, file, who=container_at):
         self.file, self.who, self.seen = file, who, set()
@@ -46,7 +46,9 @@ class Notes:
     def add(self, name: str, address: str) -> None:
         if (name, address) not in self.seen and len(self.seen) < MAX_NAMES:
             self.seen.add((name, address))
-            self.file.write(json.dumps({"name": name, "who": self.who(address)}) + "\n")
+            full = len(self.seen) == MAX_NAMES
+            entry = {"full": True} if full else {"name": name, "who": self.who(address)}
+            self.file.write(json.dumps(entry) + "\n")
             self.file.flush()
 
 

@@ -764,6 +764,8 @@ def _contacted(report: Report, shown: int | None = None) -> list[str]:
         return ", ".join(servers[:shown]) + (f" and {more} more" if more > 0 else "")
 
     lines = [f"{name}: {names(found)}" for name, found in report.contacted.services.items()]
+    if report.contacted.more:
+        lines.append("It looked up more names than we write down, so this list is not complete")
     lines = lines or ["The app looked up no names during this test"]
     if report.contacted.pages is None:
         lines.append("pages in your browser: not tested, only the automatic browser can see this")
@@ -1017,7 +1019,11 @@ def to_json(report: Report) -> str:
             "well_known_addresses": report.well_known_addresses,
             "session_ended": report.session_ended,
             "canary_seen": report.canary_seen,
-            "contacted": asdict(report.contacted),
+            "contacted": {
+                "services": report.contacted.services,
+                "pages": report.contacted.pages,
+            },
+            "more_contacted": report.contacted.more,
             "images": report.images,
             "pages": [asdict(page) for page in report.pages],
             "untested_ports": report.untested_ports,

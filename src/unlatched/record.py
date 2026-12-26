@@ -141,6 +141,7 @@ def what_is_missing(phase_name: str, exchanges: list[Exchange], canary: str) -> 
 
 # The automatic browser types addresses such as https://example.com in forms itself.
 TYPED_BY_US = "example.com"
+MORE_NAMES = ""  # in place of a service in the answer of `load_lookups`: its list was full
 
 
 @dataclass(frozen=True)
@@ -149,12 +150,14 @@ class Contacted:
 
     services: dict[str, list[str]]  # what each container looked up
     pages: list[str] | None  # what the pages load from, or None if we could not see that
+    more: bool = False  # True: there were more names than we write down
 
 
 def load_lookups(path: Path, run_id: str, own_names: set[str]) -> dict[str, list[str]]:
     """Return the names that each service looked up, without the names of the containers."""
     our_browser = f"unlatched-{run_id}-browser.unlatched-{run_id}_{APP_NETWORK}"
     found: dict[str, set[str]] = {}
+    full = False
     with _open_notes(path) as notes:
         lines = notes.readlines()
     for line in lines:
@@ -162,6 +165,9 @@ def load_lookups(path: Path, run_id: str, own_names: set[str]) -> dict[str, list
         if not line.endswith(b"\n"):
             continue
         entry = json.loads(line)
+        if entry.get("full"):
+            full = True
+            continue
         name = entry["name"].rstrip(".").lower()
         # `.arpa` asks for the name that belongs to an address, so it is not a server.
         if name in own_names or name.endswith(".arpa"):
@@ -175,7 +181,8 @@ def load_lookups(path: Path, run_id: str, own_names: set[str]) -> dict[str, list
         if service not in (PROXY_SERVICE, DNS_SERVICE):  # what we ask says nothing about the app
             found.setdefault(service, set()).add(name)
     services = {service: server_names(names) for service, names in sorted(found.items())}
-    return {service: names for service, names in services.items() if names}
+    services = {service: names for service, names in services.items() if names}
+    return {**services, MORE_NAMES: []} if full else services
 
 
 def server_names(names: Iterable[str]) -> list[str]:

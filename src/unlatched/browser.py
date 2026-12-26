@@ -17,6 +17,8 @@ from contextlib import suppress
 from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
+MAX_PLACES = 300  # that we remember of each kind, because a page can ask for endless ones
+
 
 def words(text: str) -> str:
     """Return a pattern for whole words, for all words that are not English.
@@ -676,8 +678,8 @@ class Visitor:
                 self.https_port = port or self.https_port
 
     def remember(self, places: set[str], place: str):
-        """Add this to a list for the report. A page can ask for endless and very long addresses."""
-        if len(places) < 300:
+        """Add this to a list for the report, but not all of a very long address."""
+        if len(places) < MAX_PLACES:
             places.add(place[:300])
 
     def remember_server(self, address: str):
