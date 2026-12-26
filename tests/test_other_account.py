@@ -69,6 +69,19 @@ def test_a_page_that_is_the_same_for_everyone_is_fine(web):
     assert result.tested == 1
 
 
+def test_a_part_of_a_page_is_asked_with_the_same_place_as_the_first_account_had(web):
+    # The second account was on another page, and with that address the app gives something else.
+    note = page(f"note {CANARY}", f"note {CANARY}")
+    here = "Next-Url", "/"
+    web.pages["/notes/7"] = lambda r: note(r) if r.headers.get("Next-Url") == "/" else (404, {}, "")
+    web.pages["/other"] = page("a", "b")
+    first = check(web, [get("/", ALICE_COOKIE), get("/notes/7", ALICE_COOKIE, here)])
+    second = [get("/", BOB_COOKIE), get("/other", BOB_COOKIE, ("Next-Url", "/other"))]
+    replayer = Replayer(web.url, SECRET, pause=0)
+    result = check_other_account(replayer, first, second, canary=CANARY)
+    assert verdicts(result) == {"/notes/7": Verdict.CONFIRMED}
+
+
 def test_an_error_page_with_the_name_from_the_address_is_fine(web):
     path = f"/me/{CANARY}/settings"
     web.pages[path] = page(f"settings of {CANARY}", (404, {}, f"<h1>me / {CANARY}</h1> not found"))

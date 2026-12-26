@@ -4,10 +4,10 @@ import base64
 import json
 
 import pytest
-from test_replay import CANARY, COOKIE, SECRET, App, check, get, private
+from test_replay import CANARY, COOKIE, FRAME, SECRET, App, check, get, needs, private
 
 from unlatched.record import AFTER_LOGOUT, Exchange, Phase
-from unlatched.replay import Replayer, Session, check_after_logout, token_expiry
+from unlatched.replay import NOT_THE_LOGIN, Replayer, Session, check_after_logout, token_expiry
 
 AFTER = Phase(AFTER_LOGOUT, None, 20.0)
 
@@ -140,6 +140,49 @@ def test_a_session_in_an_address_is_not_a_signed_link(web, parameter, cookie):
     first = check(web, [get(f"/blob/1?{parameter}", ("Cookie", f"session={cookie}"))])
     result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
     assert result.still_open == ["/blob/1"]
+
+
+def test_a_part_of_a_page_that_everyone_gets_says_nothing_about_the_session(web):
+    # Without a login we leave out the header, so the difference is not the login.
+    web.pages["/a"] = needs("Next-Url", FRAME)
+    first = check(web, [get("/b", COOKIE), get("/a", COOKIE, ("Next-Url", "/b"))])
+    web.pages["/b"] = 401, {}, ""
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert (result.still_open, result.tested) == ([], 1)
+
+
+@pytest.mark.parametrize(
+    ("page", "found"),
+    [
+        ("0: a frame without data", False),  # maybe this header is a login, but we can't tell
+        (f"0: my notes {CANARY}", True),  # everyone may have a frame, but not our notes
+    ],
+)
+def test_a_header_that_we_do_not_know_only_counts_if_our_text_is_there(web, page, found):
+    web.pages["/a"] = needs("X-Tree", page, (401, {}, ""))
+    first = check(web, [get("/a", COOKIE, ("X-Tree", "[b,[a]]"))])
+    assert [p.path for p in first.private] == ["/a"]
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert result.still_open == ["/a"] * found
+    assert found or result.not_tested == NOT_THE_LOGIN
+
+
+@pytest.mark.parametrize("name", ["X-Auth-Token", "X-Session-Id", "Api-Key", "X-Vault-Token"])
+def test_a_session_in_an_unusual_header_is_still_found(web, name):
+    web.pages["/a"] = needs(name, "mine", (401, {}, ""))
+    first = check(web, [get("/a", (name, "0123456789abcdef"), ("X-Tree", "[b]"))])
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert result.still_open == ["/a"]
+
+
+def test_a_session_in_a_cookie_is_found_on_a_page_that_needs_a_header_too(web):
+    web.pages["/a"] = needs("X-Tree", needs("Cookie", "mine"))
+    web.pages["/c"] = needs("Next-Url", needs("Cookie", "mine too"))
+    headers = COOKIE, ("Next-Url", "/b")
+    pages = [get("/b", COOKIE), get("/a", COOKIE, ("X-Tree", "[b]")), get("/c", *headers)]
+    first = check(web, pages)
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert result.still_open == ["/b", "/a", "/c"]
 
 
 def test_a_login_page_with_the_time_on_it_is_closed(web):

@@ -22,6 +22,7 @@ from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER, request_value
 from unlatched.classify import Answer, Verdict
 from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, NotOurNotes, Phase
 from unlatched.replay import (
+    ONLY_A_PART,
     PROXY_STOPPED,
     Replayer,
     Session,
@@ -643,6 +644,105 @@ def test_an_error_page_that_repeats_the_canary_is_not_a_leak(web):
     web.default = missing
     report = check(web, [get(f"/files/{CANARY}.txt", COOKIE)])
     assert verdicts(report) == {f"/files/{CANARY}.txt": Verdict.PROTECTED}
+
+
+# --- A page that needs more than a login -------------------------------------
+
+PART = "/tags?_part=abc"
+FRAME = 200, {"Content-Type": "text/x-component"}, "0: the frame of a page, without any data"
+HERE = ("Next-Url", "/dashboard")  # where the browser was when it asked for a part of a page
+
+
+def needs(name, page, otherwise=(307, {"Location": "/tags?_part=other"}, "")):
+    """A part of a page that the app only gives with this header, with or without a login."""
+
+    def app(request):
+        found = page if request.headers.get(name) else otherwise
+        return found(request) if callable(found) else found
+
+    return app
+
+
+def parts_of(web, page, *headers, path=PART):
+    web.pages |= {"/dashboard": "<script src=app.js>", path: page}
+    before = [get("/", ("Next-Url", "/signin"), started=1.0)]
+    return check(web, [get("/dashboard", COOKIE), get(path, COOKIE, *headers)], before)
+
+
+@pytest.mark.parametrize("here", ["/dashboard", "http://localhost:3000/dashboard"])
+def test_a_part_of_a_page_that_everyone_gets_is_not_called_protected(web, here):
+    report = parts_of(web, needs("Next-Url", FRAME), ("Next-Url", here))
+    assert verdicts(report)[PART] == Verdict.SKIPPED
+    assert [r.reason for r in report.results if r.path == PART] == [ONLY_A_PART]
+    assert PART not in [page.path for page in [*report.private, *report.protected]]
+
+
+def test_an_open_part_of_a_page_with_our_text_is_a_leak(web):
+    report = parts_of(web, needs("Next-Url", f"0: my notes {CANARY}"), HERE)
+    [found] = [r for r in report.results if r.path == PART]
+    assert found.verdict == Verdict.CONFIRMED
+    # Without this header, nobody can see it again.
+    assert "Next-Url: /dashboard" in found.reason
+
+
+def test_the_header_in_a_reason_is_what_we_sent(web):
+    here = "/my%20notes?tag=a%26b"
+    web.pages[here] = "x"
+    web.pages[PART] = needs("Next-Url", f"0: my notes {CANARY}")
+    report = check(web, [get(here, COOKIE), get(PART, COOKIE, ("Next-Url", here))])
+    [found] = [r for r in report.results if r.path == PART]
+    assert found.reason.endswith(f"Next-Url: {here}")
+
+
+def test_a_part_of_a_page_that_needs_the_login_is_protected(web):
+    report = parts_of(web, needs("Next-Url", private("0: my notes")), HERE)
+    assert verdicts(report)[PART] == Verdict.PROTECTED
+    # The other checks have to send this header too, or they only test if it is there.
+    assert HERE in next(page for page in report.protected if page.path == PART).headers
+
+
+def test_an_open_answer_that_does_not_need_the_header_stays_a_review(web):
+    report = parts_of(web, "all settings", HERE)
+    assert verdicts(report)[PART] == Verdict.REVIEW
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        ("X-Access", "0123456789abcdef"),
+        ("X-Access", "/unknown/0123456789abcdef"),
+        ("X-Access", "/dashboard?token=0123456789abcdef"),
+        ("X-Access", "/s/s3ss10n-0f-al1ce"),
+        ("X-Auth-Token", "/dashboard"),
+        ("X-Access", "https://example.com/dashboard"),
+    ],
+)
+def test_a_header_that_can_be_a_login_is_never_sent_without_one(web, header):
+    secret = "/s/s3ss10n-0f-al1ce"
+    web.pages |= {"/dashboard": "x", secret: "x"}
+    web.pages[PART] = needs(header[0], "0: mine", (401, {}, ""))
+    session = "Cookie", "session=s3ss10n-0f-al1ce"
+    pages = [get(path, session) for path in ("/dashboard", "/dashboard?token=1", secret)]
+    report = check(web, [*pages, get(PART, session, header)])
+    assert verdicts(report)[PART] == Verdict.PROTECTED
+    without = [headers for _, headers in web.seen if "cookie" not in headers]
+    assert without and not [h for h in without if header[0].lower() in h]
+
+
+def test_a_redirect_to_the_same_page_says_nothing_if_we_left_out_a_header(web):
+    tree = "X-Tree", "[dashboard,[tags]]"  # we don't know what this is, so we never send it
+    report = parts_of(web, needs("X-Tree", FRAME), tree)
+    assert verdicts(report)[PART] == Verdict.SKIPPED
+    # With a login that is not in a cookie, this is just what a visitor gets.
+    report = parts_of(web, needs("X-Auth-Token", FRAME), ("X-Auth-Token", "0123456789abcdef"))
+    assert verdicts(report)[PART] == Verdict.PROTECTED
+
+
+def test_a_redirect_to_the_same_page_is_protected_if_only_the_login_is_missing(web):
+    page = needs("Cookie", "mine", (302, {"Location": "?login=1"}, ""))
+    assert verdicts(parts_of(web, page))[PART] == Verdict.PROTECTED
+    # We left out another header too, but with only the login it works.
+    assert verdicts(parts_of(web, page, ("X-Tree", "[b]")))[PART] == Verdict.PROTECTED
 
 
 # --- An error page with the name of our project on it -------------------------
