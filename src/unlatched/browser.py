@@ -2006,13 +2006,28 @@ class Visitor:
     def in_setup(self) -> bool:
         if self.asks_for_our_code():
             return True
-        return bool(SETUP.search(f"{self.page.title()} {urlsplit(self.page.url).path}"))
+        url = urlsplit(self.page.url)
+        # In some apps, the address of a page is after the `#`. Otherwise that is a place on it.
+        page = url.fragment if url.fragment.startswith(("/", "!")) else ""
+        return bool(SETUP.search(f"{self.page.title()} {url.path} {page}"))
+
+    def this_form(self) -> tuple:
+        """Return the same for a form that we already saw, also if the text around it changed."""
+        fields = [info for info, _ in self.fields() if info["visible"] and not info["search"]]
+        return self.page.url, *((info["kind"], info["name"]) for info in fields)
 
     def finish_setup(self):
         """Go through the setup that some apps show after the first login."""
+        sent = set()
         for _ in range(8):
             if not self.in_setup():
                 return
+            # A step can have no fields. But a form that comes back is no setup, such as the one for
+            # a comment below a page about it.
+            form = self.this_form()
+            if form in sent and len(form) > 1:
+                return
+            sent.add(form)
             before = self.look(self.page), self.page.url
             root = self.form_with_password() if self.passwords() else self.page.locator("body")
             self.fill_and_send(root)

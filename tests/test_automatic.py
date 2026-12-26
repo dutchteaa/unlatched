@@ -1468,6 +1468,52 @@ def test_signing_up_is_tried_again_after_a_setup_page():
     assert steps == ["sign up", "wait", "sign up"]
 
 
+@pytest.mark.parametrize(
+    ("path", "title", "expected"),
+    [
+        ("/setup/database", "", True),
+        ("/", "Installation", True),
+        # Some apps have all their addresses after a `#`.
+        ("/app/#/wizard/start", "Lists", True),
+        ("/#!/install?step=2", "Lists", True),
+        ("/#/notes", "Lists", False),
+        # This is only a place on the page.
+        ("/help#setup", "Help", False),
+        ("/help#wizard/start", "Help", False),
+    ],
+)
+def test_a_setup_can_have_its_address_after_a_hash(path, title, expected):
+    assert page_with(path, title).in_setup() is expected
+
+
+@pytest.mark.parametrize("path", ["/docs/setup-guide", "/#/docs/setup-guide"])
+def test_a_page_about_a_setup_gets_our_form_only_once(path):
+    # Each time, our comment comes on the page, so it is never the same as before.
+    visitor, sent = page_with(path, fields=[field("comment", "textarea")]), []
+    visitor.look = lambda _: (path, "test " * len(sent))
+    visitor.page.locator = lambda _: "body"
+    visitor.fill_and_send = sent.append
+    visitor.finish_setup()
+    assert sent == ["body"]
+
+
+def test_every_step_of_a_setup_on_one_address_is_done():
+    steps = [[field("language", "select")], [], [], [field("server name")], [field("folder")]]
+    visitor, sent = page_with("/#/wizard"), []
+    visitor.fields = lambda root=None: [(info, None) for info in steps[len(sent)]]
+    visitor.look = lambda _: ("/", f"Step {len(sent)}")
+    visitor.page.locator = lambda _: "body"
+
+    def send(root):
+        sent.append(root)
+        if len(sent) == len(steps):
+            visitor.in_setup = lambda: False
+
+    visitor.fill_and_send = send
+    visitor.finish_setup()
+    assert len(sent) == len(steps)
+
+
 # --- A code for the setup ---------------------------------------------------
 
 
@@ -2320,6 +2366,7 @@ def page_with(path="/", title="", body="", fields=(), controls=()):
     visitor = object.__new__(browser.Visitor)
     visitor.base = "http://127.0.0.1:1"
     visitor.places = {visitor.base}
+    visitor.setup_code = ""
     visitor.page = SimpleNamespace(url=visitor.base + path, title=lambda: title, frames=[])
     visitor.fields = lambda root=None: [(info, None) for info in fields]
     visitor.controls = lambda root=None: [(info, None) for info in controls]
