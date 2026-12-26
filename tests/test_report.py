@@ -608,6 +608,27 @@ def test_a_secret_link_is_not_called_open_to_every_account():
     assert finding.verdict == Verdict.CONFIRMED
 
 
+CODE = "0b9f3c52-7c1e-4a53-9d5e-3f1f6f0f9a11"
+
+
+@pytest.mark.parametrize("path", ["/pictures/7", f"/pictures/{CODE}"])
+@pytest.mark.parametrize("other_account", [False, True])
+def test_a_picture_behind_a_link_can_be_meant_for_others(path, other_account):
+    def finding(*pages):
+        if other_account:
+            return report([FINE], others=others(*pages)).findings[0]
+        return report(pages).findings[0]
+
+    picture = replace(NOTE, path=path, picture=True)
+    page = replace(NOTE, path=path.replace("pictures", "notes"))
+    assert "profile picture" in finding(picture).why
+    # Only the text is different. And one page that is no picture is enough for the normal text.
+    assert finding(picture).title == finding(page).title
+    assert finding(picture).verdict == Verdict.CONFIRMED
+    for pages in ([page], [picture, page]):
+        assert "picture" not in finding(*pages).why
+
+
 def test_sharing_on_purpose_is_one_finding_to_review():
     pages = [result(f"/notes/{n}", Verdict.REVIEW, "came across it") for n in range(3)]
     [finding] = report([FINE], others=others(*pages)).findings

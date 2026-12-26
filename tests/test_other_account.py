@@ -51,6 +51,14 @@ def test_a_private_page_that_another_account_can_open_is_confirmed(web):
     assert result.results[0].account == "account 1"
 
 
+def test_we_know_if_another_account_got_a_picture(web):
+    picture = 200, {"Content-Type": "image/png"}, f"png {CANARY}"
+    web.pages["/pictures/7"] = page(picture, picture)
+    web.pages["/notes/7"] = page(f"note {CANARY}", f"note {CANARY}")
+    result = run(web, "/pictures/7", "/notes/7")
+    assert {r.path: r.picture for r in result.results} == {"/pictures/7": True, "/notes/7": False}
+
+
 @pytest.mark.parametrize("refusal", [(404, {}, "not found"), (403, {}, "no"), "your own page"])
 def test_a_private_page_that_stays_private_is_fine(web, refusal):
     web.pages["/notes/7"] = page(f"note {CANARY}", refusal)

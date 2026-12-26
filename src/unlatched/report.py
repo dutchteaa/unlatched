@@ -55,6 +55,13 @@ SECRET_LINK = (
     "links and feeds. But links also end up in browser history, logs and chats, so check that this "
     "one is meant to work without a login.",
 )
+SECRET_PICTURE = (
+    SECRET_LINK[0],
+    "This is a picture, and its address contains a long random code, so it is hard to guess. It "
+    "may be meant for others, such as a profile picture. But other pictures that you upload can "
+    "work the same way, and links also end up in browser history, logs and chats. Is that what you "
+    "want? Then you can ignore this.",
+)
 OPEN_PAGE = (
     "Answers without a login",
     "This may be meant for everyone. Open it in a private window and decide whether everyone may "
@@ -115,6 +122,13 @@ OTHER_ACCOUNT_LINK = (
     "The app checks if someone is logged in, but not who that is. The address contains a long "
     "random code, so it is hard to guess, but links also end up in browser history and chats.",
 )
+OTHER_ACCOUNT_PICTURE = (
+    OTHER_ACCOUNT[0],
+    "The second account could open a picture of the first one. It may be meant for others, such as "
+    "a profile picture. But other pictures that you upload can be open to every account too. Is "
+    "that what you want? Then you can ignore this.",
+)
+OTHER_ACCOUNT_PICTURE_LINK = (OTHER_ACCOUNT_LINK[0], OTHER_ACCOUNT_PICTURE[1])
 SHARED = (
     "Every account can see what the others make",
     "A second account came across what the first one saved, just by looking around. That is how a "
@@ -146,6 +160,14 @@ WELL_KNOWN = {
 }
 # What we call a problem if the address is too long and random to guess.
 WITH_LINK = {LEAK: SECRET_LINK, OTHER_ACCOUNT: OTHER_ACCOUNT_LINK}
+# What we say if all addresses of a problem are pictures.
+OF_PICTURES = {
+    LEAK: OPEN_PICTURE,
+    SECRET_LINK: SECRET_PICTURE,
+    OPEN_PAGE: LOGO,
+    OTHER_ACCOUNT: OTHER_ACCOUNT_PICTURE,
+    OTHER_ACCOUNT_LINK: OTHER_ACCOUNT_PICTURE_LINK,
+}
 
 
 # For `curl`, `[1-9]` is nine addresses, and `/a/../b` is `/b`.
@@ -619,7 +641,7 @@ def _group(
 def _that_fits(text: tuple, pages: list[Result], saved: bool) -> tuple:
     """Return this text, or one that says more if that is true for all of these pages."""
     if all(page.picture for page in pages):
-        return {LEAK: OPEN_PICTURE, OPEN_PAGE: LOGO}.get(text, text)
+        return OF_PICTURES.get(text, text)
     if text == OPEN_PAGE and saved and all(page.without_text for page in pages):
         return WITHOUT_TEXT
     return text

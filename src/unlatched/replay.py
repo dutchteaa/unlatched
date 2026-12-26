@@ -1588,7 +1588,8 @@ def check_other_account(
                 )
             else:
                 verdict, reason = Verdict.CONFIRMED, f"the second account can read {canary}"
-            check.results.append(Result(page.path, verdict, reason, page.account))
+            found = Result(page.path, verdict, reason, page.account)
+            check.results.append(replace(found, picture=_is_picture(answer)))
     known = {*check.closed, *(result.path for result in check.results)}
     check.unanswered = len({p.path for p in first.protected if p.has_canary} - known)
     if not check.tested:
