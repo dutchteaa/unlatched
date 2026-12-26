@@ -9,6 +9,7 @@ Apps that unlatched could not test before:
 - **Apps that stop until their database is ready.** If your compose file has `restart`, Docker now starts such a part again while the app starts, at most 8 times. After that, a part that stops stays stopped, so the report can say so. It can take about half a minute longer before you hear that an app is really broken.
 - **Apps that allow only so many requests per minute.** unlatched waits if the app says for how long, also if it only refused the files of a page. Then it opens the page again, and asks for files that are the same for everyone only once. If that is not enough, it says so, and what you can do.
 - Apps with a setup that has its address after a `#`, such as `/#/setup`.
+- **Apps that first show only a message, such as "Starting, please wait".** unlatched took that message for the app, and then found no login page. Now it waits up to 45 seconds if nobody can do anything on the start page. With `--manual`, "The app is ready" comes later too.
 
 unlatched now also finds more:
 
@@ -31,23 +32,27 @@ Fewer false alarms:
 More honest numbers:
 
 - Parts of pages that are the same for everyone are now skipped, and the report says how many. Before, they counted as protected.
+- Says how many protected pages are the same with and without a login, such as the frame of an app that a script fills in. These no longer count as private pages. So the warning about live connections now also comes if unlatched found almost nothing else.
 - Only counts a well-known login if the app really looked at it. Many apps answer a wrong password with a `400` or `422`. They also do that for a name that is no email address, so unlatched can't tell the difference. For those apps, the report now says "not tested" and no longer "none of the 4 we tried works".
 - Only counts a file as uploaded if the app took it. If the app refused all of them, the report warns you. It also recognises our picture if the app sends it between other things in one request.
 - Says that it could not log out if the app never got a request for that. Before, it said that the app still showed private pages.
 - Says that pages were left out if there were too many of them, and not only if the time was up.
 - If a finding needs a special header, that header is in its `curl` command.
+- If only a picture is open for everyone with the link, or for another account, the report says that it can be a profile picture that is meant for others.
 - Only says that something may be a logo if it is a picture. If our test text was not in a page to review, the report says that too.
 
 Apps that didn't start:
 
 - A file that unlatched doesn't copy, such as `.env` or `/etc/localtime`, is now left out. Before, the app got an empty folder in that place, and then Docker often refused to start it.
 - If an app misses its settings, unlatched says so and tells you how to give test values with `--env-file`. Before, it often only said "Try again".
+- If an image can't be downloaded because its version has no value, unlatched names the variable and tells you how to give it a value. Before, it only gave advice about building the image.
 - If Docker refuses a volume or a file, unlatched names the one that caused it. If it refuses something else, you see what Docker said.
 - If a part stops while another one waits for it, such as a database, unlatched names that part. Before, it could blame something else.
 - If a part of the app stopped, only its own messages count for the likely cause. Before, a harmless "not found" from a database could blame a volume that had nothing to do with it.
 - The automatic browser no longer crashes if a page sends something before the first click. In some apps, the test ended there.
 - If unlatched itself makes a mistake, it says so and where to report it. Before, it gave advice about your login.
 - A folder in your home folder is shown as you wrote it, such as `~/photos`. Before, you saw the path of a temporary folder.
+- If the automatic browser can't get in, `unlatched-help.md` keeps the steps of the sign-up and the logins. Before, it only had the first and the last steps, and often not the one that went wrong.
 - Says that `--port` is the port inside the container, and that the first login of an app is often in its documentation.
 
 ## 0.5.2 - 2026-12-26

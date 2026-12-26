@@ -124,6 +124,8 @@ Does it say **the automatic browser stopped clicking around**? It ran out of tim
 
 Does it say **gave only a part of a page that is the same for everyone**? Some apps send a page in parts, and a visitor gets those parts too. Such a part without the test text can be an empty frame, or it can have something private in it. unlatched can't tell, so it skips them and doesn't call them protected. If the test text is in one, it is still a finding.
 
+Does it say **protected (13 the same for everyone)**? Then a login changed nothing on 13 of those pages. Often that is the frame of the app, and a script gets everything on it. The frame is open, but there is nothing private in it. So these pages say nothing about your data, and they don't count as private pages.
+
 Does it say **led to the same address again**? The app sent the visitor back to the same page, and a login alone didn't open it either. So unlatched can't tell if the login is what protects it.
 
 Does it say **the app did not show if a well-known login works**? Then the app looked at none of the logins that unlatched tried, or it didn't show that it did. Some apps only accept an email address as a name, and others give the same error for a wrong name and a wrong password. So try a login such as `admin / admin` yourself. Does it say **the only one that we could try does not work**? Then this is true for all the others. If the app said that there were **too many requests**, try it yourself. Or look for a setting for that limit, and make it higher for the test.
