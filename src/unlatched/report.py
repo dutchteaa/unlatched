@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import shlex
 import shutil
 import tempfile
 import textwrap
@@ -135,6 +134,14 @@ WELL_KNOWN = {
 WITH_LINK = {LEAK: SECRET_LINK, OTHER_ACCOUNT: OTHER_ACCOUNT_LINK}
 
 
+def _quote(text: str) -> str:
+    """Quote a text for a shell. In fish, a backslash also means something between single quotes."""
+    if re.fullmatch(r"[\w@%+=:,./-]+", text, re.ASCII):
+        return text
+    inside = {"'": "'\"'\"'", "\\": "'\"\\\\\"'"}
+    return "'" + re.sub(r"['\\]", lambda found: inside[found[0]], text) + "'"
+
+
 @dataclass(frozen=True)
 class Finding:
     verdict: Verdict
@@ -153,8 +160,8 @@ class Finding:
         if self.steps:
             return ""
         part, path = split_address(self.paths[0])
-        host = f"-H 'Host: {part or self.own}'" if part or self.own else ""
-        return " ".join(filter(None, ["curl", shlex.quote(self.url + path), host, self.login]))
+        host = f"-H {_quote(f'Host: {part or self.own}')}" if part or self.own else ""
+        return " ".join(filter(None, ["curl", _quote(self.url + path), host, self.login]))
 
 
 @dataclass
@@ -288,7 +295,9 @@ def build_report(
         findings.append(Finding(Verdict.CONFIRMED, *old_session))
     findings += _as_a_stranger(stranger, url, own, https)
     if login_headers.user:
-        findings.append(_by_header(Check.LOGIN_HEADER, login_headers.user, url, LOGIN_HEADER))
+        hidden = [(name, _hide(value, codes)) for name, value in login_headers.user.headers]
+        user = replace(login_headers.user, headers=hidden)
+        findings.append(_by_header(Check.LOGIN_HEADER, user, url, LOGIN_HEADER))
     if login_headers.place:
         findings.append(_by_header(Check.LOCAL_HEADER, login_headers.place, url, LOCAL_HEADER))
     findings = [replace(finding, own=own) for finding in findings]
@@ -350,14 +359,17 @@ def build_report(
         images=images,
         kept=kept,
     )
-    return _hide(report, codes)
+    return _hide(report, codes, finished=FINISHED)
 
 
 ADDRESSES = {"path", "paths", "sign_up_page", "login_page", "not_loaded", "not_reached"}
 ALWAYS_OURS = {"title", "why"}
+# Commands, steps and our own address. The secrets are already out of their parts. An app can choose
+# a secret such as our own quotes, and without those a shell would run what comes after them.
+FINISHED = {"login", "steps", "url", "own"}
 
 
-def _hide(value, secrets: dict[str, str]):
+def _hide(value, secrets: dict[str, str], finished: Iterable[str] = ()):
     """Take out the secrets, which can be anywhere in an address.
 
     An app can choose a code such as `without`. Other texts have sentences of ours in them, so there
@@ -368,7 +380,7 @@ def _hide(value, secrets: dict[str, str]):
     clear = private_passwords(("", s) for s in secrets)
 
     def change(text: str, field: str) -> str:
-        if field in ALWAYS_OURS:
+        if field in ALWAYS_OURS or field in finished:
             return text
         wanted = secrets if field in ADDRESSES else clear
         return _without_secrets(text, [patterns[s] for s in wanted] + ours)
@@ -501,7 +513,7 @@ def _as_a_stranger(
 def _by_header(check: Check, believed: Believed, url: str, text: tuple[str, str]) -> Finding:
     lines = [f"{name}: {value}" for name, value in believed.headers]
     reason = f"private pages with our test text open with {', '.join(lines)}"
-    extra = " ".join(f"-H {shlex.quote(line)}" for line in lines)
+    extra = " ".join(f"-H {_quote(line)}" for line in lines)
     return Finding(Verdict.CONFIRMED, *text, reason, believed.paths, check, url, extra)
 
 

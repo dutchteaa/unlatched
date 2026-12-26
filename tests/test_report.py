@@ -655,6 +655,44 @@ def test_headers_that_only_work_together_are_all_in_the_command():
     assert built.login_by_header == "works with Remote-User + X-Forwarded-Email"
 
 
+def by_header(name, **options):
+    believed = Believed([("Remote-User", name)], ["/notes/1"])
+    built = report([FINE], login_headers=LoginHeaderCheck(user=believed, tried=1), **options)
+    return built.findings[0]
+
+
+@pytest.mark.parametrize("secret", ["\"'\"'xy", "Remote-User:", "127.0.0.1", "'Remote-User:"])
+@pytest.mark.parametrize("option", ["setup_code", "passwords"])
+def test_a_secret_never_changes_a_finished_command(secret, option):
+    # An app can choose both the name of the account and the secret. If we take the secret out of
+    # the finished command, our own quotes can go with it, and then a shell runs the rest.
+    name = "a'xyz; echo pasted; #"
+    command = by_header(name, **{option: secret if option == "setup_code" else [secret]}).curl
+    assert shlex.split(command) == ["curl", f"{URL}/notes/1", "-H", f"Remote-User: {name}"]
+
+
+def test_a_secret_in_a_command_is_still_hidden():
+    command = by_header("me's3cret-9", passwords=["s3cret-9"]).curl
+    assert shlex.split(command)[-1] == "Remote-User: me'<your-password>"
+
+
+def test_a_command_means_the_same_in_every_shell():
+    # In fish, a backslash between single quotes can escape the quote that closes them.
+    text = "a\\'\"; echo pasted; #\\"
+    leak = report([result(f"/{text}", Verdict.CONFIRMED, "x")]).findings[0]
+    for command, value in ((by_header(text).curl, f"Remote-User: {text}"), (leak.curl, text)):
+        assert shlex.split(command)[-1].endswith(value)
+        assert not [part for part in re.findall(r"'([^']*)'|\"[^\"]*\"", command) if "\\" in part]
+
+
+def test_a_secret_never_changes_the_steps():
+    stranger = StrangerCheck(login="admin / admin", login_page="/log-in/s3cret-9", tried=1)
+    for secret in ("127.0.0.1", "admin", "http"):
+        [finding] = report([FINE], stranger=stranger, passwords=[secret, "s3cret-9"]).findings
+        page = f"open {URL}/log-in/<your-password> in a private window"
+        assert finding.steps == f"{page} and log in with admin / admin"
+
+
 @pytest.mark.parametrize(
     ("check", "line"),
     [
