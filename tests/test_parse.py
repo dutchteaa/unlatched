@@ -104,6 +104,33 @@ def test_the_real_env_file_is_refused_as_test_values(write):
         parse_compose(path, env)
 
 
+@pytest.mark.parametrize("name", ["../.env", "../../.env"])
+def test_the_real_env_file_of_a_folder_above_is_refused_too(write, name, monkeypatch):
+    # Such as an app with its compose file in `deploy/`.
+    env = write("not a normal line of a real file\n", name)
+    path = write("services: {web: {image: a}}", "deploy/docker-compose.yml")
+    monkeypatch.setattr(sandbox, "_run", None)  # an error of Compose would show that line
+    monkeypatch.chdir(path.parent)
+    for given in (env, Path(os.path.relpath(env))):
+        with pytest.raises(ComposeError, match="real settings"):
+            parse_compose(path, given)
+
+
+def test_the_env_file_next_to_the_file_behind_a_link_is_refused(write, monkeypatch):
+    env = write("PASS=real", "../live/.env")
+    write("services: {web: {image: a}}", "../live/docker-compose.yml")
+    path = env.parent.parent / "app" / "docker-compose.yml"
+    path.symlink_to("../live/docker-compose.yml")
+    with pytest.raises(ComposeError, match="real settings"):
+        parse_compose(path, env)
+
+
+def test_an_env_file_in_another_place_can_have_test_values(write):
+    env = write("PASS=test", "tests/.env")
+    path = write("services: {web: {image: a, environment: {A: '${PASS}'}}}")
+    assert environment(parse_compose(path, env)) == {"A": "test"}
+
+
 def test_a_service_env_file_is_refused_as_test_values(write):
     env = write("PASS=real", "app.env")
     path = write("services: {web: {image: a, env_file: app.env}}")

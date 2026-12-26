@@ -389,7 +389,8 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
         raise ComposeError(f"Can't read {given}: {why}") from error
     if env_file:
         env_file = env_file.absolute()
-        _refuse_real_env_file(env_file, [path.parent / ".env"])
+        folders = {*path.parents, *path.resolve().parents}  # the file can be a link
+        _refuse_real_env_file(env_file, [folder / ".env" for folder in folders])
 
     check_docker()  # now, so nobody has to answer a question first
     with _clean_environment() as env, _limited_memory():
