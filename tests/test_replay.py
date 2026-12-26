@@ -325,6 +325,59 @@ def test_credentials_are_removed_from_the_address(path, clean):
     assert without_credentials(path, secrets={"s1secret"}) == clean
 
 
+TOKEN = "tok-0123456789"
+
+
+@pytest.mark.parametrize(
+    ("path", "clean"),
+    [
+        (f"/a?authorization=Bearer%20{TOKEN}&b=1", "/a?b=1"),
+        (f"/a?by=Bearer+{TOKEN}&b=1", "/a?b=1"),
+        (f"/a?q=%7B%22t%22%3A%22{TOKEN}%22%7D&b=1", "/a?b=1"),
+        (f"/a;jsessionid={TOKEN}?b=1", "/a?b=1"),
+        ("/a;jsessionid=other;v=1/b", "/a;v=1/b"),
+        (f"/a;x={TOKEN}/b", "/a/b"),
+        (f"/x/{TOKEN}/b?c=1", "/x/your-login/b?c=1"),
+        ("/x/tok%2D0123456789.png", "/x/your-login.png"),
+        ("/a;v=1/b;c", "/a;v=1/b;c"),
+        ("/a%2Fb/c%20d", "/a%2Fb/c%20d"),
+        (f"/\udcff{TOKEN}/\udcff", "/%FFyour-login/\udcff"),
+    ],
+)
+def test_a_token_is_removed_from_every_place_in_an_address(path, clean):
+    assert without_credentials(path, secrets={TOKEN}, tokens={TOKEN}) == clean
+
+
+def test_only_a_sure_token_is_removed_from_the_path(web):
+    # Without the name in it, this address would be closed, and then the leak would stay hidden.
+    web.pages["/users/jane-austen/notes"] = f"mine {CANARY}"
+    for name in ("user", "author", "theme"):
+        page = get("/users/jane-austen/notes", ("Cookie", f"{name}=jane-austen"))
+        assert verdicts(check(web, [page])) == {page.path: Verdict.CONFIRMED}
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        ("Authorization", f"Bearer {TOKEN}"),
+        ("Cookie", f"connect.sid={TOKEN}"),
+        ("Cookie", f"PHPSESSID={TOKEN}"),
+        ("Cookie", f"my_session={TOKEN}"),
+        ("Cookie", f"oauth2_proxy={TOKEN}"),
+    ],
+)
+def test_a_page_with_the_session_in_its_path_is_not_a_leak(web, header):
+    web.pages[f"/export/{TOKEN}/all.txt"] = f"mine {CANARY}"
+    web.pages["/export/your-login/"] = listing("all.txt")
+    pages = [get(f"/export/{TOKEN}/all.txt", header)]
+    assert verdicts(check(web, pages)) == {"/export/your-login/all.txt": Verdict.PROTECTED}
+    # The folders above it are in the report too.
+    recorded = {BEFORE: [], ALICE: pages}
+    folders = check_listings(Replayer(web.url, SECRET, pause=0), recorded, canary=CANARY)
+    assert folders.closed == ["/export/"]
+    assert [result.path for result in folders.results] == ["/export/your-login/"]
+
+
 def test_the_setup_code_counts_as_a_credential(web):
     # A stranger doesn't know it, so an address that only works with the code is not a leak.
     web.pages["/a?by=c0de-1234&b=1"] = "mine"

@@ -73,9 +73,11 @@ NOT_REPEATED = {
 }
 CREDENTIAL_PARAMETERS = re.compile(
     r"(access|auth|refresh|id|session|api|x)?[_-]?(token|api[_-]?key|apikey|jwt|sig|signature)"
-    r"|auth|session|session[_-]?id|sid|password|passwd|passphrase|pass|pwd|pw|secret",
+    r"|auth(orization)?|(j|php)?sess(ion)?[_-]?(id)?|sid|password|passwd|passphrase|pass|pwd|pw|secret",
     re.IGNORECASE,
 )
+# The names of cookies that say who is logged in, such as `connect.sid`. Not `author`.
+SESSION_COOKIE = re.compile(r"sess|(?<![a-z])sid(?![a-z])|jwt|auth(?!or(?!i))", re.IGNORECASE)
 SIGNATURE = re.compile(r"(x[_-]?)?sig(nature)?", re.IGNORECASE)
 # The ones that the automatic browser makes up, also for the second account.
 OUR_PASSWORD = re.compile(r"Unlatched-[0-9a-f]{12}-\d")
@@ -395,9 +397,28 @@ def is_logout(path: str) -> bool:
     return bool(LOGOUT.search(unquote(path)))
 
 
-def without_credentials(path: str, *, secrets: set[str]) -> str:
-    """Remove the parameters that log someone in, by name or because the value is a known secret."""
+def without_credentials(path: str, *, secrets: set[str], tokens: Iterable[str] = ()) -> str:
+    """Remove the parameters that log someone in, by name or because the value is a known secret.
+
+    A secret can also be a name, such as in `/users/jane-austen`, and without it that would be
+    another page. So only what is surely a session, in `tokens`, is removed from everywhere.
+    """
     base, question, query = path.partition("?")
+
+    def in_path(parameter: re.Match) -> str:  # such as `;jsessionid=...`
+        name, value = map(unquote, parameter.groups())
+        return "" if CREDENTIAL_PARAMETERS.fullmatch(name) or value in secrets else parameter[0]
+
+    base = re.sub(r";([^;=/]*)=([^;/]*)", in_path, base)
+    for token in tokens:
+        if token in unquote(base):
+            parts = [(part, unquote(part)) for part in base.split("/")]
+            base = "/".join(
+                quote(text.replace(token, "your-login"), errors="surrogateescape")
+                if token in text
+                else part
+                for part, text in parts
+            )
     names = {part.partition("=")[0] for part in query.split("&")}
     # Many music apps share an API with the login in every address: a name with a password, or
     # with a token and its salt.
@@ -408,7 +429,10 @@ def without_credentials(path: str, *, secrets: set[str]) -> str:
         if music_api and name in ("u", "p", "t", "s"):
             continue
         # A form writes a space as `+`.
-        if {unquote(value), unquote_plus(value)} & secrets or OUR_PASSWORD.search(value):
+        texts = {unquote(value), unquote_plus(value)}
+        if texts & secrets or OUR_PASSWORD.search(value):
+            continue
+        if any(token in text for token in tokens for text in texts):
             continue
         if not CREDENTIAL_PARAMETERS.fullmatch(unquote(name)):
             kept.append(parameter)
@@ -485,6 +509,12 @@ class Session:
         token = (self.authorization or "").rpartition(" ")[2]
         # Short values, such as `theme=1`, are not secrets and could be in any address.
         return {unquote(v) for v in [*self.cookies.values(), token] if len(v) > 7}
+
+    @property
+    def tokens(self) -> set[str]:
+        """Return the secrets that are surely a session, and not a name or a setting."""
+        values = {unquote(v) for n, v in self.cookies.items() if SESSION_COOKIE.search(n)}
+        return self.secrets & {*values, (self.authorization or "").rpartition(" ")[2]}
 
 
 def _cookies(header: str) -> dict[str, str]:
@@ -591,7 +621,9 @@ def check_logged_out(
                 if control:
                     session.learn(control.headers)
                 known_secrets = session.secrets | {*passwords, setup_code} - {""}
-                path = without_credentials(exchange.path, secrets=known_secrets)
+                path = without_credentials(
+                    exchange.path, secrets=known_secrets, tokens=session.tokens
+                )
                 headers = without_login(exchange, before)
                 anonymous = known = None
                 echoes = []
@@ -940,7 +972,14 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
                 if canary in name:
                     uploads.append(name)
             opened = {e.path.partition("?")[0] for e in exchanges}
-            folders = {folder: file for file in files for folder in _folders_above(file.path)}
+            session = Session(exchanges)
+            folders = {
+                folder: file
+                for file in files
+                for folder in _folders_above(
+                    without_credentials(file.path, secrets=session.secrets, tokens=session.tokens)
+                )
+            }
             in_order = sorted(folders.items(), key=lambda item: item[0])
             for folder, file in replayer.limit.each(in_order):
                 answer = replayer.get(folder, without_login(file, before))
