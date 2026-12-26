@@ -16,12 +16,15 @@ import threading
 import time
 from collections import Counter
 from contextlib import suppress
+from email.utils import parsedate_to_datetime
 from functools import cache
 from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 MAX_PLACES = 300  # that we remember of each kind, because a page can ask for endless ones
-LONG_WAITS = 600  # seconds for all visitors together, only if the app itself says how long to wait
+STARTED = time.time()
+MAX_KEPT = 50 * 1024 * 1024  # bytes of files that we don't ask for on each page
+LONG_WAITS = 120  # seconds for all visitors together, only if the app itself says how long to wait
 
 
 def words(text: str) -> str:
@@ -515,6 +518,16 @@ def has_login(request, user: str | None, password: str) -> bool:
     return not Counter(filter(None, [user, password])) - Counter(values)
 
 
+def for_everyone(answer) -> bool:
+    """Tell if this file came with the app, and the app says that it is the same for everyone."""
+    life = answer.headers.get("cache-control", "").lower()
+    if answer.status != 200 or "public" not in life or re.search(r"private|no-(store|cache)", life):
+        return False
+    with suppress(TypeError, ValueError):  # no date, or a strange one
+        return parsedate_to_datetime(answer.headers.get("last-modified")).timestamp() < STARTED
+    return False
+
+
 def on_http(address: str) -> str:
     """Return the same address without HTTPS."""
     return re.sub(r"^(http|ws)s:", r"\1:", address, flags=re.I)
@@ -705,6 +718,7 @@ class Visitor:
     refusals: dict[str, int] = {}  # how many times in a row
     works = frozenset()  # what we got before
     broken = frozenset()  # what never works, so don't wait for that anymore
+    kept = None  # the files for everyone that this visitor has, if the app counts each request
     # The port inside the container for each published port, but not for the one that we open.
     container_ports: dict[str, int] = {}
     wrote = False  # True: the page sent something, and not only a question
@@ -831,6 +845,8 @@ class Visitor:
         if response.status in (429, 502, 503):
             wait = response.status, told_to_wait(response.headers)
             self.refused = {**self.refused, place: wait}
+            if response.status == 429 and place in self.works:
+                self.keep_files()
             return
         if place in self.refusals or place in self.refused:
             # Some pages ask once more themselves.
@@ -839,6 +855,43 @@ class Visitor:
             self.broken -= {place}
         if response.status < 400 and len(self.works) < MAX_PLACES:
             self.works |= {place}
+        counts = any(name.endswith("ratelimit-remaining") for name in response.headers)
+        if counts and for_everyone(response):
+            self.keep_files()
+
+    def keep_files(self):
+        """Don't ask for the same files on each page, because this app allows only so many requests.
+
+        Only what the app calls public, as with a file that a browser may keep for a day. And only
+        for this visitor: whoever is new has to load it, or it is not in the recording.
+        """
+        if self.kept is None:
+            self.kept = {}
+            self.context.route("**/*", self.use_kept_file)
+
+    def keep_file(self, request):
+        if request.method != "GET" or request.is_navigation_request():
+            return
+        with suppress(Exception):  # the page can be gone by now
+            answer, size = request.response(), sum(len(f["body"]) for f in self.kept.values())
+            # Not from a visit that is not in the recording.
+            ours = request.frame.page.context == self.context
+            if ours and for_everyone(answer) and size < MAX_KEPT:
+                lost = ("content-encoding", "content-length", "set-cookie")
+                headers = {name: text for name, text in answer.headers.items() if name not in lost}
+                self.kept[request.url] = {"headers": headers, "body": answer.body()}
+
+    def give_kept_file(self, route) -> bool:
+        file = self.kept and route.request.method == "GET" and self.kept.get(route.request.url)
+        if file:
+            with suppress(Exception):  # the page can be closed by now
+                route.fulfill(**file)
+        return bool(file)
+
+    def use_kept_file(self, route):
+        if not self.give_kept_file(route):
+            with suppress(Exception):
+                route.continue_()
 
     def to_wait_for(self) -> list[int]:
         """Return how long each part that this page misses wants us to wait.
@@ -931,6 +984,8 @@ class Visitor:
         return url.scheme in ("http", "ws") and f"http://{host}" in self.places
 
     def on_answer(self, request):
+        if self.kept is not None:
+            self.keep_file(request)
         if request in self.waiting:
             self.waiting.discard(request)
             self.last_change = time.monotonic()
@@ -1366,7 +1421,7 @@ class Visitor:
             self.base = f"http://{address}"
         self.setup_code = setup_code
         self.https = https
-        self.context = self.new_context()
+        self.context, self.kept = self.new_context(), None
         self.page = self.context.new_page()
         self.waiting.clear()
         return {"ok": True}
@@ -1640,6 +1695,8 @@ class Visitor:
         Only our proxy may see the header, or the app could hide its own requests with it. A
         redirect takes it along, but the proxy blocks each one that leads somewhere else.
         """
+        if self.give_kept_file(route):
+            return
         ours = {"X-Unlatched-Replay": self.config["not_recorded"]}
         changes = {}
         if self.is_ours(route.request.url):

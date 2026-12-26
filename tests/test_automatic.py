@@ -3313,6 +3313,7 @@ def opens(files, told=100, **values):
     visitor.places, visitor.told = {visitor.base}, [told]
     visitor.page = Files(files, **values)
     visitor.page.visitor, visitor.deadline = visitor, 0
+    visitor.context = MagicMock()
     visitor.settle = lambda page: None
     return visitor
 
@@ -3371,11 +3372,98 @@ def test_only_what_a_page_loads_from_the_app_itself_counts():
     assert not visitor.refused
 
 
+def loaded(visitor, path, headers, context=None, body=b"a file", page=False):
+    """Let the page of this visitor, or of someone else, load a file."""
+    answer = answer_to("GET", 200, headers)
+    answer.url, answer.body = f"http://127.0.0.1:1{path}", lambda: body
+    frame = SimpleNamespace(page=SimpleNamespace(context=context or visitor.context))
+    answer.request = MagicMock(url=answer.url, method="GET", frame=frame, response=lambda: answer)
+    answer.request.is_navigation_request = lambda: page
+    visitor.on_response(answer)
+    visitor.on_answer(answer.request)
+
+
+def asks(visitor, path, handler=None, method="GET"):
+    """Return the file that this visitor has already, or None if the request goes to the app."""
+    route = MagicMock()
+    route.request = SimpleNamespace(url=f"http://127.0.0.1:1{path}", method=method, headers={})
+    (handler or visitor.use_kept_file)(route)
+    assert route.continue_.called != route.fulfill.called
+    return route.fulfill.call_args.kwargs["body"] if route.fulfill.called else None
+
+
+OLD = "Mon, 05 Jan 2026 10:00:00 GMT"
+PUBLIC = {"cache-control": "public, max-age=0", "last-modified": OLD}
+LIMITED = {**PUBLIC, "ratelimit-remaining": "80"}
+
+
+def test_files_for_everyone_are_loaded_once_if_the_app_counts_them():
+    visitor = opens({})
+    visitor.config = {"not_recorded": "hidden"}
+    loaded(visitor, "/app.js", LIMITED)
+    assert visitor.context.route.call_count == 1
+    loaded(visitor, "/style.css", LIMITED)
+    assert visitor.context.route.call_count == 1
+    assert asks(visitor, "/app.js") == asks(visitor, "/style.css") == b"a file"
+    assert asks(visitor, "/app.js", method="POST") is None
+    assert asks(visitor, "/new.js") is None
+    # The visitor to compare with can use them too, because that visit is never recorded.
+    assert asks(visitor, "/app.js", handler=visitor.keep_out) == b"a file"
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"last-modified": OLD},
+        {**PUBLIC, "cache-control": "private, max-age=60"},
+        {**PUBLIC, "cache-control": "no-cache"},
+        # Made during the run, so it can change again, or be something of ours.
+        {**PUBLIC, "last-modified": "Tue, 05 Jan 2100 10:00:00 GMT"},
+        {**PUBLIC, "last-modified": "yesterday"},
+        {"cache-control": "public, max-age=0"},
+    ],
+)
+def test_a_file_that_can_be_for_one_person_is_always_asked_for(headers):
+    visitor = opens({})
+    loaded(visitor, "/app.js", LIMITED)
+    loaded(visitor, "/me.js", {**headers, "ratelimit-remaining": "80"})
+    assert asks(visitor, "/me.js") is None
+
+
+def test_a_page_is_never_kept():
+    # Or the visitor to compare with gets our page, and then it looks as if we are not logged in.
+    visitor = opens({})
+    loaded(visitor, "/app.js", LIMITED)
+    loaded(visitor, "/", LIMITED, page=True)
+    assert asks(visitor, "/") is None
+
+
+def test_a_file_that_is_not_in_the_recording_is_not_kept():
+    # Otherwise we would never see that a visitor can open it, and call it a leak later.
+    visitor = opens({})
+    loaded(visitor, "/app.js", LIMITED)
+    loaded(visitor, "/extra.js", LIMITED, context="the visitor to compare with")
+    assert asks(visitor, "/extra.js") is None
+
+
+def test_other_apps_keep_the_cache_of_the_browser():
+    visitor = opens({})
+    loaded(visitor, "/app.js", PUBLIC)
+    loaded(visitor, "/api/me", {"ratelimit-remaining": "80"})  # it only counts what it works for
+    assert not visitor.context.route.called
+
+
 def test_all_visitors_together_have_one_limit_for_long_waits():
     config = {"address": "a", "places": [], "container_ports": {}, "canary": "c", "password": "p"}
     config |= {"given_logins": [], "common_logins": [], "only_given": False}
     visitor = browser.Visitor(MagicMock(), {**config, "network": "172.20.0.0/16"})
-    assert visitor.someone_else().told is visitor.told
+    visitor.kept = {"http://a/app.js": {}}
+    guest = visitor.someone_else()
+    assert guest.told is visitor.told
+    # Everything that a new visitor opens has to be in the recording.
+    assert not guest.kept
+    visitor.start_over(None, "", [])
+    assert not visitor.kept
 
 
 @pytest.mark.parametrize("given", [True, False])
