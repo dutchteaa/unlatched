@@ -238,6 +238,13 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
     return report
 
 
+def _is_saved(exchanges: list[Exchange]) -> bool:
+    """Tell if our test text is in the app. Sending it is not enough: the app can refuse it."""
+    return any(
+        e.canary_received and e.method == "GET" and 200 <= (e.status or 0) < 300 for e in exchanges
+    )
+
+
 def _can_be_opened(run_id: str, port: int) -> bool:
     """Let the user in, and tell if they can still reach the app.
 
@@ -531,7 +538,7 @@ class _Test:
             logout=logout,
             changes=preview.changes,
             opened_by=visitor.name,
-            canary_seen=any(e.canary_sent or e.canary_received for e in used),
+            canary_seen=_is_saved(used),
             stranger=stranger,
             others=others,
             well_known=well_known,

@@ -13,6 +13,7 @@ from conftest import TINY, FakePerson, docker_objects, eventually
 from unlatched import run, sandbox
 from unlatched.cli import _stoppable
 from unlatched.compose import ComposeError, RealAddress, one_line
+from unlatched.record import Exchange
 from unlatched.run import Options, run_app
 from unlatched.sandbox import Parsed, SandboxError
 
@@ -391,6 +392,23 @@ def test_a_link_to_another_compose_file_is_shown_before_the_start(
     with pytest.raises(KeyboardInterrupt):
         run_app(path[linked], person)
     assert (f"link: this file is really {live}" in person.screen) == (linked != "nothing")
+
+
+@pytest.mark.parametrize(
+    ("request_", "saved"),
+    [
+        ({"method": "GET", "status": 200, "canary_received": True}, True),
+        # An app can refuse a form, or show what we sent on its error page.
+        ({"method": "POST", "status": 400, "canary_sent": True}, False),
+        ({"method": "POST", "status": 200, "canary_sent": True, "canary_received": True}, False),
+        ({"method": "GET", "status": 404, "canary_sent": True, "canary_received": True}, False),
+        ({"method": "GET", "status": 302, "canary_sent": True, "canary_received": True}, False),
+        ({"method": "GET", "status": None, "canary_received": True}, False),
+    ],
+)
+def test_our_text_is_only_saved_if_the_app_shows_it(request_, saved):
+    exchange = Exchange(started=0.0, path="/notes", **request_)
+    assert run._is_saved([exchange]) == saved
 
 
 def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
