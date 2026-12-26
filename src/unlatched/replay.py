@@ -514,7 +514,7 @@ class Session:
     def tokens(self) -> set[str]:
         """Return the secrets that are surely a session, and not a name or a setting."""
         values = {unquote(v) for n, v in self.cookies.items() if SESSION_COOKIE.search(n)}
-        return self.secrets & {*values, (self.authorization or "").rpartition(" ")[2]}
+        return self.secrets & {*values, unquote((self.authorization or "").rpartition(" ")[2])}
 
 
 def _cookies(header: str) -> dict[str, str]:
@@ -635,7 +635,8 @@ def check_logged_out(
                         control = replayer.get(exchange.path, session.headers(exchange))
                         if control:
                             session.learn(control.headers)
-                    if control and control.status in REDIRECTS:
+                    both = {answer.status for answer in (control, anonymous) if answer}
+                    if anonymous and both <= {*REDIRECTS}:
                         leave = for_visitors, known_secrets
                         end = _follow(replayer, anonymous, headers, *leave)
                         if end and end.ok:
@@ -1111,7 +1112,8 @@ def _is_signed(page: Private) -> bool:
     kept_base, _, kept = page.path.partition("?")
     removed = set(query.split("&")) - set(kept.split("&"))
     return (
-        base == kept_base
+        bool(removed)
+        and base == kept_base
         and all(SIGNATURE.fullmatch(unquote(part.partition("=")[0])) for part in removed)
         and not any(secret in unquote(query) for secret in page.session.secrets)
     )

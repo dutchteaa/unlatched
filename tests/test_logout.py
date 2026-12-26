@@ -103,6 +103,13 @@ def test_a_signed_link_says_nothing_about_the_session(web, name):
     assert (result.still_open, result.tested) == ([], 1)
 
 
+def test_an_address_without_a_signature_is_not_asked_more_often(web):
+    first = check(web, [get("/a", COOKIE)])
+    web.seen.clear()
+    check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert ["cookie" in headers for headers in web.headers_for("/a")] == [True, False, False]
+
+
 @pytest.mark.parametrize(
     ("parameter", "cookie"),
     [

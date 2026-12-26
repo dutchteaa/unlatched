@@ -742,6 +742,17 @@ def test_a_redirect_to_a_login_page_is_protected(web):
     assert not web.headers_for("/login?next=1")
 
 
+def test_a_page_that_only_sends_us_on_with_a_login_is_not_followed(web):
+    # Such as a login page. A visitor gets no redirect there, so there is nothing to follow.
+    with_login = moved("/")
+    page = lambda r: with_login(r) if "Cookie" in r.headers else f"log in {CANARY}"  # noqa: E731
+    web.pages = {f"/login?for={CANARY}": page}
+    web.default = lambda r: f"log in {r.path.partition('=')[2]}"
+    check(web, [get(f"/login?for={CANARY}", COOKIE)])
+    made_up = [path for path, _ in web.seen if path.startswith("/login?for=unlatched-")]
+    assert len(made_up) == 4  # with a login, without one, and two made-up names
+
+
 def test_a_redirect_that_never_ends_is_protected(web):
     web.pages = {"/a": moved("/b"), "/b": moved("/a")}
     assert verdicts(check(web, [get("/a", COOKIE)])) == {"/a": Verdict.PROTECTED}
