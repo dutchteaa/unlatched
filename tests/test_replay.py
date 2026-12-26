@@ -1101,6 +1101,32 @@ def test_a_password_in_an_address_is_left_out(name):
     assert without_credentials(path, secrets=set()) == "/feed?user=bob&page=2"
 
 
+@pytest.mark.parametrize("name", ["jane-austen", "jane.austen", "jane_austen"])
+def test_a_name_in_a_login_cookie_does_not_hide_a_leak(web, name):
+    # With `--manual`, we don't know the names of the account.
+    path = f"/users/{name}/"
+    web.pages[path] = f"mine {CANARY}"
+    report = check(web, [get(path, ("Cookie", f"auth={name}"))])
+    assert verdicts(report) == {path: Verdict.CONFIRMED}
+
+
+@pytest.mark.parametrize(
+    "session",
+    [
+        "3f9c1a7e5b2d4c60",
+        "8a6e0804-2bd0-4672-b79d-d97027f9071a",
+        "nB4xQ-kd_aPzWm7TfR2c1g",
+        "mfzwizltoq2gk3djnbswy3dpeb",
+        "mfzwizltoqkgkdjn",  # only letters, but longer than most names
+        "ABCDEFGHJKMN",
+    ],
+)
+def test_a_real_session_in_a_path_is_always_taken_out(session):
+    assert Session([get("/", ("Cookie", f"auth={session}"))]).tokens == {session}
+    # In this header, it always logs someone in.
+    assert Session([get("/", ("Authorization", "Bearer jane-austen"))]).tokens == {"jane-austen"}
+
+
 @pytest.mark.parametrize("name", ["passenger", "compass", "bypass", "boarding-pass"])
 def test_other_words_with_pass_in_them_are_kept(name):
     assert without_credentials(f"/a?{name}=1", secrets=set()) == f"/a?{name}=1"

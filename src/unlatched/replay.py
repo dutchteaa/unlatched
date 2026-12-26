@@ -87,6 +87,9 @@ CREDENTIAL_PARAMETERS = re.compile(
 SESSION_COOKIE = re.compile(
     r"^(?!.*(user|name|mail)).*(sess|(?<![a-z])sid(?![a-z])|jwt|auth(?!or(?!i)))", re.IGNORECASE
 )
+# Such a cookie can also have only a name in it, such as `jane-austen`. A session is random, so it
+# is longer than this, and it almost always has a digit or a capital too.
+NAME = re.compile(r"[a-z._-]{1,15}")
 SIGNATURE = re.compile(r"(x[_-]?)?sig(nature)?", re.IGNORECASE)
 # The ones that the automatic browser makes up, also for the second account.
 OUR_PASSWORD = re.compile(r"Unlatched-[0-9a-f]{12}-\d")
@@ -533,6 +536,7 @@ class Session:
     def tokens(self) -> set[str]:
         """Return the secrets that are surely a session, and not a name or a setting."""
         values = {unquote(v) for n, v in self.cookies.items() if SESSION_COOKIE.search(n)}
+        values = {value for value in values if not NAME.fullmatch(value)}
         return self.secrets & {*values, unquote((self.authorization or "").rpartition(" ")[2])}
 
 
