@@ -773,6 +773,7 @@ def add_proxy(
     entry: tuple[str, int],
     port: int,
     places: dict[str, tuple[str, int]] | None = None,
+    only_browser: bool = False,
 ) -> dict:
     """Return the compose file with our proxy added: the only way in, and no way out.
 
@@ -781,6 +782,8 @@ def add_proxy(
 
     `user` is the "uid:gid" of the person who runs unlatched. The recordings hold working
     sessions, so the proxy writes them as that person into a folder nobody else can open.
+
+    With `only_browser`, nobody but the automatic browser can use the app, until `let_people_in`.
     """
     labels = {LABEL: run_id}
     service, service_port = entry
@@ -813,6 +816,7 @@ def add_proxy(
         "environment": {
             "UNLATCHED_UPSTREAM": f"{service}:{service_port}",
             "UNLATCHED_PLACES": _escape(json.dumps(places or {})),
+            "UNLATCHED_ONLY_BROWSER": "1" if only_browser else "",
             "UNLATCHED_CANARY": canary,
             "UNLATCHED_RECORDING": f"/unlatched/recordings/{RECORDING_NAME}",
         },

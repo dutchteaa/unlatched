@@ -26,7 +26,7 @@ from pathlib import Path
 
 import httpx
 
-from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER, request_value
+from unlatched.addon import ANSWER_HEADER, OPEN_PATH, REPLAY_HEADER, request_value
 from unlatched.compose import (
     COPIES_NAME,
     DNS_SERVICE,
@@ -831,6 +831,20 @@ def wait_until_ready(
 def proxy_runs(run_id: str) -> bool:
     """Tell if our own proxy still runs. If not, another program can have its port now."""
     return _states(run_id, PROXY_SERVICE) == ["running"]
+
+
+def let_people_in(run_id: str, port: int) -> bool:
+    """Let everyone on this computer use the app from now on, and tell if that worked.
+
+    Until then the proxy only answers the automatic browser and us.
+    """
+    ours = secret(run_id)
+    headers = {REPLAY_HEADER: request_value(ours)}
+    with contextlib.suppress(httpx.HTTPError):  # the proxy can just have stopped
+        url = f"http://127.0.0.1:{port}{OPEN_PATH}"
+        answer = httpx.get(url, headers=headers, timeout=5, trust_env=False)
+        return answer.headers.get(ANSWER_HEADER) == ours
+    return False
 
 
 def _states(run_id: str, service: str) -> list[str]:

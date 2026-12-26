@@ -20,12 +20,15 @@ ANSWER_HEADER = "X-Unlatched-Answer"  # on the answers to those, with the secret
 HTTPS_HEADER = "X-Unlatched-Https"
 BLOCKED_HEADER = "X-Unlatched-Blocked"
 OUR_PATH = "/__unlatched__/"
+OPEN_PATH = OUR_PATH + "open"  # with this, we let people use the app in their own browser
 REDIRECTS = (301, 302, 303, 307, 308)
 PROBE_TIMEOUT = 2.0
 MAX_RECORDING = 100 * 1024 * 1024  # bytes. A normal run needs about 1 MB
 # What a browser sends as `Host` if it is on this computer. The port can be any, because people
 # choose their own with `ssh -L`. A website can make its own name lead here too, but not these.
 OUR_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?", re.IGNORECASE)
+# The same, as the start of an address.
+OUR_PAGE = re.compile(rf"https?://{OUR_HOST.pattern}(/.*)?", re.IGNORECASE | re.DOTALL)
 # What Docker calls the automatic browser: its name, and then the network of the app in this run.
 OUR_BROWSER = re.compile(r"(unlatched-[0-9a-f]{12})-browser\.\1_app")
 
@@ -95,6 +98,16 @@ def leads_away(location: str, host: str, places: Iterable[str] = ()) -> bool:
         return True
     addresses = {netloc.lower(), host.lower()}
     return len(addresses) > 1 and not addresses <= set(places)
+
+
+def from_another_website(headers) -> bool:
+    """Tell if a browser sends this for a page of another website, which can be open next to ours.
+
+    A website can't change these headers. For a browser, `localhost` and `127.0.0.1` are different
+    websites too, but both are the app here.
+    """
+    page = headers.get("Origin") or headers.get("Referer", "")
+    return headers.get("Sec-Fetch-Site") == "cross-site" and not OUR_PAGE.fullmatch(page)
 
 
 class Scanner:
@@ -169,6 +182,8 @@ class Unlatched:
         self.secret = os.environ["UNLATCHED_SECRET"]
         if not self.secret:
             raise ValueError("without a secret, every request would look like ours")
+        # While the automatic browser does the work, nobody else belongs here.
+        self.only_browser = bool(os.environ.get("UNLATCHED_ONLY_BROWSER"))
         self.canary = os.environ["UNLATCHED_CANARY"]
         self.files = {
             "/__unlatched__/canary.txt": ("text/plain; charset=utf-8", self.canary.encode()),
@@ -252,6 +267,11 @@ class Unlatched:
         self.checked[addresses[0]] = container[0]
         return addresses[0]
 
+    def is_outside(self, address: str) -> bool:
+        """Tell if this is someone's own browser, or our own request. Those never have IPv6."""
+        found = ipaddress.ip_address(address)
+        return found.version == 4 and found not in self.network
+
     async def client_connected(self, client):
         """Refuse the containers of the app, which can also find us.
 
@@ -259,9 +279,8 @@ class Unlatched:
         before the login, and then we would take that page for a public one.
         """
         address = client.peername[0]
-        found = ipaddress.ip_address(address)
-        if found.version == 4 and found not in self.network:
-            return  # someone's own browser, or our own requests. Those never come with IPv6
+        if self.is_outside(address):
+            return
         name = ""
         with suppress(OSError):  # Docker doesn't know this address
             loop = asyncio.get_running_loop()
@@ -279,6 +298,16 @@ class Unlatched:
             refused = "unlatched only answers on localhost and 127.0.0.1"
         elif not flow.request.path.startswith("/"):
             refused = "unlatched only answers addresses that start with /"
+        elif (
+            not replay
+            and (self.only_browser or from_another_website(flow.request.headers))
+            and self.is_outside(flow.client_conn.peername[0])
+        ):
+            # Another program or website could open private pages, make an account or log out, and
+            # we would think that it was our own browser or the user.
+            refused = "unlatched does not answer other websites. Type this address yourself"
+            if self.only_browser:
+                refused = "unlatched is testing this app now, and only its own browser can use it"
         ours = bool(refused) or flow.request.path.startswith(OUR_PATH)
         # With this, a browser only asks if a page may send the real request.
         question = "Access-Control-Request-Method" in flow.request.headers
@@ -350,6 +379,10 @@ class Unlatched:
             flow.response = http.Response.make(403, flow.metadata["refused"])
             return
         path = flow.request.path.partition("?")[0]
+        if path == OPEN_PATH and flow.metadata["replay"]:
+            self.only_browser = False
+            flow.response = http.Response.make(200, "everyone on this computer can come in now")
+            return
         if path not in self.files:
             flow.response = http.Response.make(404, "unlatched has no such file")
             return

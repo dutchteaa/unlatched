@@ -17,7 +17,7 @@ import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from urllib.parse import urljoin
@@ -3933,6 +3933,43 @@ def test_nothing_is_found_in_tight():
     # Nobody could make a second account here, so this one is not called solved.
     [left] = compared.not_tested
     assert left.title == "Other accounts can open your private pages"
+
+
+@pytest.mark.docker
+def test_nobody_else_can_use_the_app_until_the_test_is_done(state_dir, monkeypatch):
+    # Another program on this computer, that asks for a page the whole time and makes an account.
+    answers, done, port = set(), Event(), sandbox.free_port()
+    monkeypatch.setattr(sandbox, "free_port", lambda **_: port)
+    url, account = f"http://127.0.0.1:{port}", {"name": "stranger", "password": "made-up"}
+    form = {**account, "repeat": "made-up", "terms": "on"}
+
+    def ask():
+        while not done.wait(0.05):
+            with contextlib.suppress(httpx.TransportError):  # the proxy has to start first
+                answers.add(httpx.get(f"{url}/notes", trust_env=False).status_code)
+                answers.add(httpx.post(f"{url}/signup", data=form, trust_env=False).status_code)
+
+    stranger, let_in = Thread(target=ask, daemon=True), sandbox.let_people_in
+
+    def test_is_done(*args):
+        done.set()
+        stranger.join()
+        return let_in(*args)
+
+    monkeypatch.setattr(sandbox, "let_people_in", test_is_done)
+    stranger.start()
+    try:
+        report = run_app(TIGHT, FakePerson(interactive=False), Options(keep=True))
+        assert report.findings == []
+        assert answers == {403}
+        # The commands of the report have to work after the test.
+        assert "Log in" in httpx.get(url, trust_env=False).text
+        # Our own browser was the first one, so it is the owner.
+        assert "already has an owner" in httpx.post(f"{url}/signup", data=form).text
+    finally:
+        done.set()
+        for run in state_dir.iterdir():
+            sandbox.cleanup(run.name)
 
 
 @pytest.mark.docker

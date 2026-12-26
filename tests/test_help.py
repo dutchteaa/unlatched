@@ -312,6 +312,7 @@ def try_to_get_in(monkeypatch, tmp_path):
     monkeypatch.setattr("unlatched.run.find_setup_code", lambda run_id: SimpleNamespace(code=""))
     monkeypatch.setattr("unlatched.run.ByHand", lambda *args: SimpleNamespace(use_the_app=print))
     monkeypatch.setattr(_Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(sandbox, "let_people_in", lambda *args: True)
     monkeypatch.setattr(sandbox, "versions", lambda: "unlatched 1, Docker 2")
     monkeypatch.setattr(sandbox, "image_digest", lambda image: "sha256:abc")
     monkeypatch.setattr(sandbox, "was_downloaded", lambda image: "home" not in image)

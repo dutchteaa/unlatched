@@ -149,6 +149,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         entry=entry,
         port=port,
         places=places,
+        only_browser=not options.manual,
     )
     notes = sandbox.lookups_file(run_id).parent
     compose = add_dns(compose, run_id=run_id, script=sandbox.LOOKUPS, notes=notes, user=user)
@@ -201,7 +202,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         kept = False
         try:
             keep = options.keep and finished
-            if keep and not _can_be_opened(run_id):
+            if keep and not _can_be_opened(run_id, port):
                 person.show("\nThe sandbox can't be opened anymore, because its proxy stopped.")
                 keep = False
             if keep:
@@ -233,10 +234,13 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
     return report
 
 
-def _can_be_opened(run_id: str) -> bool:
-    """Tell if the user can still reach the app. An error here may not cost them the report."""
+def _can_be_opened(run_id: str, port: int) -> bool:
+    """Let the user in, and tell if they can still reach the app.
+
+    An error here may not cost them the report.
+    """
     with contextlib.suppress(SandboxError):
-        return sandbox.proxy_runs(run_id)
+        return sandbox.proxy_runs(run_id) and sandbox.let_people_in(run_id, port)
     return False
 
 
@@ -615,6 +619,8 @@ class _Test:
                     ) from None
                 # An open page can keep sending requests, and those are not the user's.
                 browser.close()
+                if not sandbox.let_people_in(self.run_id, self.port):
+                    raise SandboxError("The proxy of the sandbox stopped.") from None
                 _show_cannot_enter(
                     self.person, problem, browser, has_login=bool(self.options.login)
                 )

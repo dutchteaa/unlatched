@@ -119,13 +119,14 @@ class Request(SimpleNamespace):
             self.headers["Host"] = value
 
 
-def ask(proxy, host, method="GET", path="/notes?a=1", **headers):
+def ask(proxy, host, method="GET", path="/notes?a=1", client="172.31.0.1", **headers):
     request = Request(
         scheme="http", host="web", port=80, method=method, path=path, timestamp_start=1.0
     )
     request.headers = Headers({"Host": host, **headers})
     request.get_content = lambda strict: b""
     flow = SimpleNamespace(id=host, metadata={}, request=request, response=None)
+    flow.client_conn = SimpleNamespace(peername=(client, 40000))
     asyncio.run(proxy.requestheaders(flow))
     proxy.request(flow)
     proxy.recording.flush()
@@ -687,6 +688,95 @@ def test_an_address_that_no_browser_sends_is_refused(proxy, path):
     flow, recorded = ask(proxy, HOST, path=path)
     assert flow.response.status_code == 403
     assert recorded == []
+
+
+OPEN_PATH = "/__unlatched__/open"
+IN_THE_SANDBOX = "172.30.0.7"  # only our own browser gets this far, see `client_connected`
+
+
+@pytest.fixture
+def busy(proxy, monkeypatch):
+    """The proxy while the automatic browser does the work."""
+    monkeypatch.setenv("UNLATCHED_ONLY_BROWSER", "1")
+    addon = Unlatched()
+    yield addon
+    addon.recording.close()
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize("path", ["/", "/notes/1", "/__unlatched__/canary.txt", OPEN_PATH])
+@pytest.mark.parametrize("headers", [{}, BROWSER, {"X-Unlatched-Replay": SECRET}])
+def test_nobody_else_can_use_the_app_during_the_test(busy, method, path, headers):
+    # They would open private pages, make an account or log out, and we would think it was us.
+    for _ in range(2):  # the first one didn't open anything either
+        flow, recorded = ask(busy, HOST, method, path, **headers)
+        assert flow.response.status_code == 403
+        assert flow.request.host == "web"  # nobody looked up where the app is
+        assert recorded == []
+
+
+def test_our_own_requests_and_our_browser_still_get_an_answer_during_the_test(busy):
+    assert ask(busy, HOST, **REAL)[0].response is None
+    flow, recorded = ask(busy, HOST, client=IN_THE_SANDBOX)
+    assert flow.response is None
+    assert recorded == ["/notes?a=1"]
+
+
+def test_only_we_can_let_people_in(busy):
+    # A page of the app can know the value of the browser, but that one is not enough.
+    assert ask(busy, HOST, path=OPEN_PATH, client=IN_THE_SANDBOX, **BROWSER)[0].response
+    assert ask(busy, HOST)[0].response.status_code == 403
+    flow, _ = ask(busy, HOST, path=OPEN_PATH, **REAL)
+    asyncio.run(busy.responseheaders(flow))
+    assert flow.response.status_code == 200
+    assert flow.response.headers["X-Unlatched-Answer"] == SECRET
+    flow, recorded = ask(busy, HOST)
+    assert flow.response is None
+    assert recorded == ["/notes?a=1"]
+
+
+AWAY_FROM_HERE = {"Sec-Fetch-Site": "cross-site"}
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},  # a page can leave out where it is, but not that it is another website
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+        {"Origin": "http://localhost.evil.example"},
+        {"Referer": "http://evil.example/http://localhost:4000/"},
+        {"Origin": "https://evil.example", "Referer": "http://localhost:4000/"},
+    ],
+)
+def test_another_website_can_not_use_the_app(proxy, headers):
+    # The browser of the user has our cookies, and any website that is open can send it here.
+    flow, recorded = ask(proxy, HOST, "POST", **AWAY_FROM_HERE, **headers)
+    assert flow.response.status_code == 403
+    assert recorded == []
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},  # an old browser, or a program such as curl
+        {"Sec-Fetch-Site": "none"},  # someone typed the address
+        {"Sec-Fetch-Site": "same-origin"},
+        {"Sec-Fetch-Site": "same-site"},  # another part of the app: the port doesn't count
+        # For a browser, these two names of this computer are two websites.
+        {**AWAY_FROM_HERE, "Origin": "http://localhost:4000"},
+        {**AWAY_FROM_HERE, "Referer": "http://[::1]:4000/notes"},
+    ],
+)
+def test_the_pages_of_the_app_itself_still_work(proxy, headers):
+    flow, recorded = ask(proxy, HOST, **headers)
+    assert flow.response is None
+    assert len(recorded) == 1
+
+
+def test_the_automatic_browser_and_our_replays_can_come_from_another_website(proxy):
+    assert ask(proxy, HOST, client=IN_THE_SANDBOX, **AWAY_FROM_HERE)[0].response is None
+    assert ask(proxy, HOST, **REAL, **AWAY_FROM_HERE)[0].response is None
 
 
 # --- Other ways to send a browser away --------------------------------------
