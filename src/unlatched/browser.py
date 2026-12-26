@@ -21,6 +21,7 @@ from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsp
 from urllib.request import ProxyHandler, build_opener
 
 MAX_PLACES = 300  # that we remember of each kind, because a page can ask for endless ones
+LONG_WAITS = 600  # seconds for all visitors together, only if the app itself says how long to wait
 
 
 def words(text: str) -> str:
@@ -296,6 +297,7 @@ UNCLEAR = "the app did not show if"  # and then what we tried
 VERIFY_EMAIL = "the app wants to verify your email address, and no email can arrive in the sandbox"
 CAPTCHA = "the sign-up page has a captcha"
 ONLY_ERRORS = "the app only answered with errors"
+TOO_MANY_REQUESTS = "the app said that there were too many requests"
 
 VERIFY_EMAIL_TEXT = re.compile(
     r"\bverif(y|ied|ication)\b.{0,30}\b(e-?mail|inbox|address|link|account)\b"
@@ -472,10 +474,10 @@ ARGUMENTS = [
 ]
 
 
-def seconds_to_wait(headers: dict) -> int:
-    """Return how long an app that is too busy wants us to wait."""
-    after = headers.get("retry-after", "")
-    return max(int(after), 1) if after.isdecimal() else 1
+def told_to_wait(headers: dict) -> int:
+    """Return how long an app that is too busy wants us to wait, or 0 if it doesn't say."""
+    after = headers.get("retry-after") or headers.get("ratelimit-reset", "")
+    return max(int(after), 1) if after.isdecimal() else 0
 
 
 def only_takes_email(info: dict) -> bool:
@@ -675,6 +677,7 @@ class Visitor:
         self.common_logins = config["common_logins"]
         self.only_given = config["only_given"]
         self.patience = 60  # seconds in the whole run to wait for an app that is busy or restarts
+        self.told = [LONG_WAITS]  # what is left of that
         self.waiting = set()  # requests without an answer yet
         self.endless = set()  # addresses that never finish, such as live updates
         self.contacted = set()  # other servers that the pages load something from
@@ -692,8 +695,16 @@ class Visitor:
         self.uploads = self.failed_uploads = 0  # files that we chose, and that we could not choose
         self.made = 0
         self.tried = set()
-        self.deadline = 0.0
 
+    deadline = 0.0
+    places = frozenset()
+    told = (0,)
+    # A page that is there can still miss its files, because the app allows only so many requests or
+    # still starts. These are the shapes of their addresses.
+    refused: dict[str, tuple[int, int]] = {}  # on this page: the status, and how long to wait
+    refusals: dict[str, int] = {}  # how many times in a row
+    works = frozenset()  # what we got before
+    broken = frozenset()  # what never works, so don't wait for that anymore
     # The port inside the container for each published port, but not for the one that we open.
     container_ports: dict[str, int] = {}
     wrote = False  # True: the page sent something, and not only a question
@@ -787,6 +798,8 @@ class Visitor:
                     self.remember_server(blocked)
         request = response.request
         wrote = request.method not in ("GET", "HEAD", "OPTIONS")
+        if not wrote and self.is_ours(response.url) and not request.is_navigation_request():
+            self.on_file(shape(response.url), response)
         if self.noting and wrote:
             self.sent.append((response.url, response.status))
         if self.chosen and wrote and response.status < 400:
@@ -803,7 +816,7 @@ class Visitor:
         if wrote:
             self.statuses = (*self.statuses, response.status)
             if response.status == 429:
-                self.busy = seconds_to_wait(response.headers)
+                self.busy = told_to_wait(response.headers) or 1
         if response.status == 429 or response.status >= 500:
             if is_login or request.is_navigation_request() or (wrote and not self.login):
                 self.app_failed, self.too_many = True, response.status == 429
@@ -812,6 +825,50 @@ class Visitor:
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
             self.on_answer(request)
+
+    def on_file(self, place: str, response):
+        """Remember if the app gives this part of a page, or first wants us to wait."""
+        if response.status in (429, 502, 503):
+            wait = response.status, told_to_wait(response.headers)
+            self.refused = {**self.refused, place: wait}
+            return
+        if place in self.refusals or place in self.refused:
+            # Some pages ask once more themselves.
+            self.refused = {other: wait for other, wait in self.refused.items() if other != place}
+            self.refusals = {**self.refusals, place: 0}
+            self.broken -= {place}
+        if response.status < 400 and len(self.works) < MAX_PLACES:
+            self.works |= {place}
+
+    def to_wait_for(self) -> list[int]:
+        """Return how long each part that this page misses wants us to wait.
+
+        A part that never works says nothing about the page. It can be turned off, or ask another
+        server. But if it worked before and there are too many requests now, the page is not whole.
+        """
+        left = []
+        for place, (status, seconds) in self.refused.items():
+            if place in self.broken:
+                continue
+            self.refusals = {**self.refusals, place: self.refusals.get(place, 0) + 1}
+            most = 9 if status != 429 else float("inf") if place in self.works else 1
+            if self.refusals[place] > most:
+                self.broken |= {place}
+            else:
+                left.append(seconds)
+        return left
+
+    def wait(self, seconds: int, page) -> bool:
+        """Wait as long as the app wants. Without `seconds`, it only said that it is too busy."""
+        if (seconds or 1) <= self.patience:
+            self.patience -= seconds or 1
+        elif 0 < seconds <= self.told[0]:
+            self.told[0] -= seconds
+        else:
+            return False
+        page.wait_for_timeout((seconds or 1) * 1000)
+        self.deadline += seconds or 1  # this is not our own time
+        return True
 
     def on_failure(self, request):
         self.on_answer(request)
@@ -911,21 +968,28 @@ class Visitor:
         answer, error, failed_before = None, "", (self.app_failed, self.too_many)
         try:
             address = urljoin(self.base, address)
-            answer = page.goto(address, wait_until="domcontentloaded")
             # Some apps restart after their setup. The proxy answers 502 until they are back. And
             # some allow only so many requests per minute, and can say how long to wait.
-            while answer and answer.status in (429, 502, 503):
-                seconds = seconds_to_wait(answer.headers)
-                if seconds > self.patience:
-                    break
-                self.patience -= seconds
-                page.wait_for_timeout(seconds * 1000)
+            while True:
+                self.refused = {}
                 answer = page.goto(address, wait_until="domcontentloaded")
-            self.settle(page)
+                if answer and answer.status in (429, 502, 503):
+                    waits = [told_to_wait(answer.headers)]
+                else:
+                    self.settle(page)
+                    waits = self.to_wait_for()
+                if not waits or not self.wait(max(waits), page):
+                    break
+            if answer and answer.status in (429, 502, 503):
+                self.settle(page)
         except Exception as problem:
             error = re.search(r"net::\w+|$", str(problem))[0] or "it did not load"
         # Without an error or an answer, this page was already open.
         self.status = 0 if error else answer.status if answer else 200
+        # What such a page shows is an error, and it can look very different from the real one.
+        lost = {place for place, (status, _) in self.refused.items() if status == 429}
+        if self.status < 400 and lost & self.works - self.broken:
+            self.status, self.app_failed, self.too_many = 429, True, True
         if not self.is_down():
             self.app_failed, self.too_many = failed_before  # it only failed for a moment
         if page == self.page:
@@ -1661,9 +1725,11 @@ class Visitor:
                 return {"ok": True, "how": f"logged in as {user}"}
         if self.only_given:
             if self.got_error and not self.got_page:
-                return {"ok": False, "why": ONLY_ERRORS}
+                return {"ok": False, "why": TOO_MANY_REQUESTS if self.too_many else ONLY_ERRORS}
             if self.wants_email_verification:
                 return {"ok": False, "why": VERIFY_EMAIL}
+            if self.too_many:
+                return {"ok": False, "why": TOO_MANY_REQUESTS}
             why = "the app did not accept this --user and --password"
             if self.unclear or self.app_failed:
                 why = f"{UNCLEAR} this --user and --password works"
@@ -1681,11 +1747,13 @@ class Visitor:
         if self.logged_in():
             return {"ok": True, "how": "got in"}
         if self.got_error and not self.got_page:
-            return {"ok": False, "why": ONLY_ERRORS}
+            return {"ok": False, "why": TOO_MANY_REQUESTS if self.too_many else ONLY_ERRORS}
         if self.wants_email_verification:
             return {"ok": False, "why": VERIFY_EMAIL}
         if self.saw_captcha:
             return {"ok": False, "why": CAPTCHA}
+        if self.too_many:
+            return {"ok": False, "why": TOO_MANY_REQUESTS}
         if self.asks_for_code() and not self.find(LOG_IN):
             why = "found no login page, but a field for a secret or code that we don't have"
             return {
@@ -1763,11 +1831,7 @@ class Visitor:
     def may_send_again(self) -> bool:
         """Wait if the app was too busy to look at the form that we just sent, and said so."""
         seconds, self.busy = self.busy, 0
-        if not seconds or seconds > self.patience:
-            return False
-        self.patience -= seconds
-        self.page.wait_for_timeout(seconds * 1000)
-        return True
+        return bool(seconds) and self.wait(seconds, self.page)
 
     def was_judged(self, names: list[dict], user: str) -> bool:
         """Tell if the app compared this login with its accounts, by what happened to the form."""
@@ -2559,6 +2623,7 @@ class Visitor:
         other.password = f"Unlatched-{secrets.token_hex(6)}-8"
         other.taken = {self.user, self.email, self.full_name, *self.names}
         other.endless, other.contacted = self.endless, self.contacted
+        other.told, other.works, other.broken = self.told, self.works, self.broken
         other.https, other.not_loaded = self.https, self.not_loaded
         other.not_reached = self.not_reached
         other.other_login, other.login_in_frame = self.other_login, self.login_in_frame

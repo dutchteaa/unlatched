@@ -3272,6 +3272,133 @@ def test_waiting_until_the_app_wants_to_answer(answers, waits, status):
     assert visitor.status == status
 
 
+@pytest.mark.parametrize(
+    ("headers", "seconds"),
+    [
+        ({}, 0),
+        ({"retry-after": "7"}, 7),
+        ({"ratelimit-reset": "42"}, 42),
+        ({"retry-after": "7", "ratelimit-reset": "42"}, 7),
+        ({"retry-after": "soon"}, 0),
+    ],
+)
+def test_an_app_can_say_how_long_to_wait(headers, seconds):
+    assert browser.told_to_wait(headers) == seconds
+
+
+class Files:
+    """A page that is always there, with files that get these answers, one after another."""
+
+    def __init__(self, files, after="", page=200):
+        self.files, self.after, self.page = files, after, page
+        self.waits, self.opened, self.time = [], 0, 0
+
+    def goto(self, address, wait_until):
+        self.opened += 1
+        for path, answers in self.files.items():
+            status = answers.pop(0) if len(answers) > 1 else answers[0]
+            headers = {"retry-after": self.after} if self.after and status >= 400 else {}
+            answer = answer_to("GET", status, headers)
+            answer.url = answer.request.url = f"http://127.0.0.1:1{path}"
+            self.visitor.on_response(answer)
+        return SimpleNamespace(status=self.page, headers={})
+
+    def wait_for_timeout(self, milliseconds):
+        self.waits.append(milliseconds / 1000)
+
+
+def opens(files, told=100, **values):
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.patience, visitor.waiting = "http://127.0.0.1:1", 60, set()
+    visitor.places, visitor.told = {visitor.base}, [told]
+    visitor.page = Files(files, **values)
+    visitor.page.visitor, visitor.deadline = visitor, 0
+    visitor.settle = lambda page: None
+    return visitor
+
+
+def test_a_page_without_its_files_is_opened_again():
+    visitor = opens({"/app.js": [200, 429, 429, 200], "/api/me": [401]}, after="30")
+    for _ in range(2):
+        assert visitor.open("/")
+        assert (visitor.status, visitor.app_failed) == (200, False)
+    assert (visitor.page.waits, visitor.page.opened) == ([30, 30], 4)
+    # This time was for the app, and not for what we do.
+    assert visitor.deadline == 60
+
+
+@pytest.mark.parametrize("status", [502, 503])
+def test_a_page_waits_for_a_part_of_the_app_that_still_starts(status):
+    visitor = opens({"/api/info": [status, status, status, 200]})
+    assert visitor.open("/")
+    assert visitor.page.waits == [1, 1, 1]
+
+
+@pytest.mark.parametrize(
+    ("status", "after", "waits"),
+    [(503, "", 9), (429, "", 1), (429, "20", 1), (429, "3600", 0), (404, "", 0), (500, "", 0)],
+)
+def test_a_part_that_never_works_does_not_hold_us_up(status, after, waits):
+    # Such as something that is turned off, or that asks another server.
+    visitor = opens({"/app.js": [200], "/api/news": [status]}, after=after)
+    for _ in range(5):
+        assert visitor.open("/")
+        assert (visitor.status, visitor.app_failed) == (200, False)
+    assert len(visitor.page.waits) == waits
+
+
+def test_a_page_that_never_gets_its_files_back_is_no_page_of_the_app():
+    # What it shows now is an error, and that says nothing about who is logged in.
+    visitor = opens({"/app.js": [200, 429]}, after="40")
+    visitor.open("/")
+    assert not visitor.is_down()
+    visitor.open("/")
+    assert visitor.is_down()
+    assert (visitor.app_failed, visitor.too_many) == (True, True)
+    # First the time that every app gets, and then the time for an app that says how long.
+    assert visitor.page.waits == [40, 40, 40]
+    assert visitor.told == [20]
+    visitor.open("/")
+    assert visitor.page.waits == [40, 40, 40]
+
+
+def test_only_what_a_page_loads_from_the_app_itself_counts():
+    visitor = opens({"/app.js": [200]})
+    for method, url in [("POST", "http://127.0.0.1:1/visits"), ("GET", "http://other.test/a.js")]:
+        answer = answer_to(method, 429, {"retry-after": "9"})
+        answer.url = url
+        visitor.on_response(answer)
+    assert not visitor.refused
+
+
+def test_all_visitors_together_have_one_limit_for_long_waits():
+    config = {"address": "a", "places": [], "container_ports": {}, "canary": "c", "password": "p"}
+    config |= {"given_logins": [], "common_logins": [], "only_given": False}
+    visitor = browser.Visitor(MagicMock(), {**config, "network": "172.20.0.0/16"})
+    assert visitor.someone_else().told is visitor.told
+
+
+@pytest.mark.parametrize("given", [True, False])
+@pytest.mark.parametrize("got_page", [True, False])
+def test_too_many_requests_is_a_reason_of_its_own(given, got_page):
+    visitor = object.__new__(browser.Visitor)
+    visitor.given_logins, visitor.common_logins, visitor.only_given = [], [], given
+    visitor.use_filled_in_login = visitor.logged_in = lambda: False
+    visitor.page = SimpleNamespace(url="http://127.0.0.1:1/", frames=[])
+    visitor.find = lambda pattern, *_, **__: None
+    visitor.fields = visitor.controls = lambda root=None: []
+
+    def create():
+        visitor.got_error, visitor.got_page, visitor.too_many = True, got_page, True
+
+    visitor.create_account = create
+    if given:
+        visitor.given_logins = [("me", "secret")]
+        visitor.log_in = lambda *_: create()
+    answer = visitor.find_a_way_in()
+    assert answer == {"ok": False, "why": "the app said that there were too many requests"}
+
+
 class WithMenu(Unsteady):
     """The page is only a message, but has a button that opens a menu. `menus` is ours, theirs."""
 

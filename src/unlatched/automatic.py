@@ -24,6 +24,7 @@ import httpx
 
 from unlatched import sandbox
 from unlatched.addon import browser_value
+from unlatched.browser import LONG_WAITS
 from unlatched.compose import APP_NETWORK, LABEL, PROXY_PORT, PROXY_SERVICE
 from unlatched.replay import PROXY_STOPPED, TIME_IS_UP, TimeLimit
 from unlatched.sandbox import SandboxError, run_dir
@@ -60,6 +61,7 @@ PACKAGES = {
         ),
     },
 }
+TIMEOUT = 300 + LONG_WAITS  # seconds for one command, because all long waits can be in the same one
 LOOK_AT_PROXY = 5  # seconds. How often we look, while the browser is busy
 # A page of the app could break into the browser, and then it can say anything to us.
 MAX_SAID = 10 * 1024 * 1024  # characters in the whole run. Normally it is less than 1 MB
@@ -449,7 +451,7 @@ class AutomaticBrowser:
             sandbox.docker("rm", "--force", "--volumes", self.name)
         self.close()
 
-    def do(self, command: str, timeout: float = 300, **values) -> dict:
+    def do(self, command: str, timeout: float = TIMEOUT, **values) -> dict:
         """Run one command. The answer always has `ok`, and `why` if it did not work.
 
         It has `broken` if that is our own problem, and not something that the app doesn't have.
