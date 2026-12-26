@@ -487,7 +487,7 @@ def test_a_docker_with_a_new_id_still_has_our_run(dockers):
 
 
 def test_a_lost_container_in_another_docker_is_not_the_run(dockers):
-    # If someone selects another Docker right before the browser starts, that one can stay there.
+    # We know no way to get one, but one container is no proof that the whole run is there.
     dockers.selected = "second"
     dockers.things["second"].append(f"unlatched-{dockers.run_id}-browser")
     with pytest.raises(SandboxError, match="another Docker"):
