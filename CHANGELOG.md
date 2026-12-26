@@ -21,7 +21,7 @@ More honest numbers:
 
 - Parts of pages that are the same for everyone are now skipped, and the report says how many. Before, they counted as protected.
 - Only counts a well-known login if the app really looked at it. Many apps answer a wrong password with a `400` or `422`. They also do that for a name that is no email address, so unlatched can't tell the difference. For those apps, the report now says "not tested" and no longer "none of the 4 we tried works".
-- Only counts a file as uploaded if the app took it. If the app refused all of them, the report warns you.
+- Only counts a file as uploaded if the app took it. If the app refused all of them, the report warns you. It also recognises our picture if the app sends it between other things in one request.
 - Says that it could not log out if the app never got a request for that. Before, it said that the app still showed private pages.
 - Says that pages were left out if there were too many of them, and not only if the time was up.
 - If a finding needs a special header, that header is in its `curl` command.
@@ -31,6 +31,9 @@ Apps that didn't start:
 - A file that unlatched doesn't copy, such as `.env` or `/etc/localtime`, is now left out. Before, the app got an empty folder in that place, and then Docker often refused to start it.
 - If an app misses its settings, unlatched says so and tells you how to give test values with `--env-file`. Before, it often only said "Try again".
 - If Docker refuses a volume or a file, unlatched names the one that caused it.
+- If a part of the app stopped, only its own messages count for the likely cause. Before, a harmless "not found" from a database could blame a volume that had nothing to do with it.
+- The automatic browser no longer crashes if a page sends something before the first click. In some apps, the test ended there.
+- If unlatched itself makes a mistake, it says so and where to report it. Before, it gave advice about your login.
 - Says that `--port` is the port inside the container, and that the first login of an app is often in its documentation.
 
 ## 0.5.2 - 2026-12-26

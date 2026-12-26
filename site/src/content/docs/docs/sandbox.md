@@ -58,7 +58,7 @@ Containers are not a perfect wall. Use a virtual machine for an app that you don
 
 ## The app won't start
 
-Some apps can't work with these limits. unlatched then shows the last messages of the app and the most likely cause. These are the usual ones:
+Some apps can't work with these limits. unlatched then shows the last messages of the app, and the most likely cause if it can find one. These are the usual ones:
 
 **A value is missing.** Make a file with made-up values, and pass it with `--env-file test.env`. If a variable in the compose file has no value, unlatched lists it before starting. It mentions it again if the app fails to start or only gives errors. The same goes for an `env_file`, because unlatched never reads that.
 
