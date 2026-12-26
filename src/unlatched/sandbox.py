@@ -548,7 +548,7 @@ def check_isolation(run_id: str) -> None:
         docker(
             *("run", "--detach", "--label", label, "--name", name, "--network", name),
             *(f"--cap-drop={capability}" for capability in DROPPED_CAPABILITIES),
-            *("--entrypoint", "sleep", PROXY_IMAGE, "60"),
+            *("--oom-score-adj=1000", "--entrypoint", "sleep", PROXY_IMAGE, "60"),
         )
         bridge = bridge_name(network)
         found = reachable_addresses(_host_addresses(bridge))
@@ -714,7 +714,7 @@ def _make_volumes_writable(run_id: str) -> None:
     mounts = [f"--volume={name}:/v/{number}" for number, name in enumerate(volumes)]
     docker(
         *("run", "--rm", "--label", f"{LABEL}={run_id}", "--name", f"unlatched-{run_id}-volumes"),
-        *("--network", "none", "--pull", "never"),
+        *("--network", "none", "--pull", "never", "--oom-score-adj=1000"),
         *("--cap-drop", "ALL", "--user", "0:0", "--entrypoint", "sh", *mounts),
         *(PROXY_IMAGE, "-c", script),
     )

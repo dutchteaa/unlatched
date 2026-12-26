@@ -1191,6 +1191,8 @@ def test_no_container_can_use_up_this_computer(build, tmp_path, memory):
     for service in services.values():
         assert 0 < service["mem_limit"] < memory
         assert service["pids_limit"] >= 4096  # some databases don't start with less
+        # If the memory is full, Linux stops the sandbox and not a program of the user.
+        assert service["oom_score_adj"] == 1000
         # Also if Docker normally sends logs somewhere else. The user can read these.
         assert service["logging"]["driver"] == "json-file"
         assert service["logging"]["options"]["max-size"]

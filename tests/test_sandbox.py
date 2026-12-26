@@ -179,6 +179,25 @@ def running(marker):
     return found.stdout.split()
 
 
+@pytest.mark.parametrize("start", [sandbox.check_isolation, sandbox._make_volumes_writable])
+def test_our_own_short_containers_never_go_before_a_program_of_the_user(monkeypatch, start):
+    # If the memory is full, Linux first stops what has this number.
+    commands = []
+
+    def docker(*args):
+        commands.append(args)
+        if args[0] == "run":
+            raise SandboxError("enough")
+        mounts = [{"Type": "volume", "Name": "v"}]
+        return json.dumps([{"Config": {"User": "1000"}, "Mounts": mounts}])
+
+    monkeypatch.setattr(sandbox, "docker", docker)
+    monkeypatch.setattr(sandbox, "_remove_docker_objects", lambda run_id: None)
+    with pytest.raises(SandboxError, match="enough"):
+        start("0123456789ab")
+    assert "--oom-score-adj=1000" in commands[-1]
+
+
 @pytest.mark.skipif(not hasattr(os, "killpg"), reason="needs Linux, and stops pytest elsewhere")
 @pytest.mark.parametrize("how", ["timeout", "Ctrl+C"])
 def test_a_command_is_stopped_with_everything_that_it_started(how, monkeypatch):

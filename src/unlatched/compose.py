@@ -896,6 +896,8 @@ def add_limits(compose: dict, memory: int) -> dict:
             # A request can still make the proxy use a lot of memory, for example a packed upload.
             "mem_limit": min(PROXY_MEMORY, most) if name == PROXY_SERVICE else most,
             "pids_limit": 8192,  # programs and threads together
+            # If the memory is full, Linux stops these first, and not the programs of the user.
+            "oom_score_adj": 1000,
             "logging": {"driver": "json-file", "options": {"max-size": "50m"}},
         }
     return {**compose, "services": services}

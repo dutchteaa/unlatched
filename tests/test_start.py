@@ -276,6 +276,14 @@ def test_every_container_has_limits(tiny):
         assert json.loads(log)["Config"]["max-size"]
 
 
+def test_linux_stops_the_sandbox_first_if_there_is_no_memory_left(tiny):
+    # All containers together can use more than this computer has. Then it is not the turn of the
+    # programs of the user.
+    score = "print(open('/proc/1/oom_score_adj').read())"
+    for service in ("web", "cache", "unlatched-proxy", "unlatched-dns"):
+        assert python_in(container(tiny[0], service), score) == "1000"
+
+
 def test_we_notice_that_our_proxy_stopped(run_id, tmp_path):
     url = start(run_id, web_server(tmp_path, "exec python3 -m http.server 8000"))
     docker("kill", container(run_id, "unlatched-proxy"))

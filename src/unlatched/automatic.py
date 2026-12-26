@@ -358,6 +358,7 @@ class AutomaticBrowser:
             *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
             *("--memory", "2g", "--shm-size", "512m", "--pull", "never"),
             *("--pids-limit", "4096"),  # programs and threads together
+            *("--oom-score-adj", "1000"),  # see `add_limits`
             *("--log-driver", "none"),  # we read what it says ourselves, and only a part of it
             *("--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp"),
             *("--env", "PYTHONPATH=/unlatched/packages"),

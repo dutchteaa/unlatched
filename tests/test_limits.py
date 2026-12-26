@@ -219,6 +219,7 @@ def test_the_browser_can_not_start_endless_programs(tmp_path, monkeypatch):
     with slow_browser(tmp_path, monkeypatch) as (browser, _):
         command = browser.docker_command
     assert int(command[command.index("--pids-limit") + 1]) >= 2048  # one page can have many
+    assert command[command.index("--oom-score-adj") + 1] == "1000"
     # Docker would save everything that it says too, and we already read that ourselves.
     assert command[command.index("--log-driver") + 1] == "none"
 
