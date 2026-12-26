@@ -6155,6 +6155,42 @@ result["says"] = notes[0]["says"]
     assert on_page(page, steps) == {"says": says}
 
 
+TOUR = """<ul id=list></ul><input id=item><button id=add>Add</button>
+<button id=page>Close</button><div role=dialog style="position: fixed; inset: 0; background: #eee">
+{}</div><script>
+add.onclick = () => fetch("/add", {{method: "POST", body: item.value}});
+for (const button of document.querySelectorAll("[role=dialog] button"))
+  button.onclick = () => button.parentElement.remove();
+</script>"""
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("dialog", "pressed", "saved"),
+    [
+        ("Welcome to your list! <button id=x aria-label='Close tour'>x</button>", "x", True),
+        ("Here you add things. <button id=n>Next</button><button id=s>Skip</button>", "s", True),
+        # This asks something, or does something. It is no introduction.
+        ("Your name? <input name=who><button id=x>Close</button>", None, False),
+        ("Your trial is over. <button id=x>Close account</button>", None, False),
+        # Some apps show a whole page in a dialog, and this is what you can do there.
+        ("Your lists <button id=n>New list</button><button id=x>Close</button>", None, False),
+        ("Files <input type=file hidden><button id=x>Close</button>", None, False),
+    ],
+)
+def test_an_introduction_on_top_of_a_page_is_closed(dialog, pressed, saved):
+    steps = """
+sent.clear()
+visitor.open = lambda address: None  # it opens the page again when it is done
+visitor.close_tour()
+result["pressed"] = page.evaluate("pressed")
+visitor.use_loose_fields(page.url)
+result["saved"] = sent == [["add", visitor.canary]]
+"""
+    found = on_page(COMPONENTS + TOUR.format(dialog), steps)
+    assert found == {"pressed": [pressed] if pressed else [], "saved": saved}
+
+
 SIGN_UP_BY_SCRIPT = """<a href='#/join'>Create an account</a>
 <p id=said></p><input name=email><p id=more></p><button type=button id=go>Continue</button><script>
 let step = 0;

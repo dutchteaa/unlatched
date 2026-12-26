@@ -2372,6 +2372,23 @@ class Visitor:
             if not found or not self.click(found[1]):
                 return
 
+    def close_tour(self):
+        """Close a dialog with only something to read, such as an introduction to this page.
+
+        Everything below only looks in an open dialog, so the page itself would stay unused. Only
+        a button in the dialog counts, because "Close" on the page can be for what it shows. Some
+        apps show a whole page in a dialog, so one with something to add or to fill in stays open.
+        """
+        dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
+        if not dialogs.count():
+            return
+        if any(info["visible"] or info["kind"] == "file" for info, _ in self.fields(dialogs.last)):
+            return
+        if any(adds_something(info) for info, _ in self.controls(dialogs.last)):
+            return
+        if found := self.find(GO_AWAY, dialogs.last, avoid=NOT_AWAY, icons=False):
+            self.click(found[1])
+
     def open_menus(self) -> list[str]:
         """Return the links to the main parts that are only in the page after we open a menu.
 
@@ -2485,6 +2502,7 @@ class Visitor:
 
     def create_things(self, address: str):
         """Fill in the forms on this page, and the ones behind buttons such as "New note"."""
+        self.close_tour()
         self.use_forms(address)
         self.use_loose_files(address)
         self.use_loose_texts(address)
