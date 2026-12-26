@@ -689,6 +689,77 @@ def test_a_loose_button_is_only_clicked_if_it_clearly_adds_something(table, clic
         assert bool(pressed) is clicked, label
 
 
+def adds(label, place, href=None):
+    return control(label, href=href) | {"place": place}
+
+
+def many_pages(pages, opens=None):
+    """Return a visitor of an app with these buttons on its pages, and what they clicked on.
+
+    `opens`: what is there too after a click on the button in this place.
+    """
+    visitor, clicked = sees(control(""))
+    visitor.canary, opens, shown = CANARY, opens or {}, []
+
+    def open_page(address):
+        visitor.page.url = address
+        shown[:] = pages[address.removeprefix(visitor.base)]
+        return True
+
+    def click(info, sends=False):
+        clicked.append((visitor.page.url.removeprefix(visitor.base), info["place"]))
+        shown.extend(opens.get(info["place"], []))
+        return True
+
+    visitor.open, visitor.click = open_page, click
+    visitor.controls = lambda root=None: [(info, info) for info in shown]
+    visitor.fields = lambda root=None: [(i, None) for i in shown if "kind" in i]
+    for path in pages:
+        open_page(visitor.base + path)
+        visitor.create_things(visitor.base + path)
+    return visitor, clicked
+
+
+def test_a_button_of_the_page_itself_goes_before_the_one_on_every_page():
+    menu, own = adds("Create", "nav"), adds("Create", "main")
+    pages = {"/": [menu], "/notes": [menu, own], "/tags": [menu, own], "/help": [menu]}
+    _, clicked = many_pages(pages)
+    assert clicked == [("/", "nav"), ("/notes", "main"), ("/tags", "main")]
+
+
+def test_a_button_that_is_on_a_lot_of_pages_is_not_pressed_on_all_of_them():
+    _, clicked = many_pages({f"/{name}": [adds("New", "main")] for name in "abcdefgh"})
+    assert clicked == [("/a", "main")]
+    # Not on the first page, so it can be another button each time. But there is a limit.
+    pages = {"/": []} | {f"/{name}": [adds("New", "main")] for name in "abcdefgh"}
+    _, clicked = many_pages(pages)
+    assert clicked == [(f"/{name}", "main") for name in "abcd"]
+
+
+def test_buttons_with_other_words_in_the_same_place_have_a_limit_too():
+    row = [adds(f"Add a page to {one}{two}", "li") for one in "abcdefgh" for two in "abcde"]
+    _, clicked = many_pages({"/": []} | {f"/{name}": row for name in "abcdefghijkl"})
+    # Each of them once, as before, and then only a few on the other pages.
+    assert len(clicked) == 40 + 8
+
+
+def test_the_harmless_things_in_a_small_menu_are_used():
+    link = adds("Import", "link", href="http://127.0.0.1:1/import")
+    danger = [adds("New password, log out", "out"), adds("Create and delete old ones", "bad")]
+    other = [adds("Help", "help"), adds("Add everything again: reset", "reset")]
+    opens = {"nav": [adds("New note", "first"), adds("New list", "second"), link, *danger, *other]}
+    visitor, clicked = many_pages({"/": [adds("Create", "nav")]}, opens)
+    assert [place for _, place in clicked] == ["nav", "first", "nav", "second"]
+    assert visitor.menu_links == ["http://127.0.0.1:1/import"]
+
+
+def test_a_form_that_opens_is_no_menu():
+    title = field("title") | {"label": "", "href": None, "menu": False, "submit": False}
+    opens = {"nav": [title, adds("Add", "send")]}
+    _, clicked = many_pages({"/": [adds("Create", "nav")]}, opens)
+    assert [place for _, place in clicked] == ["nav"]
+
+
 @pytest.mark.parametrize(
     ("table", "clicked"),
     [
@@ -785,6 +856,130 @@ def test_pages_that_are_all_alike_have_the_same_shape():
     assert shape("http://a/#/notes") != shape("http://a/#/files")
     # Another part of the app is on another port.
     assert shape("http://localhost:3000/") != shape("http://localhost:8000/")
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "same"),
+    [
+        ("/?page=users", "/?page=files", False),
+        ("/?page=users&id=1", "/?page=files&id=1", False),
+        ("/?page=admin/users", "/?page=admin/files", False),
+        ("/#/settings", "/?page=settings", False),
+        # Only another number, or a code that is new every time.
+        ("/?page=users&id=1", "/?page=users&id=2", True),
+        ("/?page=users&rid=5f3a9c1e", "/?page=users&rid=77be01aa", True),
+        ("/?month=2026-01", "/?month=2026-02", True),
+        ("/?page=1", "/?page=2", True),
+        # The same list, in another way.
+        ("/?page=users&sort=name", "/?page=users&sort=date", True),
+        ("/?page=users&order_by=name&dir=asc", "/?page=users&order_by=date&dir=desc", True),
+        ("/?filter=open", "/?filter=closed", True),
+        ("/?q=summer", "/?q=winter", True),
+        ("/?search=summer", "/?search=winter", True),
+        ("/?text=what+is+new", "/?text=what+is+old", True),
+        ("/?lang=nl", "/?lang=de", True),
+        # This does something, so it is better not to open all of them.
+        ("/?page=users&action=ban&id=1", "/?page=users&action=mail&id=1", True),
+        ("/?do=ban", "/?do=mail", True),
+        ("/?module=users", "/?module=files", False),
+    ],
+)
+def test_a_word_in_the_address_can_be_another_page(one, other, same):
+    page_of = browser.page_of
+    assert (page_of(f"http://a{one}") == page_of(f"http://a{other}")) is same
+
+
+class Linked(browser.Visitor):
+    """An app with these pages, and the links on each of them."""
+
+    def __init__(self, links):
+        self.base, self.canary, self.deadline = "http://a", CANARY, float("inf")
+        self.pages, self.opened, self.made = links, [], 0
+        self.uploads = self.failed_uploads = 0
+        self.finish_setup = self.clear_the_way = lambda: None
+        self.page = SimpleNamespace(url="http://a/")
+
+    def open(self, address, page=None):
+        self.opened.append(address)
+        self.page.url = urljoin(self.base, address)
+        return True
+
+    def links(self):
+        links = self.pages(self.page.url) if callable(self.pages) else self.pages
+        return [self.base + link for link in links]
+
+    def create_things(self, address):
+        pass
+
+
+WORDS = ("news", "people", "help", "about", "rooms", "tags", "notes", "files")
+
+
+def test_all_pages_on_one_address_are_opened():
+    visitor = Linked([f"/?page={word}" for word in WORDS])
+    seen = visitor.visit_pages(["http://a/"], create=False, limit=60)
+    assert {address.partition("=")[2] for address in seen} == {"", *WORDS}
+    assert not visitor.more_pages
+
+
+def test_endless_pages_still_stop():
+    def links(address):
+        number = int(re.search(r"\d+|$", address)[0] or 0) + 1
+        sorts = [f"/?page=list&sort={word}" for word in WORDS]
+        return [f"/?page=calendar&month={number}", *sorts, f"/?q={'x' * number}", "/last"]
+
+    visitor = Linked(links)
+    seen = visitor.visit_pages(["http://a/"], create=False, limit=60)
+    assert "http://a/last" in seen
+    assert len(seen) <= 14  # four of each kind, the start page and the last one
+    # They are all alike, so nothing is missing.
+    assert not visitor.more_pages
+
+
+def test_pages_that_only_differ_in_a_word_come_after_all_others():
+    # Such as a tag for every word that someone thought of.
+    tags = [f"/?tag={chr(97 + one)}{chr(97 + two)}" for one in range(9) for two in range(9)]
+    visitor = Linked([*tags, "/settings", "/people"])
+    seen = visitor.visit_pages(["http://a/"], create=False, limit=20)
+    assert seen[5:7] == ["http://a/settings", "http://a/people"]
+    assert visitor.more_pages
+
+
+def test_the_same_pages_with_new_codes_do_not_hide_the_other_pages():
+    names = [*WORDS, "home", "people", "rules", "stats"]
+    codes = iter(range(10**7, 10**8))
+    visitor = Linked(lambda _: [f"/?page={name}&rid={next(codes)}" for name in names])
+    seen = visitor.visit_pages(["http://a/"], create=False, limit=25)
+    assert {name for name in names if any(f"={name}&" in link for link in seen)} == {*names}
+
+
+def test_choosing_the_next_page_is_fast():
+    def links(address):
+        here = len(visitor.opened)
+        items = [f"/item/{here}{number:03}?view=list" for number in range(400)]
+        return [*(f"/page{word}" for word in "abcdefghij"), *items]
+
+    visitor = Linked(links)
+    start = time.monotonic()
+    seen = visitor.visit_pages(["http://a/"], create=False, limit=60)
+    assert len(seen) == 15  # the start page, ten others, and four of the items
+    assert time.monotonic() - start < 5
+
+
+def test_one_list_in_many_ways_does_not_hide_the_other_pages():
+    lists = [f"/?view=list&{name}=1" for name in ("get", "state", "id", "week", "size", "at")]
+    lists += [f"{link}&more={number}" for link in lists for number in range(4)]
+    words = [f"/?view=settings&part={word}" for word in WORDS]
+    notes = [f"/notes/{number}" for number in range(9)]
+    seen = Linked([*lists, *notes, *words]).visit_pages(["http://a/"], create=False, limit=30)
+    assert {link.removeprefix("http://a") for link in seen} >= {*words, *notes[:4]}
+
+
+@pytest.mark.parametrize(("number", "left"), [(8, False), (81, True)])
+def test_the_browser_says_if_it_left_out_pages(number, left):
+    links = [f"/{chr(97 + n // 9)}/{chr(97 + n % 9)}" for n in range(number)]
+    visitor = Linked(links)
+    assert visitor.use()["pages_left"] is left
 
 
 def request_to(address, failure="", page=False):
@@ -1418,6 +1613,7 @@ def uploading(monkeypatch, works):
 
     monkeypatch.setattr(browser.Visitor, "canary_file", canary_file)
     visitor = object.__new__(browser.Visitor)
+    visitor.canary = CANARY
     visitor.uploads = visitor.failed_uploads = 0
     choose = SimpleNamespace(set_input_files=lambda file: None)
     visitor.fields = lambda root: [({"kind": "file", "accept": ""}, choose)]
@@ -1432,6 +1628,97 @@ def test_uploads_that_fail_are_counted(monkeypatch, works):
     window = SimpleNamespace(set_files=lambda file: None, element=None)
     visitor.choose_files(window)
     assert (visitor.uploads, visitor.failed_uploads) == ((2, 0) if works else (0, 2))
+
+
+FILE = b"a picture"
+FORM_DATA = "multipart/form-data; boundary=x"
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "status", "accepted"),
+    [
+        # The browser tool can't show a body that has a file in it.
+        (FORM_DATA, None, 200, 1),
+        (FORM_DATA, None, 303, 1),
+        ("image/png", None, 201, 1),
+        ("", FILE, 200, 1),
+        ("application/json", b'{"file":"data:;base64,YSBwaWN0dXJl"}', 200, 1),
+        # The app did not want it.
+        (FORM_DATA, None, 500, 0),
+        (FORM_DATA, None, 413, 0),
+        # In a form, some characters of base64 look different.
+        ("", b"file=YSBwaWN0dXJl&name=x", 200, 1),
+        # Something else that the page sent.
+        (FORM_DATA, b"--x name=title", 200, 0),
+        ("application/json", b'{"name":"unlatched.png"}', 200, 0),
+        ("application/json", None, 200, 0),
+        ("", None, 204, 0),
+        (None, None, 0, 0),  # nothing was sent
+    ],
+)
+def test_a_file_only_counts_if_the_app_took_it(monkeypatch, kind, body, status, accepted):
+    visitor = uploading(monkeypatch, works=True)
+    monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, picture: {"buffer": FILE})
+    visitor.visit_pages = lambda queue, **_: queue
+    visitor.open = visitor.finish_setup = visitor.clear_the_way = lambda *_: True
+    visitor.made = 0
+    visitor.page = SimpleNamespace(url="http://127.0.0.1:1/")
+    visitor.set_files(None, picture=True)
+    if status:
+        answer = answer_to("POST", status)
+        answer.request.headers = {"content-type": kind} if kind else {}
+        answer.request.post_data_buffer = body
+        visitor.on_response(answer)
+        visitor.on_response(answer)  # one file can go in a few parts
+    counts = visitor.use()
+    assert (counts["uploads"], counts["failed_uploads"]) == (accepted, 1 - accepted)
+
+
+def test_base64_in_a_form_is_our_file_too():
+    visitor = object.__new__(browser.Visitor)
+    visitor.file = b"\xfb\xff"
+    assert visitor.has_file(b"icon=%2B%2F8%3D")
+    assert visitor.has_file(b'{"icon":"+/8="}')
+    assert not visitor.has_file(b"icon=8")
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "counts"),
+    [
+        # Our text can be from the file, or something that we typed. So we can't tell.
+        (f'{{"name":"a.txt","content":"{CANARY}"}}', 201, (0, 0)),
+        (f"title={CANARY}&more=1", 201, (0, 0)),
+        (f'{{"name":"a.txt","content":"{CANARY}"}}', 500, (0, 1)),
+        # Only the name of the file is not the file.
+        (f'{{"name":"{CANARY}.txt"}}', 201, (0, 1)),
+        ("title=something", 201, (0, 1)),
+    ],
+)
+def test_a_file_that_is_sent_as_text(monkeypatch, body, status, counts):
+    visitor = uploading(monkeypatch, works=True)
+    visitor.canary = CANARY
+    text = f"A file with {CANARY}".encode()
+    monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, picture: {"buffer": text})
+    visitor.set_files(None, picture=False)
+    answer = answer_to("POST", status)
+    answer.request.headers, answer.request.post_data_buffer = {}, body.encode()
+    visitor.on_response(answer)
+    visitor.visit_pages = lambda queue, **_: queue
+    visitor.open = visitor.finish_setup = visitor.clear_the_way = lambda *_: True
+    visitor.made, visitor.page = 0, SimpleNamespace(url="http://127.0.0.1:1/")
+    answer = visitor.use()
+    assert (answer["uploads"], answer["failed_uploads"]) == counts
+
+
+def test_a_file_over_a_live_connection_is_not_a_failure(monkeypatch):
+    # We don't see the answer, so we can't tell.
+    visitor = uploading(monkeypatch, works=True)
+    monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, picture: {"buffer": FILE})
+    visitor.set_files(None, picture=True)
+    visitor.on_frame("still here")
+    assert visitor.uploads == 1
+    visitor.on_frame('{"icon":"data:;base64,YSBwaWN0dXJl"}')
+    assert (visitor.uploads, visitor.accepted, visitor.failed_uploads) == (0, 0, 0)
 
 
 @pytest.mark.parametrize(
@@ -3424,6 +3711,11 @@ def test_getting_in_remembers_that_we_could_not_tell(landed, home, there, answer
 def test_a_logout_that_we_can_not_see_is_not_tested(logged_in, why):
     visitor = object.__new__(browser.Visitor)
     visitor.open = visitor.click = lambda *_: True
+    visitor.base, visitor.places = "http://127.0.0.1:1", {"http://127.0.0.1:1"}
+    visitor.waiting, visitor.endless = MagicMock(), set()
+    # The app really gets the request to log out.
+    logout = SimpleNamespace(url="http://127.0.0.1:1/logout", method="POST")
+    visitor.click = lambda *_: visitor.on_request(logout) or True
     visitor.clear_the_way = lambda: None
     visitor.page = SimpleNamespace(locator=lambda _: "dialog")
     visitor.user, visitor.email, visitor.names = "me", "me@example.com", []
@@ -3431,6 +3723,80 @@ def test_a_logout_that_we_can_not_see_is_not_tested(logged_in, why):
     visitor.logged_in = lambda: logged_in
     answer = visitor.leave()
     assert (answer["ok"], answer.get("why")) == (not why, why)
+
+
+def test_the_words_in_an_open_menu_are_not_those_of_the_menu():
+    menu = control("Account Profile Log out", menu=True) | {"own": "Account"}
+    link = control("Log out", href="http://127.0.0.1:1/logout")
+    visitor = page_with(controls=[menu, link])
+    assert visitor.find_log_out()[0] is link
+    # But we still see that something in there is dangerous.
+    menu = control("More Delete account", menu=True) | {"own": "More"}
+    assert page_with(controls=[menu]).find(browser.DANGER) is None
+    assert browser.DANGER.search(browser.name_of(menu))
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "asked"),
+    [
+        ("GET", "/logout", True),
+        ("POST", "/api/auth/signout", True),
+        ("DELETE", "/api/session", True),
+        ("DELETE", "/api/login", True),
+        ("DELETE", "/api/tokens/current", True),
+        ("DELETE", "/api/notes/1", False),
+        ("DELETE", "/api/authors/1", False),
+        ("GET", "/api/session", False),
+        ("GET", "/icons/logout.svg", False),
+    ],
+)
+def test_a_request_to_log_out_is_recognised(method, path, asked):
+    visitor = page_with()
+    visitor.waiting, visitor.endless = MagicMock(), set()
+    visitor.on_request(SimpleNamespace(url=visitor.base + path, method=method))
+    assert visitor.asked_out is asked
+
+
+HIDDEN = "http://127.0.0.1:1/logout"
+
+
+@pytest.mark.parametrize(
+    ("hidden", "logged_in", "opened", "why"),
+    [
+        # The button did nothing, but the link behind it does.
+        (HIDDEN, [True, False], [HIDDEN], None),
+        (HIDDEN, [None, False], [HIDDEN], None),
+        (HIDDEN, [True, True], [HIDDEN], "the app still showed private pages after the logout"),
+        # The app never got a request to log out, so we can't say that it ignored one.
+        (None, [True], [], "we could not log out"),
+        ("http://127.0.0.1:1/home", [True, True], ["http://127.0.0.1:1/home"], "we could not log"),
+        # It worked, so there is no reason to try again.
+        (HIDDEN, [False], [], None),
+    ],
+)
+def test_a_logout_button_that_does_nothing(hidden, logged_in, opened, why):
+    visitor = page_with(controls=[control("Log out")])
+    visitor.waiting, visitor.endless = MagicMock(), set()
+    visitor.start = "http://127.0.0.1:1/"
+    there = [(control("Log out"), None)]
+    there += [(control("Log out", href=hidden, visible=False), None)] if hidden else []
+    visitor.controls = lambda root=None: [] if root == "dialog" else there
+    went = []
+
+    def go(address):
+        went.append(address)
+        return visitor.on_request(SimpleNamespace(url=address, method="GET")) or True
+
+    visitor.open, visitor.click = go, lambda *_: True
+    visitor.clear_the_way = lambda: None
+    visitor.page.locator = lambda _: "dialog"
+    visitor.user, visitor.email, visitor.names = "me", "me@example.com", []
+    visitor.logged_in = lambda: logged_in.pop(0)
+    answer = visitor.leave()
+    assert [address for address in went if address != visitor.start] == opened
+    assert answer["ok"] is (why is None)
+    assert (answer.get("why") or "").startswith(why or "")
+    assert not logged_in
 
 
 @pytest.mark.parametrize(
@@ -3517,6 +3883,8 @@ def other(
         login_page=login_page,
         create_account=lambda: how,
         app_failed=False,
+        too_many=False,
+        judged=True,
         unclear=False,
         saw_captcha=saw_captcha,
         go_to_login=lambda: bool(login_page),
@@ -3722,6 +4090,219 @@ def test_an_app_that_fails_did_not_refuse_a_second_account():
     assert answer["no_sign_up"] == "not tested: the app answered with an error"
     answer = visitor_with(failing(other(), False)).second_account()
     assert answer["no_sign_up"] == "could not create a second account"
+
+
+def test_an_app_with_too_many_requests_is_not_an_app_with_an_error():
+    guest = failing(other(), True, True)
+    guest.too_many = True
+    answer = visitor_with(guest).stranger()
+    assert answer["no_login"] == "not tested: the app said that there were too many requests"
+    guest = failing(other(), True)
+    guest.too_many = True
+    answer = visitor_with(guest).second_account()
+    assert answer["no_sign_up"] == "not tested: the app said that there were too many requests"
+
+
+def test_only_logins_that_the_app_judged_count():
+    guest = other()
+
+    def log_in(user, password):
+        guest.judged = password == "changeme"
+
+    guest.log_in = log_in
+    answer = visitor_with(guest).stranger()
+    assert (answer["tried"], answer["no_login"]) == (1, "")
+    # It looked at none of them, and that is not the same as refusing them.
+    guest = other()
+    guest.log_in = lambda *_: setattr(guest, "judged", False)
+    answer = visitor_with(guest).stranger()
+    assert answer["tried"] == 0
+    assert answer["no_login"] == f"not tested: {UNCLEAR} a well-known login works"
+
+
+class LoginPage(FakePages):
+    """A login page. `answers`: the status and the headers for each time that we send the form."""
+
+    def __init__(self, *answers, field=None):
+        super().__init__()
+        self.answers, self.waits, self.sent_logins = list(answers), [], []
+        self.user_field = field or {"kind": "text", "name": "username"}
+        self.page.wait_for_timeout = lambda milliseconds: self.waits.append(milliseconds / 1000)
+        self.places, self.asked, self.patience = {self.base}, set(), 60
+        self.taken, self.deadline = set(), float("inf")
+
+    def fields(self, root=None):
+        info = {"visible": True, "value": "", "empty": True, "search": False}
+        yield info | self.user_field, None
+        yield info | {"kind": "password", "name": "password"}, None
+
+    def fill(self, root, text, user=None, password=None):
+        self.typed.append((user, password))
+
+    def send(self, root, sign_up=False):
+        status, after = self.answers.pop(0)
+        self.sent_logins.append(self.typed[-1])
+        if status:
+            self.wrote = True
+            self.gets("/login", status, after, self.body.format(*self.typed[-1]))
+        for path, other in self.also:
+            self.gets(path, other, "2", '{"page":"/admin","role":"admin"}')
+        return True
+
+    def gets(self, path, status, after, body):
+        answer = answer_to("POST", status, {"retry-after": after} if after else {})
+        answer.request.url, answer.request.headers = self.base + path, {}
+        answer.request.post_data_buffer = body.encode()
+        self.on_response(answer)
+
+    def got_in(self):
+        return bool(self.sent_logins) and not self.answers and self.gets_in
+
+    gets_in = False
+    body = "username={}&password={}"  # how the page sends the login
+    also = ()  # other things that the page sends right after it
+
+
+EMAIL = {"kind": "email", "name": "email"}
+
+
+@pytest.mark.parametrize(
+    ("status", "field", "user", "judged"),
+    [
+        (401, None, "admin", True),
+        (403, None, "admin", True),
+        (200, None, "admin", True),  # a page that says "wrong password"
+        (303, None, "admin", True),
+        (0, None, "admin", False),  # the browser itself did not want to send it
+        (400, None, "admin", False),  # this can be about its shape
+        (422, None, "admin", False),
+        # Only for email addresses, so the app may never have looked at the password.
+        (303, EMAIL, "admin", False),
+        (200, {"kind": "text", "name": "loginEmail E-mail"}, "admin", False),
+        (303, EMAIL, "admin@example.com", True),
+        (200, {"kind": "text", "name": "login Username or email"}, "admin", True),
+        (401, EMAIL, "admin", True),  # but this one clearly did
+    ],
+)
+def test_a_login_is_judged_by_what_the_app_did_with_it(status, field, user, judged):
+    visitor = LoginPage((status, ""), field=field)
+    assert not visitor.log_in(user, "admin")
+    assert visitor.judged is judged
+
+
+@pytest.mark.parametrize(
+    ("answers", "waits", "too_many"),
+    [
+        ([(429, "27"), (401, "")], [27], False),
+        ([(429, ""), (401, "")], [1], False),
+        ([(429, "27"), (429, "27")], [27], True),  # only once more
+        ([(429, "3600")], [], True),  # waiting for a part of the time is of no use
+        ([(401, "")], [], False),
+        ([(500, "")], [], False),
+    ],
+)
+def test_a_login_waits_until_the_app_wants_to_look_at_it(answers, waits, too_many):
+    failed = answers[-1][0] in (429, 500)
+    visitor = LoginPage(*answers)
+    assert not visitor.log_in("admin", "admin")
+    assert visitor.waits == waits
+    assert visitor.sent_logins == [("admin", "admin")] * len(answers)
+    assert (visitor.app_failed, visitor.app_failed and visitor.too_many) == (failed, too_many)
+    assert visitor.judged is (not failed)
+
+
+def test_a_login_that_works_after_waiting_is_found():
+    visitor = LoginPage((429, "5"), (303, ""))
+    visitor.gets_in = True
+    assert visitor.log_in("admin", "admin")
+
+
+HASHED = "login=21232f297a57a5a743894a0e4a801fc3"  # then we can't see that it has our login
+
+
+@pytest.mark.parametrize("body", [LoginPage.body, HASHED])
+def test_a_login_that_works_is_found_if_something_else_is_too_busy(body):
+    # Such as a start page that sends statistics.
+    visitor = LoginPage((303, ""))
+    visitor.gets_in, visitor.also, visitor.body = True, [("/api/stats", 429)], body
+    # Whoever is in finds no login page anymore.
+    visitor.go_to_login = lambda: not visitor.sent_logins
+    assert visitor.log_in("admin", "admin")
+    assert visitor.waits == []
+
+
+def test_a_login_that_we_can_not_see_is_tried_again_only_if_we_are_out():
+    visitor = LoginPage((429, "5"), (401, ""))
+    visitor.body = HASHED
+    assert not visitor.log_in("admin", "admin")
+    assert visitor.waits == [5]
+    assert visitor.judged
+
+
+@pytest.mark.parametrize(
+    ("status", "also", "body", "judged"),
+    [
+        # Many pages ask for a new token first, and that says nothing about our login.
+        (422, 401, LoginPage.body, False),
+        (422, 401, '{{"user":"{}","password":"{}"}}', False),
+        (422, 401, '{{"variables":{{"input":["{}","{}"]}}}}', False),
+        (422, 401, HASHED, False),
+        (401, 422, LoginPage.body, True),
+        (401, 429, LoginPage.body, True),
+        (401, 500, LoginPage.body, True),
+        # Without the login itself, we don't know which one this was about.
+        (200, 500, HASHED, False),
+        (401, 401, HASHED, True),
+    ],
+)
+def test_only_the_answer_to_the_login_itself_judges_it(status, also, body, judged):
+    visitor = LoginPage((status, ""))
+    visitor.also, visitor.body = [("/api/token/refresh", also)], body
+    assert not visitor.log_in("admin", "admin")
+    assert visitor.judged is judged
+    assert visitor.app_failed is (not judged and also == 500)
+    assert visitor.waits == []
+
+
+@pytest.mark.parametrize(
+    ("address", "body", "headers", "found"),
+    [
+        ("/login", b"username=me&password=a+b%26c", {}, True),
+        ("/login", b'{"a":{"b":["me","a b&c"]}}', {}, True),
+        ("/login", b"--x\r\n\r\nme\r\n--x\r\n\r\na b&c\r\n--x--", {}, True),
+        ("/login?u=me&p=a%20b%26c", None, {}, True),
+        ("/session", None, {"authorization": "Basic bWU6YSBiJmM="}, True),
+        ("/login", b"username=me&password=other", {}, False),
+        ("/login", b"username=you&password=a+b%26c", {}, False),
+        ("/login", None, {"authorization": "Basic ?"}, False),
+        ("/login", b"[" * 50_000, {}, False),
+    ],
+)
+def test_the_request_with_the_login_is_recognised(address, body, headers, found):
+    request = SimpleNamespace(url=f"http://a{address}", post_data_buffer=body, headers=headers)
+    assert browser.has_login(request, "me", "a b&c") is found
+    assert not browser.has_login(request, "a b&c", "a b&c")
+
+
+def test_a_sign_up_waits_until_the_app_wants_to_look_at_it():
+    visitor = LoginPage((429, "5"), (303, ""))
+    opened = []
+    visitor.go_to_sign_up = lambda: opened.append(1) or True
+    visitor.has_captcha = lambda: False
+    visitor.setup_code, visitor.user = "", "guest"
+    visitor.look = lambda _: (visitor.page.url, len(visitor.sent_logins))
+    visitor.lines = list
+    visitor.fill_and_send = lambda root: visitor.fill(root, "guest") or visitor.send(root)
+    visitor.is_sign_up, visitor.time_left = (lambda: False), (lambda: True)
+    visitor.find = lambda *_, **__: None
+    visitor.let_in = lambda **_: visitor.got_in()
+    visitor.gets_in = True
+    assert visitor.sign_up()
+    assert (visitor.waits, len(opened), visitor.app_failed) == ([5], 2, False)
+    # It worked, and only something else is too busy. Then a second time could end our session.
+    visitor.answers, visitor.also, opened[:] = [(303, "")], [("/api/stats", 429)], []
+    assert visitor.sign_up()
+    assert (visitor.waits, len(opened)) == ([5], 1)
 
 
 @pytest.mark.parametrize(
@@ -4107,6 +4688,50 @@ def test_an_app_that_is_hard_to_use_is_tested_completely():
     assert report.canary_seen
     assert "the old session stopped working" in report.logout
     assert report.findings == []
+
+
+@pytest.fixture(scope="module")
+def crowded():
+    """The app with all its pages on one address. It has no bugs, and it can't save files."""
+    return run_app(APPS / "crowded" / "docker-compose.yml", FakePerson(interactive=False))
+
+
+@pytest.mark.docker
+def test_files_that_the_app_refused_were_not_uploaded(crowded):
+    assert crowded.uploads_failed
+    assert crowded.findings == []
+
+
+@pytest.mark.docker
+def test_a_logout_that_is_only_in_a_menu_is_found(crowded):
+    assert "the old session stopped working" in crowded.logout
+
+
+@pytest.mark.docker
+def test_logins_that_are_no_email_address_were_not_judged(crowded):
+    # It only looked at the password of `admin@example.com`.
+    assert crowded.logins == "none of the 1 we tried works"
+
+
+@pytest.mark.docker
+def test_all_pages_of_an_app_with_one_address_are_tested(crowded):
+    closed = " ".join(page.path for page in crowded.pages if page.result == "protected")
+    for word in ("notes", "rooms", "tags"):
+        assert f"page={word}" in closed
+    assert not crowded.pages_left
+
+
+@pytest.mark.docker
+def test_leaks_in_an_app_with_one_address_are_found():
+    # The same app with a few bugs. Our text is only on the page with the tags because of its own
+    # button there, and not because of the one with the same word on every page.
+    report = run_app(APPS / "crowded" / "open.yml", FakePerson(interactive=False))
+    assert not report.uploads_failed
+    assert {(f.title, f.verdict.name) for f in report.findings} == {
+        ("Anyone can read this without logging in", "CONFIRMED"),
+        ("You stay logged in after logging out", "CONFIRMED"),
+        ("Anyone can log in with a well-known name and password", "CONFIRMED"),
+    }
 
 
 @pytest.mark.docker

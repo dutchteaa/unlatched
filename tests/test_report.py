@@ -1207,6 +1207,7 @@ def test_new_incomplete_reasons_fit_in_every_format(write, reason):
 def test_pages_that_we_had_no_time_for_are_mentioned_but_are_no_failure(write):
     built = report([FINE], pages_left=True)
     assert "stopped clicking around" in " ".join(write(built).split())
+    assert "the time or the number of pages for that was up" in " ".join(write(built).split())
     assert "clicking around" not in write(report([FINE]))
     assert not built.incomplete
 

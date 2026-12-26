@@ -5,6 +5,7 @@ JSON. It has never seen the app before, so everything here is a guess based on w
 most apps share. It only ever talks to the sandbox.
 """
 
+import base64
 import ipaddress
 import json
 import re
@@ -13,8 +14,10 @@ import socket
 import sys
 import threading
 import time
+from collections import Counter
 from contextlib import suppress
-from urllib.parse import unquote, urljoin, urlsplit
+from functools import cache
+from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 MAX_PLACES = 300  # that we remember of each kind, because a page can ask for endless ones
@@ -284,6 +287,7 @@ FIELDS = "input, textarea, select, [contenteditable=true], [contenteditable='']"
 
 REFUSED = "could not create a second account"
 APP_FAILED = "not tested: the app answered with an error"
+TOO_MANY = "not tested: the app said that there were too many requests"
 UNCLEAR = "the app did not show if"  # and then what we tried
 VERIFY_EMAIL = "the app wants to verify your email address, and no email can arrive in the sandbox"
 CAPTCHA = "the sign-up page has a captcha"
@@ -353,6 +357,15 @@ READ_CONTROLS = (
   const iconNames = n => (n.getAttribute('class') || '').split(/\\s+/)
     .map(c => c.match(/^(?:fa|fas|far|fal|fab|bi|mdi|ti|ri|lucide|feather|heroicon|icon)[-_](.+)/i))
     .filter(Boolean).map(m => m[1]);
+  // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
+  const nameOf = (e, text) => [...new Set([e.getAttribute('aria-label'), e.title,
+    text.replace(/^([a-z_]{3,})(?=[A-Z])/, '$1 ')])].filter(Boolean).join(' ').trim().slice(0, 200);
+  // Some menus are around their own links. When they are open, those words are not of the menu.
+  const ownText = e => els.filter(other => other !== e && e.contains(other))
+    .reduce((text, other) => text.replace(other.innerText, ''), e.innerText || '');
+  // Where it is in the page, without the numbers that an app makes up.
+  const placeOf = e => e && e !== document.body
+    ? `${e.tagName}#${/\\d/.test(e.id) ? '' : e.id}<${placeOf(e.parentElement)}` : '';
   return els.map((e, index) => {
     const use = e.querySelector('use');
     const useHref = use ? (use.getAttribute('href') || use.getAttribute('xlink:href') || '') : '';
@@ -366,16 +379,14 @@ READ_CONTROLS = (
       e.id, e.name, e.getAttribute('data-action'), e.getAttribute('data-testid'),
       useHref.replace(/^#/, ''), ...icons, formAction,
     ].filter(Boolean).join(' ').replace(/[-_]+/g, ' ').trim().slice(0, 200);
+    const label = nameOf(e, e.innerText || e.value || '');
+    const menu = e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]');
     return {
       index, visible: visible(e) && !e.disabled, href: e.tagName === 'A' ? e.href : null,
       submit: e.type === 'submit',
       form: formOf(e),
-      menu: e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]'),
-      // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
-      label: [...new Set([e.getAttribute('aria-label'), e.title,
-        (e.innerText || e.value || '').replace(/^([a-z_]{3,})(?=[A-Z])/, '$1 ')])]
-        .filter(Boolean).join(' ').trim().slice(0, 200),
-      hint,
+      menu, label, own: menu ? nameOf(e, ownText(e)) : label,
+      hint, place: placeOf(e),
     };
   });
 }"""
@@ -456,11 +467,53 @@ ARGUMENTS = [
 ]
 
 
+def seconds_to_wait(headers: dict) -> int:
+    """Return how long an app that is too busy wants us to wait."""
+    after = headers.get("retry-after", "")
+    return max(int(after), 1) if after.isdecimal() else 1
+
+
+def only_takes_email(info: dict) -> bool:
+    """Tell if this field is for an email address, and not for a name either."""
+    name = re.sub("login", "", info["name"], flags=re.I)
+    return info["kind"] == "email" or ("mail" in name.lower() and not USER_NAME.search(name))
+
+
+def values_in(request) -> list[str]:
+    """Return every value in a request: in its address, or sent as a form, JSON or a header."""
+    values = [value for _, value in parse_qsl(urlsplit(request.url).query)]
+    kind, _, login = request.headers.get("authorization", "").partition(" ")
+    if kind.lower() == "basic":
+        with suppress(ValueError):
+            values += base64.b64decode(login).decode().split(":", 1)
+    body = (request.post_data_buffer or b"")[:100_000].decode(errors="replace")
+    try:
+        parts = [json.loads(body)]
+    except (ValueError, RecursionError):
+        # Without a name before it, each value is on its own line, as in a form with files.
+        return [*values, *(value for _, value in parse_qsl(body)), *body.splitlines()]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, str):
+            values.append(part)
+        elif isinstance(part, dict | list):
+            parts += part.values() if isinstance(part, dict) else part
+    return values
+
+
+def has_login(request, user: str | None, password: str) -> bool:
+    """Tell if this name and password are in here. Without a name, only look for the password."""
+    values = values_in(request)
+    # With `admin` / `admin`, one of them can be something else, such as a role.
+    return not Counter(filter(None, [user, password])) - Counter(values)
+
+
 def on_http(address: str) -> str:
     """Return the same address without HTTPS."""
     return re.sub(r"^(http|ws)s:", r"\1:", address, flags=re.I)
 
 
+@cache  # we ask this for every link on every page
 def shape(address: str) -> str:
     """Return the same text for pages that only differ in a number or a search word."""
     url = urlsplit(address)
@@ -472,6 +525,31 @@ def shape(address: str) -> str:
         f"{url.path}#{url.fragment}",
     )
     return f"{url.netloc}{page}?{'&'.join(names)}"
+
+
+@cache
+def page_of(address: str, names: bool = True) -> str:
+    """Return the same text for addresses that show the same page of the app.
+
+    Without `names`, also if one of them has more settings for that page, such as `&size=20`.
+
+    Some apps have all their pages on one address, such as `/?page=users`. So there, a plain word is
+    another page. A number, a code or a search word is not.
+    """
+    # The names of what only shows the same page in another way: a search, an order or a language.
+    same = (
+        # And what does something with it, such as `&action=ban`: better not open all of those.
+        r"^(action|do|op|cmd|task|q|s|by|dir|direction|asc|desc|lang|language|locale|theme|next|return|redirect|from|ref)$"
+        r"|query|search|zoek|suche|recherche|buscar|term|keyword|filter|sort|order|token|nonce|csrf"
+    )
+    words = []
+    for part in urlsplit(address).query.split("&"):
+        name, _, value = part.partition("=")
+        is_word = re.fullmatch(r"[a-z]+([._/-][a-z]+)*", unquote_plus(value), re.I)
+        if is_word and not re.search(same, name, re.I):
+            words.append(part)
+    page = shape(address)
+    return "&".join([page if names else page.partition("?")[0], *sorted(words)])
 
 
 def name_of(info: dict) -> str:
@@ -497,6 +575,14 @@ def is_dangerous(info: dict) -> bool:
     place where the form saves something, and then a leak would stay hidden.
     """
     return bool(UNSAFE.search(info["label"]) or REMOVES.search(name_of(info)))
+
+
+def adds_something(info: dict) -> bool:
+    """Tell if this is a button to make something, and one that we may press."""
+    label, name = info["label"], name_of(info)
+    # Only click an icon-only button when a safe clue says it adds or creates something.
+    is_add = ADD.search(label) if label else icon_says(ICON_ADD, info)
+    return bool(info["visible"] and is_add) and not (DANGER.search(name) or LOG_OUT.search(name))
 
 
 def says_other(info: dict) -> bool:
@@ -551,6 +637,10 @@ def forward_all(address: str, places: list[str], proxy: tuple[str, int]) -> None
             forward(other, proxy)
 
 
+def why_failed(guest) -> str:
+    return TOO_MANY if guest.too_many else APP_FAILED
+
+
 class Visitor:
     def __init__(self, browser, config: dict):
         self.browser = browser
@@ -583,7 +673,7 @@ class Visitor:
         self.page = self.context.new_page()
         self.old_labels = set()  # buttons that were there before we opened a dialog
         self.names = []  # account names that we may have signed up with
-        self.uploads = self.failed_uploads = 0
+        self.uploads = self.failed_uploads = 0  # files that we chose, and that we could not choose
         self.made = 0
         self.tried = set()
         self.deadline = 0.0
@@ -592,14 +682,29 @@ class Visitor:
     container_ports: dict[str, int] = {}
     sent = ()  # the addresses that got the last form, and their status
     wrote = False  # True: the page sent something, and not only a question
+    accepted = 0  # files that the app took
+    chosen = 0  # files that we chose on this page, and that the app didn't take yet
+    file = b""  # the last one of those
+    add_places = frozenset()  # each kind of page, with the places of its buttons to add something
+    menu_links = ()  # links in the menus that those opened
+    asked_out = False  # True: the page sent a request to log out
     status = 200  # of the last answer to `open`, and 0 if there was none
     app_failed = False  # True: it gave an error instead of a page, or for something that we sent
+    too_many = False  # True: that error was "too many requests"
+    busy = 0  # seconds to wait before we may send the last form again
+    judged = False  # True: the app really looked at the last login
+    password = ""  # of our own account
+    login = None  # the name and password that we are sending now
+    login_statuses = ()  # the answers to the requests with those in it
+    statuses = ()  # the status of everything that the page sent since the last form
+    other_failure = 0  # the status of something else that failed, while we were sending a login
     got_error = False  # True: at least one open() got 0, 429 or 5xx
     got_page = False  # True: at least one open() got a real answer (< 500 and != 429)
     wants_email_verification = False  # True: after submitting, it asked to verify an email
     saw_captcha = False  # True: the sign-up page had a captcha (never solved)
     unclear = False  # True: after a login or a sign-up, we could not tell if it worked
     pages_left = False  # True: there was no time to open every page
+    more_pages = False  # True: the last time that we looked around, there were too many pages
     noting = False  # tell each step, for the file that people can share when we can't get in
     https_port = None  # the one of those where the pages send us with https://
     https = ()  # the addresses of the app, such as `localhost:8443`, where it speaks HTTPS itself
@@ -639,11 +744,20 @@ class Visitor:
         self.remember_server(socket.url)
         socket.on("framesent", self.on_frame)
 
-    def on_frame(self, _):
+    def on_frame(self, payload):
         self.wrote = True  # some apps save everything through such a connection
+        body = payload.encode() if type(payload) is str else payload
+        if self.chosen and (self.has_file(body) or self.has_our_text(body)):
+            self.forget_files()  # we never see the answer
 
     def on_request(self, request):
         self.wrote |= request.method not in ("GET", "HEAD", "OPTIONS")
+        # Not a picture of a logout button.
+        path = unquote(request.url.partition("//")[2].partition("/")[2])
+        ends = LOG_OUT.search(path) and not self.is_file(request.url)
+        if request.method == "DELETE":  # the same idea as in replay.py
+            ends = ends or re.search(r"session|login|token|auth(?!or)", path, re.I)
+        self.asked_out |= bool(ends)
         self.remember_part(request.url)
         if shape(request.url) not in self.endless:
             self.waiting.add(request)
@@ -660,8 +774,24 @@ class Visitor:
         wrote = request.method not in ("GET", "HEAD", "OPTIONS")
         if self.noting and wrote:
             self.sent.append((response.url, response.status))
+        if self.chosen and wrote and response.status < 400:
+            if self.sends_file(request):
+                self.accepted += self.chosen
+                self.chosen = 0
+            elif self.has_our_text(request.post_data_buffer or b""):
+                self.forget_files()
+        is_login = bool(self.login) and has_login(request, *self.login)
+        if is_login:
+            self.login_statuses = (*self.login_statuses, response.status)
+        if wrote:
+            self.statuses = (*self.statuses, response.status)
+            if response.status == 429:
+                self.busy = seconds_to_wait(response.headers)
         if response.status == 429 or response.status >= 500:
-            self.app_failed |= wrote or request.is_navigation_request()
+            if is_login or request.is_navigation_request() or (wrote and not self.login):
+                self.app_failed, self.too_many = True, response.status == 429
+            elif wrote:
+                self.other_failure = response.status
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
             self.on_answer(request)
@@ -759,15 +889,16 @@ class Visitor:
 
     def open(self, address: str, page=None) -> bool:
         page = page or self.page
-        answer, error, failed_before = None, "", self.app_failed
+        if page == self.page:
+            self.chosen = 0  # a file that was not sent yet is lost now
+        answer, error, failed_before = None, "", (self.app_failed, self.too_many)
         try:
             address = urljoin(self.base, address)
             answer = page.goto(address, wait_until="domcontentloaded")
             # Some apps restart after their setup. The proxy answers 502 until they are back. And
             # some allow only so many requests per minute, and can say how long to wait.
             while answer and answer.status in (429, 502, 503):
-                after = answer.headers.get("retry-after", "")
-                seconds = max(int(after), 1) if after.isdecimal() else 1
+                seconds = seconds_to_wait(answer.headers)
                 if seconds > self.patience:
                     break
                 self.patience -= seconds
@@ -779,7 +910,7 @@ class Visitor:
         # Without an error or an answer, this page was already open.
         self.status = 0 if error else answer.status if answer else 200
         if not self.is_down():
-            self.app_failed = failed_before  # it only failed for a moment
+            self.app_failed, self.too_many = failed_before  # it only failed for a moment
         if page == self.page:
             if self.is_down():
                 self.got_error = True
@@ -851,12 +982,14 @@ class Visitor:
                 href = info["href"] or self.base
                 if not href.startswith("javascript:") and not self.is_ours(href):
                     continue  # another website, and the sandbox can't reach that
-                text = f"{info['label']} {unquote(urlsplit(href).path)}"
+                path = unquote(urlsplit(href).path)
+                text = f"{info['label']} {path}"
+                own = f"{info.get('own', info['label'])} {path}"
                 if by_icon:
-                    text = info.get("hint", "")
+                    text = own = info.get("hint", "")
                     if info["label"] or says_other(info):
                         continue
-                if (info["visible"] or not visible) and pattern.search(text):
+                if (info["visible"] or not visible) and pattern.search(own):
                     if not (avoid and avoid.search(text)):
                         yield info, control
 
@@ -1589,7 +1722,47 @@ class Visitor:
         """Return the names that our account can have in the app, the most likely one first."""
         return [name for name in dict.fromkeys([self.account, *self.names]) if name]
 
-    def log_in(self, user: str, password: str) -> bool:
+    def send_login(self, root, user: str | None, password: str, sign_up: bool = False):
+        """Send a login or a sign-up, and remember what the app says about that request.
+
+        The page can send other things at the same time, such as statistics. Those say nothing about
+        our login, but we can't always see which request is which: some pages hide the password.
+        """
+        self.wrote, self.busy, self.other_failure = False, 0, 0
+        self.statuses = self.login_statuses = ()
+        self.login = user, password
+        try:
+            self.fill_and_send(root) if sign_up else self.send(root)
+        finally:
+            self.login = None
+        if self.login_statuses:
+            if self.login_statuses[-1] != 429:
+                self.busy = 0
+        elif self.other_failure:
+            self.app_failed, self.too_many = True, self.other_failure == 429
+
+    def may_send_again(self) -> bool:
+        """Wait if the app was too busy to look at the form that we just sent, and said so."""
+        seconds, self.busy = self.busy, 0
+        if not seconds or seconds > self.patience:
+            return False
+        self.patience -= seconds
+        self.page.wait_for_timeout(seconds * 1000)
+        return True
+
+    def was_judged(self, names: list[dict], user: str) -> bool:
+        """Tell if the app compared this login with its accounts, by what happened to the form."""
+        answers = {*(self.login_statuses[-1:] or self.statuses)}
+        if not answers and not self.wrote:
+            return False  # the page did not even send it
+        if {400, 422} & answers:
+            return False  # some apps say this for a wrong password too, but we can't tell
+        if answers and answers <= {401, 403}:
+            return True
+        return "@" in user or not any(only_takes_email(info) for info in names)
+
+    def log_in(self, user: str, password: str, again: bool = False) -> bool:
+        failed_before, self.judged = (self.app_failed, self.too_many), False
         if not self.go_to_login():
             return False
         self.login_page = self.here()
@@ -1598,8 +1771,11 @@ class Visitor:
             # Some apps ask for the name first and the password on the next page.
             before_url, before_lines = self.page.url, self.lines()
             self.fill(root, user, user=user)
-            self.send(root)
+            self.send_login(root, None, user)
             self.wait_for_password()
+            if not self.passwords() and not again and self.may_send_again():
+                self.app_failed, self.too_many = failed_before
+                return self.log_in(user, password, again=True)
             if not self.passwords():
                 self.check_verify_email(before_url, before_lines, login=True)
                 before, self.account = self.account, user
@@ -1610,18 +1786,28 @@ class Visitor:
             root = self.form_with_password()
         asked = self.asks_new_password()
         before_url, before_lines = self.page.url, self.lines()
+        names = [i for i, _ in self.fields(root) if i["visible"] and i["kind"] in ("text", "email")]
         self.fill(root, user, user=user, password=password)
-        self.send(root)
+        self.send_login(root, user, password)
+        # Without JavaScript, a form can also send with GET.
+        self.wrote |= self.page.url != before_url
+        self.judged = not self.app_failed and self.was_judged(names, user)
         # Check before got_in() navigates back to "/".
         self.check_verify_email(before_url, before_lines, login=True)
         # With our own password, this account doesn't need a new one.
         if self.asks_new_password() and not asked and password != self.password:
             return self.change_password(user, password)
         before, self.account = self.account, user  # a menu can have this name
-        if not self.got_in():
-            self.account = before
-            return False
-        return True
+        # Whoever is in can't log in again, so look at that first. Then a login that works is never
+        # lost, also if something else on the page was too busy.
+        busy = self.busy
+        if self.got_in():
+            return True
+        self.account, self.busy = before, busy
+        if not again and self.may_send_again():
+            self.app_failed, self.too_many = failed_before
+            return self.log_in(user, password, again=True)
+        return False
 
     def wait_for_password(self):
         """Some pages take a moment to show this field, for example because it slides in."""
@@ -1768,6 +1954,7 @@ class Visitor:
         self.tried_sign_up = True
         self.sign_up_page = self.here()
         secret = False  # True: the app wanted a password from us, or the code for its setup
+        waited, failed_before = False, (self.app_failed, self.too_many)
         for _ in range(8):  # some apps have a setup with several pages
             secret = secret or bool(self.passwords()) or self.asks_for_our_code()
             if self.has_captcha():
@@ -1777,7 +1964,16 @@ class Visitor:
             before = self.look(self.page), self.page.url
             before_lines = self.lines()
             root = self.form_with_password() if self.passwords() else self.page.locator("body")
-            self.fill_and_send(root)
+            self.send_login(root, None, self.password, sign_up=True)
+            busy = self.busy
+            if busy and not self.login_statuses and self.got_in():
+                break
+            self.busy = busy
+            if not waited and self.may_send_again():
+                waited, (self.app_failed, self.too_many) = True, failed_before
+                if self.go_to_sign_up():
+                    continue
+                break
             self.check_verify_email(before[1], before_lines)
             now = self.look(self.page), self.page.url
             if now == before or not self.time_left():
@@ -1862,8 +2058,9 @@ class Visitor:
         seen = self.visit_pages([self.start], create=True, limit=25)
         # Once more, because the lists now show what we made.
         self.visit_pages([self.start, *seen], create=False, limit=60)
-        counts = {"uploads": self.uploads, "failed_uploads": self.failed_uploads}
-        counts["pages_left"] = self.pages_left
+        refused = self.uploads - self.accepted  # or never sent
+        counts = {"uploads": self.accepted, "failed_uploads": self.failed_uploads + refused}
+        counts["pages_left"] = self.pages_left or self.more_pages
         return {"ok": True, "pages": len(seen), "made": self.made, **counts}
 
     def clear_the_way(self):
@@ -1875,17 +2072,30 @@ class Visitor:
                 return
 
     def visit_pages(self, queue: list[str], create: bool, limit: int) -> list[str]:
-        seen, shapes = [], {}
-        while queue and len(seen) < limit and self.time_left():
-            # Pages with the canary first: those are ours, so they matter most.
-            queue.sort(key=lambda link: self.canary not in unquote(link))
-            address = queue.pop(0)
+        seen, alike, opened = [], Counter(), Counter()
+
+        def turn(link: str) -> tuple:
+            # Pages with the canary first: those are ours, so they matter most. Then one of each
+            # kind. After that they take turns, because there can be a lot of one kind: a list in
+            # many ways, or a page for each tag.
+            before = opened[page_of(link, names=False)]
+            return self.canary not in unquote(link), before or alike[shape(link)] // 4, before
+
+        left = dict.fromkeys(queue)  # every address once, in the order that we found them
+        while left and len(seen) < limit and self.time_left():
+            address = min(left, key=turn)
+            del left[address]
             # A calendar or a long list has endless pages that are all alike.
-            kind = shape(address)
-            if address in seen or shapes.get(kind, 0) >= 4:
+            kind = page_of(address)
+            if opened[kind] >= 4:
+                left = {link: None for link in left if opened[page_of(link)] < 4}
+                continue
+            # Later, we still have to open everything once more to see what we made.
+            if create and alike[shape(address)] >= 4 and self.deadline - time.monotonic() < 90:
                 continue
             seen.append(address)
-            shapes[kind] = shapes.get(kind, 0) + 1
+            alike[shape(address)] += not opened[kind]  # only other pages, and not this one again
+            opened.update({kind, page_of(address, names=False)})
             if self.is_file(address):
                 self.fetch(address)
                 continue
@@ -1893,9 +2103,10 @@ class Visitor:
                 continue
             if create:
                 self.create_things(address)
-            queue += [link for link in self.links() if link not in seen]
-        if not self.time_left() and any(link not in seen for link in queue):
+            left |= {link: None for link in (*self.links(), *self.menu_links) if link not in seen}
+        if left and not self.time_left():
             self.pages_left = True
+        self.more_pages = any(not opened[page_of(link)] for link in left)
         return seen
 
     def links(self) -> list[str]:
@@ -1935,43 +2146,90 @@ class Visitor:
         self.use_forms(address)
         self.use_loose_files(address)
         self.use_loose_fields(address)
-        for info, _ in self.controls():
-            label, hint = info["label"], info.get("hint", "")
-            # Only click an icon-only button when a safe clue says it adds or creates something.
-            is_add = ADD.search(label) if label else icon_says(ICON_ADD, info)
-            name = name_of(info)
-            key = (name.lower(), "button")
-            if not info["visible"] or not is_add or DANGER.search(name) or LOG_OUT.search(name):
+        kind = page_of(address)
+        buttons = [info for info, _ in self.controls() if adds_something(info)]
+        self.add_places |= {(None, kind), *((self.place(info), kind) for info in buttons)}
+        # Another page can have another button with the same words. It comes after the one in the
+        # menu that is on every page, so take that one last.
+        for info in sorted(buttons, key=self.is_everywhere):
+            name, place = name_of(info), self.place(info)
+            if ("page", name.lower(), kind) in self.tried or self.made > 12 or not self.time_left():
                 continue
-            if key in self.tried or self.made > 12 or not self.time_left():
+            pressed = Counter(key[1] for key in self.tried if key[0] == "button")
+            if pressed[place] >= (1 if self.is_everywhere(info) else 4):
                 continue
-            self.tried.add(key)
-            # The page may have changed since we read it, so look the button up again.
-            if label:
-                found = self.find(re.compile(rf"^\W*{re.escape(label)}\W*", re.I))
-            else:
-                found = next(
-                    (
-                        (i, c)
-                        for i, c in self.controls()
-                        if i["visible"] and not i["label"] and i.get("hint", "") == hint
-                    ),
-                    None,
-                )
-            self.old_labels = {info["label"] for info, _ in self.controls() if info["visible"]}
-            if found and self.click(found[1]):
-                self.use_forms(self.page.url, opened_by=name)
+            # Each button once, but only a few of them again, whatever their words are.
+            again = sum(count - 1 for other, count in pressed.items() if other[1] == place[1])
+            if pressed[place] and again >= 8:
+                continue
+            self.tried |= {("page", name.lower(), kind), ("button", place, kind)}
+            if self.press_add(info):
+                if items := self.menu_items():
+                    self.use_menu(address, info, items)
+                else:
+                    self.use_forms(self.page.url, opened_by=name, page=kind)
             self.old_labels = set()
-            if found:
-                if self.page.url != address or self.page.locator("[role=dialog]").count():
-                    self.open(address)
+            if self.page.url != address or self.page.locator("[role=dialog]").count():
+                self.open(address)
+
+    def place(self, info: dict) -> tuple:
+        """Return the same for a button that is on more than one page."""
+        return name_of(info).lower(), info.get("place", ""), info["href"] and page_of(info["href"])
+
+    def is_everywhere(self, info: dict) -> bool:
+        """Tell if this button is on every page that we saw, such as in a menu."""
+        pages = {kind for _, kind in self.add_places}
+        place = self.place(info)
+        return len(pages) > 1 and pages == {kind for p, kind in self.add_places if p == place}
+
+    def press_add(self, info: dict) -> bool:
+        """Press this button. The page may have changed since we read it, so look it up again."""
+        controls = self.controls()
+        same = (c for i, c in controls if i["visible"] and self.place(i) == self.place(info))
+        button = next(same, None)
+        if button is None and info["label"]:
+            found = self.find(re.compile(rf"^\W*{re.escape(info['label'])}\W*", re.I))
+            button = found and found[1]
+        self.old_labels = {i["label"] for i, _ in controls if i["visible"]}
+        self.old_fields = self.count_fields()
+        return button is not None and self.click(button)
+
+    old_fields = 0  # that we could fill in before we pressed a button
+
+    def count_fields(self) -> int:
+        return sum(info["visible"] and not info["search"] for info, _ in self.fields())
+
+    def menu_items(self) -> list[dict]:
+        """Return the buttons to add something in the small menu that we just opened, if it is one.
+
+        Its links are for later, like all other links.
+        """
+        dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
+        if dialogs.count() or self.count_fields() > self.old_fields:
+            return []
+        new = [i for i, _ in self.controls() if i["visible"] and i["label"] not in self.old_labels]
+        if new:
+            self.menu_links = list(dict.fromkeys([*self.menu_links, *self.links()]))
+        here = self.page.url.partition("#")[0]
+        # The menu itself can have new words now too: those of what is in it.
+        items = [i for i in new if adds_something(i) and not i["menu"]]
+        return [i for i in items if (i["href"] or here).partition("#")[0] == here]
+
+    def use_menu(self, address: str, opener: dict, items: list[dict]):
+        for number, item in enumerate(items[:3]):
+            if self.made > 12 or not self.time_left():
+                return
+            if number and not (self.open(address) and self.press_add(opener)):
+                return
+            if self.press_add(item):
+                self.use_forms(self.page.url, opened_by=name_of(item))
 
     def use_loose_files(self, address: str):
         """Use a file field that is not in a form. Those often upload as soon as you choose."""
-        if self.page.locator("form").count() or ("files", shape(address)) in self.tried:
+        if self.page.locator("form").count() or ("files", page_of(address)) in self.tried:
             return
         if any(info["kind"] == "file" for info, _ in self.fields()):
-            self.tried.add(("files", shape(address)))
+            self.tried.add(("files", page_of(address)))
             for picture in (False, True):
                 self.set_files(self.page.locator("body"), picture)
                 self.open(address)
@@ -1995,7 +2253,7 @@ class Visitor:
             self.made += self.wrote or self.page.url != before
         self.open(address)
 
-    def use_forms(self, address: str, opened_by: str = ""):
+    def use_forms(self, address: str, opened_by: str = "", page: str = ""):
         dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
         roots = [dialogs.last] if dialogs.count() else []
         forms = self.page.locator("form")
@@ -2009,7 +2267,7 @@ class Visitor:
             kinds = {i["kind"] for i in usable}
             if "password" in kinds or not (files or kinds & {"text", "textarea", "editor"}):
                 continue
-            key = (tuple(sorted(i["name"] for i in usable + files)), opened_by)
+            key = (tuple(sorted(i["name"] for i in usable + files)), opened_by, page)
             if key in self.tried or not self.time_left():
                 continue
             self.tried.add(key)
@@ -2040,6 +2298,7 @@ class Visitor:
         return {"name": f"{self.canary}.{kind}", "mimeType": mime, "buffer": content}
 
     def set_files(self, root, picture: bool):
+        self.chosen = 0
         for info, field in self.fields(root):
             if info["kind"] == "file":
                 only_pictures = "image" in info["accept"] or "png" in info["accept"]
@@ -2055,13 +2314,44 @@ class Visitor:
 
     def upload(self, choose, picture: bool) -> bool:
         """Choose our file. Count what fails, because without any upload a leak can stay hidden."""
+        self.chosen += 1  # before we choose it, because many pages send it right away
+        self.uploads += 1
         try:
-            choose(self.canary_file(picture))
+            file = self.canary_file(picture)
+            self.file = file.get("buffer", b"")
+            choose(file)
         except Exception:
+            self.chosen = max(self.chosen - 1, 0)
+            self.uploads -= 1
             self.failed_uploads += 1
             return False
-        self.uploads += 1
         return True
+
+    def has_file(self, body: bytes) -> bool:
+        """Tell if this is our file, or has it in it as base64."""
+        encoded = base64.b64encode(self.file)
+        return body == self.file or encoded in body or quote(encoded, safe="").encode() in body
+
+    def has_our_text(self, body: bytes) -> bool:
+        """Tell if our text is in here, but not only as the name of our file.
+
+        Some pages read a text file and send what is in it. But we also type that text everywhere.
+        """
+        return bool(re.search(rb"%s(?!\.(txt|png)\b)" % re.escape(self.canary.encode()), body))
+
+    def forget_files(self):
+        """Count the files that we just chose as nothing: no upload that worked, and no failure."""
+        self.uploads -= self.chosen
+        self.chosen = 0
+
+    def sends_file(self, request) -> bool:
+        """Tell if our file is in this request, and not only its name."""
+        body = request.post_data_buffer
+        if body is not None:
+            return self.has_file(body)
+        # Playwright shows no body if there is a file in it, and then there is a type.
+        kind = request.headers.get("content-type", "")
+        return bool(kind) and not re.search(r"json|urlencoded", kind)
 
     # --- Getting out --------------------------------------------------------
 
@@ -2094,22 +2384,31 @@ class Visitor:
 
     def leave(self) -> dict:
         self.deadline = time.monotonic() + 60
-        self.open(getattr(self, "start", "/"))
+        start, still_in = getattr(self, "start", "/"), True
+        self.open(start)
         self.clear_the_way()
+        self.asked_out = False
         found = self.find_log_out(nameless=True)
         if found:
             self.click(found[1])
             confirm = self.find(LOG_OUT, self.page.locator("[role=dialog], dialog[open]"))
             if confirm:
                 self.click(confirm[1])
-        else:
-            hidden = self.find(LOG_OUT, visible=False)
-            if not hidden or not hidden[0]["href"]:
+            still_in = self.logged_in()
+        if still_in is not False and not self.asked_out:
+            # A click can miss, or the button is in a menu that we can't open. Then use its link.
+            if found:
+                self.open(start)
+            links = [info["href"] for info, _ in self.find_all(LOG_OUT, visible=False)]
+            if link := next(filter(None, links), None):
+                self.open(link)
+                still_in = self.logged_in()
+            elif not found:
                 return {"ok": False, "why": "found no logout button"}
-            self.open(hidden[0]["href"])
-        still_in = self.logged_in()
         if still_in is None:
             why = "the app gave no normal page after the logout button"
+        elif still_in and not self.asked_out:
+            why = "we could not log out"
         elif still_in:
             why = "the app still showed private pages after the logout button"
         else:
@@ -2155,7 +2454,7 @@ class Visitor:
             guest.look_around()
         elif guest.sign_up_page:
             # An app that fails did not refuse anything, and "can't tell" is not a "no".
-            answer["no_sign_up"] = APP_FAILED if guest.app_failed else REFUSED
+            answer["no_sign_up"] = why_failed(guest) if guest.app_failed else REFUSED
             if guest.saw_captcha:
                 answer["no_sign_up"] = f"not tested: {CAPTCHA}"
             elif guest.unclear:
@@ -2193,12 +2492,15 @@ class Visitor:
                 if guest.unclear:
                     unclear = unclear or f"not tested: {UNCLEAR} {user} / {password} works"
                 else:
-                    answer["tried"] += not guest.app_failed
+                    answer["tried"] += guest.judged and not guest.app_failed
             if unclear and not answer["login"]:
                 answer["no_login"] = unclear
             elif not answer["tried"]:
-                late = "not tested: it took too long"
-                answer["no_login"] = APP_FAILED if guest.app_failed else late
+                answer["no_login"] = "not tested: it took too long"
+                if guest.app_failed:
+                    answer["no_login"] = why_failed(guest)
+                elif guest.time_left():
+                    answer["no_login"] = f"not tested: {UNCLEAR} a well-known login works"
         answer["login_page"] = guest.login_page or "/"
         guest.context.close()
 
