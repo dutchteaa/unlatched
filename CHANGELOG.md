@@ -4,15 +4,26 @@
 
 **unlatched could miss an open file.** If an app gives your file under every name, such as `/logo/anything.png`, the report said that it was protected. This is in every earlier version. Did you test an app where you can upload files? Then test it again.
 
+Apps that unlatched could not test before:
+
+- **Apps that stop until their database is ready.** If your compose file has `restart`, Docker now starts such a part again while the app starts, at most 8 times. After that, a part that stops stays stopped, so the report can say so. It can take about half a minute longer before you hear that an app is really broken.
+- **Apps that allow only so many requests per minute.** unlatched waits if the app says for how long, also if it only refused the files of a page. Then it opens the page again, and asks for files that are the same for everyone only once. If that is not enough, it says so, and what you can do.
+- Apps with a setup that has its address after a `#`, such as `/#/setup`.
+
 unlatched now also finds more:
 
+- Opens the closed menus on the start page, and looks at the main parts of the app before its settings. In a big app, it can now miss a page with settings that it opened before.
+- Saves its test text in big text fields that are not in a form, such as the one for a new note. Without that text, a leak could only show up as something to review.
+- Waits until the app is done after a button that makes something, and also reads the links that are only there before that. In some apps, it left too early and missed pages.
 - Opens many more pages of an app that has them on one address, such as `?page=users`. Before, it opened at most four of each kind. A test can take longer now, because there is more to open.
 - Presses the "add" button on up to four kinds of pages, and the ones in a small menu. Before, it often only used the button in the menu that is on every page.
 - Finds a logout button in more menus. If the button does nothing, it opens the address of the logout link.
-- If an app says that there were too many requests, it waits and sends the login or the sign-up once more.
+- If an app says that there were too many requests, it waits and sends the login or the sign-up once more. A sign-up that the app already answered is not sent again. Before, the same one could go out up to 8 more times.
 
 Fewer false alarms:
 
+- **`--compare` no longer calls old findings "new" because of our own test text.** This happened in about 1 of 13 reports, if that text is in an address, and then the exit code was `1`. This is in every earlier version with `--compare`. Your earlier reports still work.
+- With `--manual`, there is one more step for an app that starts with a setup: open the login page in another browser, as a visitor. Before, the report could ask you to look at pages that are open on purpose.
 - "You stay logged in after logging out" is no longer reported if everyone gets that part of a page. Some apps send their pages in parts, and those parts only came with a header that unlatched left out for visitors.
 - A page that says "not found" or "no access", with the name of your project at the top, is no longer called a leak. A page like that with more private text on it is now also called protected, unless it is the same page as with a login or a download.
 - One open file is no longer called a list of files. It is still reported, as a file that anyone can read.
@@ -25,15 +36,18 @@ More honest numbers:
 - Says that it could not log out if the app never got a request for that. Before, it said that the app still showed private pages.
 - Says that pages were left out if there were too many of them, and not only if the time was up.
 - If a finding needs a special header, that header is in its `curl` command.
+- Only says that something may be a logo if it is a picture. If our test text was not in a page to review, the report says that too.
 
 Apps that didn't start:
 
 - A file that unlatched doesn't copy, such as `.env` or `/etc/localtime`, is now left out. Before, the app got an empty folder in that place, and then Docker often refused to start it.
 - If an app misses its settings, unlatched says so and tells you how to give test values with `--env-file`. Before, it often only said "Try again".
-- If Docker refuses a volume or a file, unlatched names the one that caused it.
+- If Docker refuses a volume or a file, unlatched names the one that caused it. If it refuses something else, you see what Docker said.
+- If a part stops while another one waits for it, such as a database, unlatched names that part. Before, it could blame something else.
 - If a part of the app stopped, only its own messages count for the likely cause. Before, a harmless "not found" from a database could blame a volume that had nothing to do with it.
 - The automatic browser no longer crashes if a page sends something before the first click. In some apps, the test ended there.
 - If unlatched itself makes a mistake, it says so and where to report it. Before, it gave advice about your login.
+- A folder in your home folder is shown as you wrote it, such as `~/photos`. Before, you saw the path of a temporary folder.
 - Says that `--port` is the port inside the container, and that the first login of an app is often in its documentation.
 
 ## 0.5.2 - 2026-12-26
