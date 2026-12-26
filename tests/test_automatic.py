@@ -964,6 +964,14 @@ def test_all_pages_on_one_address_are_opened():
     assert not visitor.more_pages
 
 
+def test_a_link_that_goes_away_when_we_make_something_is_still_opened():
+    # Such as "Import your notes" on a page that has nothing yet.
+    visitor = Linked(lambda _: ["/lists/1"] if visitor.made else ["/settings/import"])
+    visitor.create_things = lambda address: setattr(visitor, "made", 1)
+    seen = visitor.visit_pages(["http://a/"], create=True, limit=25)
+    assert seen == ["http://a/", "http://a/settings/import", "http://a/lists/1"]
+
+
 def test_endless_pages_still_stop():
     def links(address):
         number = int(re.search(r"\d+|$", address)[0] or 0) + 1

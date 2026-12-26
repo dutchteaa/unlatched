@@ -2307,9 +2307,12 @@ class Visitor:
                 continue
             if not self.open(address):
                 continue
+            links = self.links()
             if create:
                 self.create_things(address)
-            left |= {link: None for link in (*self.links(), *self.menu_links) if link not in seen}
+                # Some links are only there while there is nothing yet, and others only after that.
+                links += self.links()
+            left |= {link: None for link in (*links, *self.menu_links) if link not in seen}
         if left and not self.time_left():
             self.pages_left = True
         self.more_pages = any(not opened[page_of(link)] for link in left)
