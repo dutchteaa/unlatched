@@ -10,9 +10,11 @@ import re
 import time
 from ipaddress import ip_interface
 from pathlib import Path
+from threading import Timer
 
 import pytest
 
+from unlatched import compose
 from unlatched.compose import (
     LABEL,
     BuiltImage,
@@ -140,6 +142,61 @@ def extending(folder, file, name="docker-compose.yml"):
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"services": {"a": {"extends": {"file": file, "service": "b"}}}}))
     return path
+
+
+def test_we_get_exactly_what_was_checked(folder):
+    (folder / "base.yml").write_bytes(b"services: {b: {image: x}} # \xc3\xa9\r\n")
+    path = extending(folder, "base.yml")
+    assert check_files(path) == {file: file.read_bytes() for file in (path, folder / "base.yml")}
+
+
+def test_a_pipe_or_a_device_is_not_a_compose_file(folder):
+    pipe, device = folder / "pipe.yml", folder / "device.yml"
+    os.mkfifo(pipe)
+    device.symlink_to("/dev/null")  # with /dev/zero, a mistake here would fill the memory
+    end = Timer(1, os.close, [os.open(pipe, os.O_RDWR)])  # so a mistake can't wait forever
+    end.start()
+    for file in (pipe, device):
+        with pytest.raises(ComposeError, match="not a normal file"):
+            check_files(file)
+    end.join()
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yml", "base.yml"])
+def test_a_very_large_compose_file_is_refused(folder, name):
+    path = extending(folder, "base.yml")
+    (folder / name).write_text("services: {b: {image: x}}\n" + "#" * 1024 * 1024)
+    with pytest.raises(ComposeError, match="larger than 1 MB"):
+        check_files(path)
+
+
+def test_a_file_that_becomes_a_link_after_the_check_is_not_read(folder, tmp_path, monkeypatch):
+    live = tmp_path / "live.yml"
+    live.write_text("services: {b: {image: x, environment: {PASS: real}}}")
+    (folder / "base.yml").write_text("services: {b: {image: x}}")
+    path, read = extending(folder, "base.yml"), compose._read
+
+    def swap(file, *args):
+        if file.name == "base.yml":
+            file.unlink()
+            file.symlink_to(live)
+        return read(file, *args)
+
+    monkeypatch.setattr(compose, "_read", swap)
+    with pytest.raises(ComposeError, match="changed"):
+        check_files(path)
+
+
+def test_the_compose_file_itself_can_be_a_link(folder, tmp_path):
+    (tmp_path / "real.yml").write_text("services: {b: {image: x}}")
+    (folder / "docker-compose.yml").symlink_to(tmp_path / "real.yml")
+    assert check_files(folder / "docker-compose.yml")
+
+
+def test_very_deep_yaml_gets_a_clear_error():
+    for text in ("services: " + "[" * 5000 + "]" * 5000, "a: " + "{a: " * 5000 + "}" * 5000):
+        with pytest.raises(ComposeError, match="too many"):
+            check_raw(text)
 
 
 @pytest.mark.parametrize("file", ["base.yml", "./base.yml", "sub/base.yml", "./v1.2/base-1.yml"])

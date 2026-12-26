@@ -345,6 +345,64 @@ def test_a_local_file_is_extended_like_compose_does(write):
     assert service["environment"] == {"B": "1"}
 
 
+def test_a_file_that_changes_after_the_check_is_not_read_again(write, monkeypatch):
+    # An app that can write in its own folder can put another file there while we are busy.
+    write("services: {live: {image: from-a-live-app}}", "../live/c.yml")
+    base = write("services: {b: {image: fine}}", "base.yml")
+    path = write("services: {web: {extends: {file: base.yml, service: b}}}")
+
+    def change():
+        base.unlink()
+        base.symlink_to("../live/c.yml")
+        path.write_text("include: [../live/c.yml]\nservices: {web: {image: b}}")
+
+    monkeypatch.setattr(sandbox, "check_docker", change)
+    assert parse_compose(path).project["services"] == {
+        "web": {"image": "fine", "command": None, "entrypoint": None, "networks": {"default": None}}
+    }
+
+
+def test_everything_that_depends_on_the_folder_stays_the_same(write):
+    # We let Compose read a copy from another folder, but it has to tell about the real one.
+    base = {
+        "build": {"context": "app", "dockerfile": "../Dockerfile", "additional_contexts": ["x=.."]},
+        "volumes": ["./near:/near", "../up:/up"],
+        "env_file": ["base.env"],
+    }
+    write(json.dumps({"services": {"b": base}}), "../My App_1/sub/base.yml")
+    web = {
+        "image": "a",
+        "extends": {"file": "./sub/base.yml", "service": "b"},
+        "volumes": ["./a$$b:/a", "../../up:/more", {"type": "bind", "source": ".", "target": "/x"}],
+        "env_file": [{"path": "gone.env", "required": True}, "/etc/app.env"],
+        "environment": {"HERE": "./near", "MORE": "/tmp/x"},
+        "develop": {"watch": [{"path": "./src", "action": "sync", "target": "/src"}]},
+        "configs": ["c"],
+        "secrets": ["s"],
+    }
+    top = {"configs": {"c": {"file": "./c.txt"}}, "secrets": {"s": {"file": "../s.txt"}}}
+    volume = {"driver_opts": {"type": "none", "o": "bind", "device": "./data"}}
+    text = json.dumps({"services": {"web": web}, **top, "volumes": {"v": volume}})
+    path = write(text, "../My App_1/docker-compose.yml")
+    command = ["docker", "compose", "--env-file", "/dev/null", "-f", str(path), "config"]
+    with sandbox._clean_environment() as env:
+        command += ["--format", "json", "--no-env-resolution"]
+        real = subprocess.run(command, env=env, capture_output=True, text=True)
+    parsed = parse_compose(path).project
+    assert parsed == json.loads(real.stdout)
+    assert parsed["name"] == "myapp_1"
+    assert "unlatched-" not in str(parsed)
+
+
+def test_an_error_of_compose_names_the_file_of_the_user(write):
+    write("services: {b: {image: x, ports: [nonsense]}}", "base.yml")
+    path = write("services: {web: {extends: {file: base.yml, service: gone}}}")
+    with pytest.raises(ComposeError) as error:
+        parse_compose(path)
+    assert str(path.parent) in str(error.value)
+    assert "unlatched-" not in str(error.value)
+
+
 def test_errors_from_compose_are_shown(write):
     with pytest.raises(ComposeError, match="depends on undefined service"):
         parse_compose(write("services: {web: {image: a, depends_on: [db]}}"))

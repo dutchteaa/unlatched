@@ -9,6 +9,7 @@ import json
 import os
 import re
 import socket
+import stat
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from ipaddress import IPv4Interface, IPv6Address
@@ -119,21 +120,44 @@ class Sandbox:
     copies: list[FileCopy] = field(default_factory=list)
 
 
-def check_files(path: Path) -> None:
+def check_files(path: Path) -> dict[Path, bytes]:
     """Check a compose file and every file that it extends, before Compose reads them.
 
     Compose can also get them from a server, or from the folder of a live app with its settings. So
     only files in the folder of the compose file are allowed.
+
+    Return what is in each file. Compose has to read that, because the files can change after this.
     """
-    todo, seen = [path], set()
+    todo, seen = [path], {}
     while todo:
         file = todo.pop()
         if file in seen:
             continue
-        seen.add(file)
+        seen[file] = _read(file, None if file == path else path.parent)
         if len(seen) > 100:  # a link to its own folder gives new names without an end
             raise ComposeError("This compose file extends too many other files.")
-        todo += [_extended_file(name, file, path.parent) for name in check_raw(file.read_text())]
+        extended = check_raw(seen[file].decode())
+        todo += [_extended_file(name, file, path.parent) for name in extended]
+    return seen
+
+
+def _read(file: Path, folder: Path | None) -> bytes:
+    """Read a file that still has to be in this folder. A pipe or a device never ends."""
+
+    def opener(name: str, flags: int) -> int:
+        return os.open(name, flags | os.O_NONBLOCK)
+
+    with open(file, "rb", opener=opener) as opened:
+        if not stat.S_ISREG(os.fstat(opened.fileno()).st_mode):
+            raise ComposeError(f"{file} is not a normal file.")
+        # `_extended_file` looked at the name, and that can be a link to another place by now.
+        real = Path(os.readlink(f"/proc/self/fd/{opened.fileno()}"))
+        if folder and not real.is_relative_to(folder.resolve()):
+            raise ComposeError(f"{file} changed while we read it. Please start again.")
+        content = opened.read(MAX_FILE_SIZE + 1)
+    if len(content) > MAX_FILE_SIZE:
+        raise ComposeError(f"{file} is larger than 1 MB, and that is too large for this test.")
+    return content
 
 
 def _extended_file(name: str, extended_by: Path, folder: Path) -> Path:
@@ -197,6 +221,8 @@ def check_raw(text: str) -> list[str]:
         documents = [d for d in yaml.compose_all(text, Loader=yaml.SafeLoader) if d]
     except yaml.YAMLError as error:
         raise ComposeError(f"This is not a valid YAML file:\n{error}") from error
+    except RecursionError:
+        raise ComposeError("This file has too many lists or keys inside each other.") from None
     if not documents or not all(isinstance(d, yaml.MappingNode) for d in documents):
         raise ComposeError("This does not look like a compose file.")
     mappings = [mapping for document in documents for mapping in _mappings(document)]

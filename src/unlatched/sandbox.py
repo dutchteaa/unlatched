@@ -345,7 +345,7 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
             f"{given / 'docker-compose.yml'}."
         )
     try:
-        check_files(path)
+        checked = check_files(path)
     except FileNotFoundError:
         raise ComposeError(f"File not found: {given}") from None
     except ComposeError as error:
@@ -363,6 +363,13 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
 
     check_docker()  # now, so nobody has to answer a question first
     with _clean_environment() as env:
+        # Compose reads copies, below a folder of ours but with the same path. So it can't get
+        # anything that we didn't check, and `name:` and `./data` still count from the same folder.
+        ours = Path(env["HOME"]) / "checked"
+        for file, content in checked.items():
+            copy = ours / file.relative_to("/")
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(content)
 
         def config(file: Path, *args: str) -> dict:
             command = ["docker", "compose", "--env-file", str(env_file or "/dev/null")]
@@ -371,11 +378,13 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
             if result.returncode:
                 if _compose_missing(result.stderr):
                     raise SandboxError(NO_COMPOSE)
-                raise ComposeError(f"Compose can't read this file:\n{result.stderr.strip()}")
-            return json.loads(result.stdout or "null") or {}
+                error = result.stderr.strip().replace(str(ours), "")
+                raise ComposeError(f"Compose can't read this file:\n{error}")
+            return json.loads(result.stdout.replace(str(ours), "") or "null") or {}
 
         test_env = _read_test_values(config, env_file, Path(env["HOME"])) if env_file else {}
-        variables = config(path, "--variables")
+        copy = ours / path.relative_to("/")
+        variables = config(copy, "--variables")
         unset = {n: v for n, v in variables.items() if n not in test_env and not v["DefaultValue"]}
         missing = sorted(n for n, v in unset.items() if v["Required"])
         if missing:
@@ -383,7 +392,7 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
                 f"This app needs a value for: {', '.join(missing)}. Put test values in a file, "
                 "one NAME=value per line, and pass it with --env-file. Don't use your real ones."
             )
-        project = config(path, "--no-env-resolution")
+        project = config(copy, "--no-env-resolution")
 
     if not project.get("services"):
         raise ComposeError("There are no services to start in this file.")
