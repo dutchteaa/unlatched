@@ -1949,6 +1949,7 @@ class Visitor:
         return True
 
     tried_sign_up = False
+    answered = frozenset()  # sign-up forms that got an answer, but didn't let us in
 
     def sign_up(self) -> bool:
         if not self.go_to_sign_up():
@@ -1957,7 +1958,14 @@ class Visitor:
         self.sign_up_page = self.here()
         secret = False  # True: the app wanted a password from us, or the code for its setup
         waited, failed_before = False, (self.app_failed, self.too_many)
+        if self.this_form() in self.answered:
+            return False  # it would only say the same again
+        sent, answered = set(), set()
         for _ in range(8):  # some apps have a setup with several pages
+            form = self.this_form()
+            # The page can say something else now, but we would only send the same once more.
+            if form in sent and self.passwords():
+                break
             secret = secret or bool(self.passwords()) or self.asks_for_our_code()
             if self.has_captcha():
                 # Never solve a captcha, and leave its field empty. Still send the form, because
@@ -1976,6 +1984,9 @@ class Visitor:
                 if self.go_to_sign_up():
                     continue
                 break
+            sent.add(form)
+            if any(status < 500 and status != 429 for status in self.login_statuses[-1:]):
+                answered.add(form)
             self.check_verify_email(before[1], before_lines)
             now = self.look(self.page), self.page.url
             if now == before or not self.time_left():
@@ -1989,7 +2000,10 @@ class Visitor:
                 break
             if self.find(LOG_OUT, visible=False):
                 break
-        return self.let_in(with_password=secret, new_account=True)
+        got_in = self.let_in(with_password=secret, new_account=True)
+        if not got_in:
+            self.answered |= answered
+        return got_in
 
     def fill_and_send(self, root):
         self.fill(root, self.full_name)

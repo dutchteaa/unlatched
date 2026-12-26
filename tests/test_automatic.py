@@ -4559,6 +4559,60 @@ def test_a_library_that_can_not_be_saved_is_an_error(package, monkeypatch):
 # --- The whole run ----------------------------------------------------------
 
 
+class SignUps(LoginPage):
+    """A sign-up page that says something else after each time that we send it."""
+
+    def __init__(self, *answers):
+        super().__init__(*answers)
+        self.setup_code, self.user, self.email = "", "guest", "guest@example.com"
+        self.has_captcha = lambda: False
+        self.go_to_sign_up = lambda: True
+        self.look = lambda _: ("/signup", f"Message {len(self.sent_logins)}")
+        self.lines = list
+        self.is_sign_up = lambda: True
+        self.wait_for_restart = lambda: None
+        self.find = lambda *_, **__: None
+        self.log_in = lambda *_: self.logins_tried.append(1)
+        self.logins_tried = []
+
+    def fill_and_send(self, root):
+        self.fill(root, "guest", password=self.password)
+        self.send(root)
+
+
+@pytest.mark.parametrize("status", [201, 400, 200])
+def test_a_sign_up_that_got_an_answer_is_not_sent_again(status):
+    # The page shows a message each time, so it is never the same as before.
+    visitor = SignUps(*[(status, "")] * 20)
+    assert visitor.create_account() is None
+    assert len(visitor.sent_logins) == 1
+    # If it worked, we only have to log in now.
+    assert visitor.logins_tried
+
+
+@pytest.mark.parametrize("status", [500, 0])
+def test_a_sign_up_without_an_answer_is_sent_once_more_later(status):
+    # Such as an app that was not ready, or a page that needs a moment before its button works.
+    visitor = SignUps(*[(status, "")] * 20)
+    assert visitor.create_account() is None
+    assert len(visitor.sent_logins) == 2
+
+
+def test_the_next_step_of_a_sign_up_is_still_sent():
+    visitor = SignUps(*[(200, "")] * 3)
+    visitor.is_sign_up = lambda: bool(visitor.answers)
+    fields = visitor.fields
+    # The second step has another field next to it.
+    visitor.fields = lambda root=None: [
+        *fields(root),
+        *[({"visible": True, "search": False, "kind": "text", "name": "team"}, None)]
+        * len(visitor.sent_logins),
+    ]
+    visitor.gets_in = True
+    assert visitor.create_account() == "created an account"
+    assert len(visitor.sent_logins) == 3
+
+
 def test_both_apps_are_the_same_apart_from_the_switch():
     # Otherwise a difference between the results could come from something else.
     leaky, tight = ((APPS / name / "server.py").read_bytes() for name in ("leaky", "tight"))
