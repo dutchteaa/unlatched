@@ -218,6 +218,7 @@ def test_our_own_short_containers_never_go_before_a_program_of_the_user(monkeypa
 
     monkeypatch.setattr(sandbox, "docker", docker)
     monkeypatch.setattr(sandbox, "_remove_docker_objects", lambda run_id: None)
+    sandbox.create_run_dir("0123456789ab")
     with pytest.raises(SandboxError, match="enough"):
         start("0123456789ab")
     assert "--oom-score-adj=1000" in commands[-1]
@@ -304,6 +305,127 @@ def test_the_recordings_go_also_if_docker_can_not_remove_everything(monkeypatch,
     assert sandbox.leftover_runs() == []
 
 
+class Dockers:
+    """More than one Docker, without a real one. Each has an ID and the names of what is in it."""
+
+    def __init__(self, **things):
+        self.things = {name: list(found) for name, found in things.items()}
+        self.selected = next(iter(things))
+        self.id = None  # what `docker info` says, if that is not simply the name
+
+    def run(self, args, **_):
+        here, done = self.things[self.selected], ""
+        if args[1] == "info":
+            done = self.selected if self.id is None else self.id
+            if isinstance(done, Exception):
+                raise done
+        elif args[1] == "ps":
+            done = "\n".join(f"{name} {name}" for name in here)
+        elif args[1] == "rm":
+            here[:] = [name for name in here if name not in args]
+        elif args[1:3] == ["network", "create"]:
+            done = "0" * 64
+        return SimpleNamespace(returncode=0, stdout=done + "\n", stderr="")
+
+
+@pytest.fixture
+def dockers(monkeypatch):
+    """A run with one container in the Docker called `first`. There is an empty one too."""
+    run_id = sandbox.new_run_id()
+    dockers = Dockers(first=[], second=[])
+    monkeypatch.setattr(sandbox, "_run", dockers.run)
+    monkeypatch.setattr(sandbox, "_host_addresses", lambda bridge: [])
+    monkeypatch.setattr(sandbox, "_filters_packets", lambda bridge: True)
+    monkeypatch.setattr(sandbox.time, "sleep", lambda seconds: None)
+    dockers.run_id, dockers.folder = run_id, sandbox.create_run_dir(run_id)
+    sandbox.check_isolation(run_id)
+    dockers.things["first"].append(f"unlatched-{run_id}-web-1")
+    return dockers
+
+
+def test_a_run_in_another_docker_is_not_removed(dockers):
+    sandbox.recording_file(dockers.run_id).write_text("session=1")
+    dockers.selected = "second"
+    for _ in range(2):  # the first time may not make us forget where it is
+        with pytest.raises(SandboxError, match="another Docker") as error:
+            sandbox.cleanup(dockers.run_id)
+        assert sandbox.leftover_runs() == [dockers.run_id]
+    # The recordings have sessions, so those go.
+    assert not list(dockers.folder.rglob("*.jsonl"))
+    assert dockers.things["first"]
+    # If Docker is installed again, it has another ID. The message says how to go on then.
+    [file] = [path for path in dockers.folder.iterdir() if str(path) in str(error.value)]
+    dockers.selected = "first"
+    sandbox.cleanup(dockers.run_id)
+    assert dockers.things["first"] == sandbox.leftover_runs() == []
+    assert not file.exists()
+
+
+def test_a_run_can_go_after_its_docker_is_installed_again(dockers):
+    dockers.selected = "second"
+    with pytest.raises(SandboxError, match="another Docker") as error:
+        sandbox.cleanup(dockers.run_id)
+    [file] = [path for path in dockers.folder.iterdir() if str(path) in str(error.value)]
+    file.unlink()
+    sandbox.cleanup(dockers.run_id)
+    assert sandbox.leftover_runs() == []
+
+
+UNCLEAR = ["", "<no value>", "two words", "a\nb", SandboxError("`docker info` took too long")]
+
+
+@pytest.mark.parametrize("answer", UNCLEAR)
+def test_docker_does_not_have_to_say_its_id_to_remove_a_run(dockers, answer):
+    dockers.id = answer
+    sandbox.cleanup(dockers.run_id)  # it has our name and label, so it is this Docker
+    assert dockers.things["first"] == sandbox.leftover_runs() == []
+
+
+@pytest.mark.parametrize("answer", UNCLEAR)
+def test_an_empty_docker_that_does_not_say_its_id_can_be_another_one(dockers, answer):
+    dockers.selected, dockers.id = "second", answer
+    with pytest.raises(SandboxError, match="Could not see"):
+        sandbox.cleanup(dockers.run_id)
+    assert sandbox.leftover_runs() == [dockers.run_id]
+    dockers.selected, dockers.id = "first", None
+    sandbox.cleanup(dockers.run_id)
+    assert dockers.things["first"] == []
+
+
+@pytest.mark.parametrize("answer", UNCLEAR)
+def test_a_run_without_a_known_docker_is_removed_as_before(dockers, answer):
+    # Also a run of a version that did not save this.
+    dockers.id = answer
+    run_id = sandbox.new_run_id()
+    sandbox.create_run_dir(run_id)
+    sandbox.check_isolation(run_id)
+    dockers.id = None
+    sandbox.cleanup(run_id)
+    assert sandbox.leftover_runs() == [dockers.run_id]
+
+
+def test_another_docker_can_be_selected_while_we_remove_a_run(dockers, monkeypatch):
+    real = dockers.run
+
+    def run(args, **options):
+        result = real(args, **options)
+        if args[1] == "rm":
+            dockers.things["first"].append(f"unlatched-{dockers.run_id}-late-1")
+            dockers.selected = "second"
+        return result
+
+    monkeypatch.setattr(sandbox, "_run", run)
+    with pytest.raises(SandboxError, match="another Docker"):
+        sandbox.cleanup(dockers.run_id)
+    assert sandbox.leftover_runs() == [dockers.run_id]
+
+
+def test_the_app_only_starts_in_the_docker_that_we_checked(dockers):
+    dockers.selected = "second"
+    with pytest.raises(SandboxError, match="another Docker"):
+        sandbox.start(dockers.run_id, {"services": {}}, [])
+
+
 @pytest.mark.parametrize("answer", ["/0", "172.18.0.2/0", "", "172.18.0.2/16172.19.0.2/16"])
 def test_nothing_starts_if_the_network_of_the_app_is_not_clear(monkeypatch, tmp_path, answer):
     # The proxy may connect to everything in that network, so it must never be too large.
@@ -343,6 +465,7 @@ def test_our_own_containers_are_not_a_part_of_the_app(monkeypatch):
 @pytest.mark.docker
 def test_this_docker_isolates_the_sandbox_and_the_check_cleans_up(run_id):
     sandbox.pull_images([sandbox.PROXY_IMAGE])
+    sandbox.create_run_dir(run_id)
     sandbox.check_isolation(run_id)
     assert docker_objects(run_id) == []
 
@@ -351,6 +474,7 @@ def test_this_docker_isolates_the_sandbox_and_the_check_cleans_up(run_id):
 def test_the_check_fails_when_docker_ignores_the_isolated_option(run_id, monkeypatch):
     # What Docker 26.1 does: the network is created, but the host still gets an address.
     monkeypatch.setattr(sandbox, "ISOLATED_NETWORK", {"internal": True, "driver_opts": {}})
+    sandbox.create_run_dir(run_id)
     with pytest.raises(SandboxError, match="update Docker"):
         sandbox.check_isolation(run_id)
     assert docker_objects(run_id) == []
@@ -360,6 +484,7 @@ def test_the_check_fails_when_docker_ignores_the_isolated_option(run_id, monkeyp
 def test_the_check_fails_when_the_bridge_is_not_on_this_machine(run_id, monkeypatch):
     # For example when Docker runs in a VM or on another machine.
     monkeypatch.setattr(sandbox, "bridge_name", lambda network_id: "br-doesnotexist")
+    sandbox.create_run_dir(run_id)
     with pytest.raises(SandboxError, match="on this machine"):
         sandbox.check_isolation(run_id)
     assert docker_objects(run_id) == []
@@ -369,6 +494,7 @@ def test_the_check_fails_when_the_bridge_is_not_on_this_machine(run_id, monkeypa
 def test_the_check_fails_when_the_app_could_send_packets_to_this_machine(run_id, monkeypatch):
     # The setting of this machine is not ours to change, so pretend that it is off.
     monkeypatch.setattr(sandbox, "_filters_packets", lambda bridge: False)
+    sandbox.create_run_dir(run_id)
     with pytest.raises(SandboxError, match="sudo sysctl -w net.ipv4.conf.default.rp_filter=2"):
         sandbox.check_isolation(run_id)
     assert docker_objects(run_id) == []

@@ -576,6 +576,10 @@ def secret(run_id: str) -> str:
     return (run_dir(run_id) / "secret").read_text()
 
 
+def _docker_file(run_id: str) -> Path:
+    return run_dir(run_id) / "docker-id"
+
+
 def recording_file(run_id: str) -> Path:
     return run_dir(run_id) / "recordings" / RECORDING_NAME
 
@@ -615,6 +619,8 @@ def check_isolation(run_id: str) -> None:
     name = f"unlatched-{run_id}-check"
     label = f"{LABEL}={run_id}"
     options = [f"--opt={k}={v}" for k, v in ISOLATED_NETWORK["driver_opts"].items()]
+    # Right before the first thing that we make, because the user can select another Docker.
+    _docker_file(run_id).write_text(_docker_id())
     _untouched.discard(run_id)
     try:
         network = docker("network", "create", "--internal", "--label", label, *options, name)
@@ -719,6 +725,7 @@ def copy_file(copy: FileCopy) -> None:
 
 
 def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
+    _is_this_docker(run_id)
     folder = run_dir(run_id)
     for copy in copies:
         copy_file(copy)
@@ -1094,6 +1101,34 @@ def _has_our_name(names: str, run_id: str) -> bool:
     return any(name.startswith(ours) and "/" not in name for name in names.split(","))
 
 
+def _docker_id() -> str:
+    """Return the ID of the Docker that is selected now, or nothing if that isn't clear."""
+    with contextlib.suppress(SandboxError):
+        found = docker("info", "--format", "{{.ID}}")
+        if re.fullmatch(r"[A-Za-z0-9:._-]{1,200}", found):
+            return found
+    return ""
+
+
+def _is_this_docker(run_id: str) -> bool:
+    """Tell if this run is in the Docker that is selected now. Stop if it is in another one.
+
+    If Docker doesn't say its ID, we can't tell. A run of an older version has no saved ID, and
+    then we have to believe that it is this one.
+    """
+    file = _docker_file(run_id)
+    saved = file.read_text() if file.exists() else ""
+    now = _docker_id() if saved else ""
+    if saved and now and saved != now:
+        raise SandboxError(
+            f"Run {run_id} is in another Docker than the one that is selected now, so it was not "
+            "removed. Select that Docker again with `docker context use` or DOCKER_HOST, and run "
+            f"`unlatched clean {run_id}`. If that Docker is gone or was installed again, first "
+            f"delete {file}"
+        )
+    return saved == now
+
+
 def cleanup(run_id: str) -> None:
     """Remove everything from one run, and nothing else."""
     folder = run_dir(run_id)
@@ -1108,9 +1143,11 @@ def cleanup(run_id: str) -> None:
             if folder.exists():
                 shutil.rmtree(folder)
             raise
-        # Then the folder has to stay, because it tells `clean` that this run is ours. But nothing
-        # in it: the recordings have sessions.
+        # Then the folder has to stay, because it tells `clean` that this run is ours, and in which
+        # Docker it is. But nothing else in it: the recordings have sessions.
         for path in folder.iterdir() if folder.exists() else []:
+            if path == _docker_file(run_id):
+                continue
             shutil.rmtree(path) if path.is_dir() else path.unlink()
         raise
     _untouched.discard(run_id)
@@ -1120,20 +1157,27 @@ def cleanup(run_id: str) -> None:
 
 def _remove_docker_objects(run_id: str) -> None:
     _check_run_id(run_id)
-    error = None
+    sure, error = False, None
     # After Ctrl+C, Docker can still be busy creating the last container, so look again until
     # there is nothing left.
     for _ in range(10):
+        sure = _is_this_docker(run_id) or sure
         found = False
         for listing, form, remove in KINDS:
             labelled = _labelled(listing, form, f"{LABEL}={run_id}")
             ids = [thing for thing, name in labelled if _has_our_name(name, run_id)]
             if ids:
-                found = True
+                # Nothing else has this name and label, so this has to be the right Docker.
+                found = sure = True
                 try:
                     docker(*remove, *ids)
                 except SandboxError as problem:
                     error = problem
+        if not found and not sure:
+            raise SandboxError(
+                f"Could not see if run {run_id} is in this Docker, because Docker did not say its "
+                "ID. Try it again."
+            )
         if not found:
             return
         time.sleep(0.3)
