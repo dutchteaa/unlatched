@@ -41,7 +41,7 @@ from unlatched.record import (
     split_address,
 )
 from unlatched.sandbox import SandboxError
-from unlatched.well_known import ADDRESSES, Kind, what_it_shows
+from unlatched.well_known import ADDRESSES, KINDS, Kind, what_it_shows
 
 HARMLESS_HEADERS = {
     "accept",
@@ -573,7 +573,7 @@ def check_logged_out(
     A stranger doesn't know the setup code or the passwords, so those count as credentials.
     """
     before = before_login(recorded)
-    public = {e.path for e in before if e.method == "GET" and (e.status or 500) < 300}
+    public = {e.path for e in _opened(before)}
     for_visitors = {e.path.partition("?")[0] for e in before}
     report = LoggedOutCheck(canary=canary)
 
@@ -1188,6 +1188,10 @@ class WellKnownCheck:
     works: set[str] = field(default_factory=set)  # hosts that gave the pages a real answer
 
 
+def _opened(exchanges: list[Exchange]) -> list[Exchange]:
+    return [e for e in exchanges if e.method == "GET" and (e.status or 500) < 300]
+
+
 def _is_no_use(status: int | None, headers: list[tuple[str, str]]) -> bool:
     """Tell if there was no answer, or one that says nothing about the address we asked for.
 
@@ -1214,7 +1218,15 @@ def check_well_known(
     ask those too, also if the pages don't use them.
     """
     exchanges = [e for group in recorded.values() for e in group]
-    paths = {e.path.partition("?")[0] for e in exchanges}
+    before = before_login(recorded)
+    # Check 1 calls these public and doesn't report them, so they are not left to that one. Only the
+    # description of an API is often public on purpose, and then the pages of the app load it.
+    public = {
+        e.path
+        for e in _opened(before)
+        if KINDS.get(split_address(e.path)[1].partition("?")[0]) != Kind.API
+    }
+    paths = {e.path.partition("?")[0] for e in exchanges if e.path not in public}
     # A page can also try a port that doesn't work. The part that we open always does.
     works = {""} | {
         split_address(e.path)[0] for e in exchanges if not _is_no_use(e.status, e.response_headers)
@@ -1224,7 +1236,6 @@ def check_well_known(
     hosts: dict[tuple[str, int] | str, str] = {}
     for host in [*sorted(works), *others]:
         hosts.setdefault(others.get(host, host), host)
-    before = before_login(recorded)
     headers = without_login(before[0], []) if before else []
     check, pages = WellKnownCheck(works=works), None
     skipped = set()
