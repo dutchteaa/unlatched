@@ -61,6 +61,11 @@ READING_MEMORY = 2 * 1024**3  # bytes. `docker` and Compose need less than 0.3 G
 THREAD_STACK = 2 * 1024**2  # bytes. Also what C takes if there is no limit
 ID_TIMEOUT = 10  # seconds. A cleanup may not hang on this, because nobody can stop that
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
+CANT_READ = "Compose can't read this file"
+HOW_TO_GIVE_VALUES = (
+    "Put test values in a file, one NAME=value per line, and pass it with --env-file. "
+    "Don't use your real ones."
+)
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
 START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
 START_PAGE_TIMEOUT = 2  # seconds. Stop peeking at a trickling body and treat the app as ready
@@ -429,7 +434,7 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
                 if re.search(no_memory, result.stderr):
                     raise ComposeError(TOO_MUCH_MEMORY)
                 error = result.stderr.strip().replace(str(ours), "")
-                raise ComposeError(f"Compose can't read this file:\n{error}")
+                raise ComposeError(f"{CANT_READ}:\n{error}")
             return json.loads(result.stdout.replace(str(ours), "") or "null") or {}
 
         test_env = _read_test_values(config, env_file, Path(env["HOME"])) if env_file else {}
@@ -439,10 +444,18 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
         missing = sorted(n for n, v in unset.items() if v["Required"])
         if missing:
             raise ComposeError(
-                f"This app needs a value for: {', '.join(missing)}. Put test values in a file, "
-                "one NAME=value per line, and pass it with --env-file. Don't use your real ones."
+                f"This app needs a value for: {', '.join(missing)}. {HOW_TO_GIVE_VALUES}"
             )
-        project = config(copy, "--no-env-resolution")
+        blank = sorted(n for n, v in unset.items() if not v["PresenceValue"])
+        try:
+            project = config(copy, "--no-env-resolution")
+        except ComposeError as error:
+            if not blank or not str(error).startswith(CANT_READ):
+                raise
+            # The file can be fine with the values of the user, and we never read their `.env`.
+            raise ComposeError(
+                f"These variables have no value: {', '.join(blank)}. {HOW_TO_GIVE_VALUES}\n{error}"
+            ) from None
 
     if not project.get("services"):
         raise ComposeError("There are no services to start in this file.")
@@ -450,7 +463,6 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
         used = [Path(p) for paths in env_file_paths(project).values() for p in paths]
         _refuse_real_env_file(env_file, used)
     built = _resolve_built_images(project, path)
-    blank = sorted(n for n, v in unset.items() if not v["PresenceValue"])
     return Parsed(project, test_env, blank, built)
 
 
@@ -1057,6 +1069,22 @@ def likely_cause(logs: str, changes: list[Change]) -> Change | None:
     host_power = [c for c in changes if c.host_power]
     warnings = [c for c in changes if c.warning]
     return next(iter([*causes_in_log(logs, changes), *host_power, *warnings]), None)
+
+
+def refused_mount(error: str, changes: list[Change]) -> Change | None:
+    """Return the mount that Docker could not make, if its error names the place of one.
+
+    We put a new volume there, and that is a folder. If the image has a file in that place, Docker
+    refuses to start the container.
+    """
+    found = re.search(r'to rootfs at \\*"([^"\\]+)', error)
+    if not found:
+        return None
+    ends = (f", {found[1]} starts empty", f" at {found[1]} is replaced by a new empty one")
+    mounts = [c for c in changes if c.key == "volumes" and c.what.endswith(ends)]
+    # Two services can have a mount in the same place.
+    named = [c for c in mounts if re.search(rf"-{re.escape(c.service)}-\d+ Error", error)]
+    return next(iter([*named, *mounts]), None)
 
 
 def causes_in_log(logs: str, changes: list[Change]) -> list[Change]:

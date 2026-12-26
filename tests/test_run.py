@@ -519,6 +519,162 @@ def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
     assert "These variables have no value" not in person.screen
 
 
+DOCKER_ERROR = (
+    "The app did not start:\n"
+    " Container unlatched-0123456789ab-{service}-1 Error response from daemon:"
+    " runc create failed: error during container init: error mounting"
+    ' "/var/lib/docker/volumes/unlatched-0123456789ab_vol2/_data" to rootfs at "{place}": not a'
+    " directory: Are you trying to mount a directory onto a file (or vice-versa)?"
+)
+MOUNTS = [
+    ("db", "volumes", "/srv/db is not mounted (it is a folder), /data starts empty"),
+    ("db", "volumes", "/srv/a is not mounted (it is larger than 1 MB), /etc/app starts empty"),
+    ("web", "volumes", "/srv/b is not mounted (it is larger than 1 MB), /etc/app starts empty"),
+    ("web", "volumes", "/srv/c is not mounted (it does not exist), /etc/app.d starts empty"),
+]
+
+
+def refused(service, place, monkeypatch, logs="database: no such file"):
+    from unlatched.compose import Change
+
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: logs)
+    person = FakePerson()
+    changes = [Change(*change, warning=True) for change in MOUNTS]
+    error = DOCKER_ERROR.format(service=service, place=place)
+    run._explain_failure(person, "0123456789ab", changes, error=error)
+    return person.screen
+
+
+@pytest.mark.parametrize(
+    ("service", "place", "source"),
+    [
+        ("db", "/etc/app", "/srv/a"),
+        ("web", "/etc/app", "/srv/b"),
+        ("web", "/etc/app.d", "/srv/c"),
+    ],
+)
+def test_the_mount_that_docker_refuses_is_named(monkeypatch, service, place, source):
+    screen = refused(service, place, monkeypatch)
+    assert f"Likely cause: {service}  volumes: {source} is not mounted" in screen
+    assert screen.count("Likely cause") == 1
+    # In the user's own file it can be right, so say what to do about it here.
+    assert "copy of your compose file" in screen
+
+
+def test_a_place_that_we_did_not_change_is_not_named(monkeypatch):
+    # Then the log is still the best that we have.
+    screen = refused("web", "/etc/other", monkeypatch)
+    assert "Likely cause: db  volumes: /srv/db" in screen
+    assert "copy of your compose file" not in screen
+
+
+def test_a_failed_start_explains_the_error_of_docker(docker_calls, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sandbox, "start", fails)
+    monkeypatch.setattr(run, "_explain_failure", lambda *args, **kw: seen.append(kw["error"]))
+    with pytest.raises(SandboxError):
+        run_app(TINY, FakePerson(interactive=False))
+    assert seen == ["it did not start"]
+
+
+def values_missing(changes=("env_file",), blank=(), env_file=None):
+    from unlatched.compose import Change
+
+    options = Options(env_file=env_file)
+    test = run._Test(
+        *(FakePerson(), "0123456789ab", 4000, "", options, [], [], {}, None), blank_variables=blank
+    )
+    test.changes = [Change("web", key, "not read: .env", warning=True) for key in changes]
+    return test.missing_values()
+
+
+def test_an_app_that_only_gives_errors_can_miss_its_settings():
+    for text in (values_missing(), values_missing(changes=(), blank=["API_SECRET"])):
+        assert "can be the cause" in text
+        assert "one NAME=value per line" in text and "--env-file" in text
+        assert "real" in text  # never their own ones
+    assert "API_SECRET" in values_missing(blank=["API_SECRET"])
+    # With test values, or if nothing is missing, this is no advice.
+    assert values_missing(env_file="test.env") == values_missing(changes=("ports",)) == ""
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+@pytest.mark.parametrize("why", [run.ONLY_ERRORS, "the start page did not open", "bad login"])
+def test_the_advice_starts_with_the_settings_that_the_app_misses(monkeypatch, why, interactive):
+    class Browser(contextlib.nullcontext):
+        def __init__(self, *args, **values):
+            super().__init__(self)
+
+        def remove(self):
+            pass
+
+    def use_the_app(self):
+        raise run.CannotEnter(why)
+
+    monkeypatch.setattr(run, "AutomaticBrowser", Browser)
+    monkeypatch.setattr(run.ByBrowser, "use_the_app", use_the_app)
+    monkeypatch.setattr(run, "find_setup_code", lambda run_id: SimpleNamespace(code=""))
+    monkeypatch.setattr(run, "ByHand", lambda *args: SimpleNamespace(use_the_app=lambda: None))
+    monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(run._Test, "save_help", lambda self, *_: None)
+    monkeypatch.setattr(run._Test, "missing_values", lambda self: "Your values are missing.")
+    monkeypatch.setattr(sandbox, "let_people_in", lambda *args: True)
+    replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: True)
+    parts = SimpleNamespace(
+        own=None, places={}, container_ports={}, replayer=replayer, way_out=lambda: None
+    )
+    person = FakePerson(interactive=interactive)
+    test = run._Test(person, "0123456789ab", 4000, "canary", Options(), [], [], {}, parts)
+    with contextlib.ExitStack() as stack:
+        if interactive:
+            test.get_in(stack)
+            said = person.screen
+        else:
+            with pytest.raises(SandboxError) as error:
+                test.get_in(stack)
+            said = str(error.value)
+    # A login that doesn't work has nothing to do with those.
+    assert ("Your values are missing." in said) == (why != "bad login")
+    if why == run.ONLY_ERRORS:
+        assert said.index("Your values") < said.index("start")
+
+
+def test_an_env_file_as_the_likely_cause_comes_with_what_to_do(monkeypatch):
+    from unlatched.compose import Change
+
+    change = Change("web", "env_file", "not read: .env", warning=True)
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "DB_PASS is not set")
+    person = FakePerson()
+    run._explain_failure(person, "0123456789ab", [change])
+    assert "--env-file" in person.screen.split("Likely cause: web  env_file")[1]
+
+
+def test_an_env_file_is_named_next_to_another_likely_cause(monkeypatch):
+    from unlatched.compose import Change
+
+    changes = [
+        Change("db", "volumes", "/srv/db is not mounted (it is a folder)", warning=True),
+        Change("web", "env_file", "not read: .env", warning=True),
+    ]
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "something failed")
+    person = FakePerson()
+    run._explain_failure(person, "0123456789ab", changes)
+    after = person.screen.split("Likely cause: db  volumes")[1]
+    assert "env_file" in after and "--env-file" in after
+
+
+def test_the_port_to_choose_is_the_one_inside_the_container():
+    with pytest.raises(ComposeError, match="inside the container") as error:
+        run._choose_entry(FakePerson(), {"services": {"web": {}}}, Options())
+    assert "in your browser" in str(error.value)
+
+
+def test_someone_without_a_login_hears_where_to_find_one():
+    for lines in run.DEFAULT_ADVICE:
+        text = " ".join([lines] if isinstance(lines, str) else lines)
+        assert "documentation" in text and "--user" in text and "--password" in text
+
+
 def test_ssh_tunnel_explains_what_to_replace_if_the_address_is_internal(monkeypatch):
     monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 50000 172.16.0.4 22")
     monkeypatch.setattr(run.getpass, "getuser", lambda: "me")

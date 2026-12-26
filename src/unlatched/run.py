@@ -169,8 +169,13 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         try:
             sandbox.start(run_id, compose, built.copies)
             sandbox.wait_until_ready(run_id, f"http://{public}", entry[0], tell=person.show)
-        except SandboxError:
-            _explain_failure(person, run_id, built.changes, blank_variables=parsed.blank_variables)
+        except SandboxError as error:
+            _explain_failure(
+                *(person, run_id, built.changes),
+                blank_variables=parsed.blank_variables,
+                has_values=bool(options.env_file),
+                error=str(error),
+            )
             raise
         logins = [
             # The sandbox version also has the test values from --env-file.
@@ -594,9 +599,23 @@ class _Test:
         if new := [name for name in crashed if name not in self.explained]:
             self.person.show(f"\nCareful: {', '.join(new)} stopped with an error.")
             changes = [c for c in self.changes if c.service in new]
-            _explain_failure(self.person, self.run_id, changes, new, self.blank_variables)
+            has_values = bool(self.options.env_file)
+            _explain_failure(
+                *(self.person, self.run_id, changes, new, self.blank_variables, has_values)
+            )
             self.explained += new
         return crashed
+
+    def missing_values(self) -> str:
+        """Say which settings the app did not get, and how to give them. Empty if it got all."""
+        missing = []
+        if not self.options.env_file and any(c.key == "env_file" for c in self.changes):
+            missing.append("The app did not get the values of its env_file.")
+        if self.blank_variables:
+            missing.append(f"These variables have no value: {', '.join(self.blank_variables)}.")
+        if not missing:
+            return ""
+        return " ".join([*missing, "That can be the cause.", sandbox.HOW_TO_GIVE_VALUES])
 
     def get_in(self, stack: contextlib.ExitStack):
         """Get to the point where someone is logged in and has used the app."""
@@ -623,6 +642,8 @@ class _Test:
                 if self.has_stopped():  # then no login and no other browser can help
                     raise self.parts.replayer.limit.error from None
                 self.save_help(str(problem), browser, visitor.setup_code.code)
+                broken = str(problem) in (ONLY_ERRORS, NO_START)
+                missing = self.missing_values() if broken else ""
                 if not self.person.interactive:
                     advice = _cannot_enter_advice(
                         str(problem),
@@ -631,6 +652,7 @@ class _Test:
                     )
                     raise SandboxError(
                         f"The automatic browser could not get in: {problem}. Nothing was tested."
+                        + (f" {missing}" if missing else "")
                         + advice
                     ) from None
                 # An open page can keep sending requests, and those are not the user's.
@@ -638,7 +660,7 @@ class _Test:
                 if not sandbox.let_people_in(self.run_id, self.port):
                     raise SandboxError("The proxy of the sandbox stopped.") from None
                 _show_cannot_enter(
-                    self.person, problem, browser, has_login=bool(self.options.login)
+                    *(self.person, problem, browser, missing), has_login=bool(self.options.login)
                 )
                 self.recording.phases.clear()
                 setup_code = visitor.setup_code
@@ -1020,7 +1042,8 @@ def _choose_entry(person: Person, project: dict, options: Options) -> tuple[str,
         return candidates[0]
     names = ", ".join(f"{name} on port {port}" for name, port in candidates)
     unclear = ComposeError(
-        "Can't tell which part of the app to open. Choose it with --service and --port."
+        "Can't tell which part of the app to open. Choose it with --service and --port. That is "
+        "the port inside the container, and not the one that you type in your browser."
         + (f" Found: {names}." if names else "")
     )
     if not person.interactive:
@@ -1119,9 +1142,11 @@ LOGIN_ADVICE: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
 }
 DEFAULT_ADVICE = (
-    " Pass a login with --user and --password, or use --manual.",
+    " The first login of an app is often in its documentation. Pass it with --user and --password, "
+    "or use --manual.",
     (
-        "If you know a login, press Ctrl+C and run again with --user and --password.",
+        "The first login of an app is often in its documentation. If you know one, press Ctrl+C",
+        "and run again with --user and --password.",
         "Or do it yourself, in your own browser below.",
     ),
 )
@@ -1142,11 +1167,18 @@ def _cannot_enter_advice(why: str, *, other_port: bool, has_login: bool) -> str:
 
 
 def _show_cannot_enter(
-    person: Person, problem: CannotEnter, browser: AutomaticBrowser, *, has_login: bool
+    person: Person,
+    problem: CannotEnter,
+    browser: AutomaticBrowser,
+    missing: str = "",
+    *,
+    has_login: bool,
 ) -> None:
     """Explain why the browser stopped and what to do next, before manual takeover."""
     why = str(problem)
     person.show(f"\nThe automatic browser could not get in: {why}.")
+    if missing:
+        person.show(missing)
     for line in _advice_for(why, other_port=problem.other_port, has_login=has_login)[1]:
         person.show(line)
     if _sent_sign_up(getattr(browser, "steps", ())):
@@ -1164,6 +1196,8 @@ def _explain_failure(
     changes: list[Change],
     only: list[str] | None = None,
     blank_variables: Iterable[str] = (),
+    has_values: bool = False,  # the user gave test values
+    error: str = "",  # what Docker said
 ) -> None:
     logs = sandbox.app_logs(run_id, only=only)
     person.show(f"\nThe last messages from the app:\n{logs}")
@@ -1176,13 +1210,22 @@ def _explain_failure(
     # Match whole variable names only, so `PORT` does not match `IMPORT` or `DB` match `DBG`. And
     # `[DEBUG]` is the kind of message.
     named = [n for n in blank if re.search(rf"(?<!\[)\b{re.escape(n)}\b", "\n".join(lines))]
-    if named and not sandbox.causes_in_log(logs, changes):
+    env_file = None if has_values else next((c for c in changes if c.key == "env_file"), None)
+    if mount := sandbox.refused_mount(error, changes):
+        person.show(f"\nLikely cause: {mount.service}  {mount.key}: {mount.what}")
+        person.show("The app has a file there, and Docker can't put our empty folder in its place.")
+        person.show("Try it with a copy of your compose file without this mount.")
+    elif named and not sandbox.causes_in_log(logs, changes):
         person.show(
             f"\nLikely cause: variables without a value ({', '.join(named)}). "
             "Pass test values with --env-file."
         )
     elif cause := sandbox.likely_cause(logs, changes):
         person.show(f"\nLikely cause: {cause.service}  {cause.key}: {cause.what}")
+        if env_file:
+            also = "" if cause.key == "env_file" else " also"
+            person.show(f"The app{also} did not get the values of its env_file.")
+            person.show(sandbox.HOW_TO_GIVE_VALUES)
     elif blank:
         person.show(
             f"\nThese variables have no value: {', '.join(blank)}. "
