@@ -531,7 +531,10 @@ class Unlatched:
         host = flow.request.headers.get("Host", "")
         refresh = map(refresh_target, flow.response.headers.get_all("Refresh"))
         # Browsers ignore this one if the answer is not a redirect, such as a 201 for a new note.
-        follows = flow.response.status_code in REDIRECTS
+        status = flow.response.status_code
+        # But `curl -L` does with every 3xx, and the report can have such a command.
+        curl = flow.request.headers.get("User-Agent", "").lower().startswith("curl/")
+        follows = status in REDIRECTS or (curl and 300 <= status < 400)
         targets = [*(flow.response.headers.get_all("Location") if follows else []), *refresh]
         return next((t for t in targets if leads_away(t, host, self.places)), None)
 

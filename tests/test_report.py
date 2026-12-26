@@ -79,6 +79,17 @@ CHECK = result("/settings", Verdict.REVIEW, "gives the same answer as with your 
 FINE = result("/me", Verdict.PROTECTED)
 
 
+def test_the_command_follows_a_redirect_if_the_file_is_behind_it():
+    behind = replace(result("/a/1", Verdict.CONFIRMED, "after a redirect"), redirected=True)
+    assert f"\n  Try it: curl -L {URL}/a/1\n" in to_text(report([behind]))
+    # Not the other findings, because there it would only show the login page.
+    assert "-L" not in to_text(report([LEAK, CHECK]))
+    # An app with an address of its own can send us to that one, and there it can be the live app.
+    assert "-L" not in to_text(report([behind], own="localhost:3000"))
+    part = replace(behind, path="http://localhost:8000/a/1")
+    assert "-L" not in to_text(report([part]))
+
+
 def test_confirmed_findings_come_first():
     text = to_text(report([CHECK, LEAK, FINE]))
     assert text.index("/api/notes") < text.index("/settings")

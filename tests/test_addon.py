@@ -879,6 +879,15 @@ def test_an_address_in_an_answer_that_is_not_a_redirect_is_not_blocked(proxy, st
     assert answer(proxy, flow, status, Refresh=f"0; url={AWAY}").status_code == 403
 
 
+@pytest.mark.parametrize("status", [300, 301, 302, 304, 305, 399])
+def test_curl_follows_more_redirects_and_those_are_blocked_too(proxy, status):
+    # Our report has commands with `curl -L`.
+    make_plain(proxy)
+    curl = {"User-Agent": "curl/8.14.1"}
+    assert answer(proxy, ask(proxy, HOST, **curl)[0], status, Location=AWAY).status_code == 403
+    assert answer(proxy, ask(proxy, HOST, **curl)[0], status, Location="/a").status_code == status
+
+
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 def test_every_redirect_that_a_browser_follows_is_still_blocked(proxy, status):
     make_plain(proxy)

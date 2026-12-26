@@ -154,6 +154,7 @@ class Finding:
     login: str = ""  # the headers that the curl command needs to get in
     steps: str = ""  # what to do in a browser, for what one curl command can't show
     own: str = ""  # the address that the app needs, if it doesn't work on every address
+    redirected: bool = False  # it is behind a redirect
 
     @property
     def curl(self) -> str:
@@ -161,7 +162,9 @@ class Finding:
             return ""
         part, path = split_address(self.paths[0])
         host = f"-H {_quote(f'Host: {part or self.own}')}" if part or self.own else ""
-        return " ".join(filter(None, ["curl", _quote(self.url + path), host, self.login]))
+        # Not with a `Host`: that app can send you to its own address, and there it is the live app.
+        follow = "-L" if self.redirected and not host else ""
+        return " ".join(filter(None, ["curl", follow, _quote(self.url + path), host, self.login]))
 
 
 @dataclass
@@ -557,7 +560,7 @@ def _group(
     check: Check, results: list[Result], url: str, confirmed: tuple, review: tuple, login: str = ""
 ) -> list[Finding]:
     """Put pages with the same problem together, so ten pages don't look like ten problems."""
-    groups: dict[tuple[Verdict, tuple, str], list[str]] = {}
+    groups: dict[tuple[Verdict, tuple, str, bool], list[str]] = {}
     for result in results:
         if result.verdict == Verdict.CONFIRMED:
             with_link = WITH_LINK.get(confirmed)
@@ -566,10 +569,14 @@ def _group(
             text = review
         else:
             continue
-        groups.setdefault((result.verdict, text, result.reason), []).append(result.path)
+        group = (result.verdict, text, result.reason, result.redirected)
+        groups.setdefault(group, []).append(result.path)
     return [
-        Finding(verdict, *text, reason, list(dict.fromkeys(paths)), check, url, login)
-        for (verdict, text, reason), paths in groups.items()
+        Finding(
+            *(verdict, *text, reason, list(dict.fromkeys(paths)), check, url, login),
+            redirected=redirected,
+        )
+        for (verdict, text, reason, redirected), paths in groups.items()
     ]
 
 

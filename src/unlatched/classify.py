@@ -208,3 +208,4 @@ class Result:
     verdict: Verdict
     reason: str
     account: str | None
+    redirected: bool = False  # what we found is behind a redirect

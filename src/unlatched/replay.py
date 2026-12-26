@@ -648,7 +648,7 @@ def check_logged_out(
                 )
                 headers = without_login(exchange, before)
                 anonymous = known = None
-                echoes = []
+                echoes, redirected = [], False
                 if control and control.status < 400:
                     anonymous = replayer.get(path, headers)
                     known = pages.like(path, headers)
@@ -671,6 +671,7 @@ def check_logged_out(
                         elif end.ok:
                             shown = _shows_canary(replayer, end.path, headers, end, canary)
                             anonymous = {True: end, False: anonymous, None: None}[shown]
+                            redirected = bool(shown)
                     if anonymous and contains(anonymous, canary) and canary in unquote(path):
                         echoes = _echoes(replayer, path, headers, anonymous, canary)
                 result = classify(
@@ -690,7 +691,9 @@ def check_logged_out(
                     and pages.show_this_now(anonymous, known, headers)
                 ):
                     result = Classified(Verdict.PROTECTED)
-                report.results.append(Result(path, result.verdict, result.reason, phase.account))
+                reason = ("after a redirect, " if redirected else "") + result.reason
+                found = Result(path, result.verdict, reason, phase.account, redirected)
+                report.results.append(found)
                 if result.verdict == Verdict.PUBLIC and anonymous.unreadable:
                     # Since then, our text can be on it. That can't be in a file of the app itself.
                     if not came_with_the_app(anonymous, started):

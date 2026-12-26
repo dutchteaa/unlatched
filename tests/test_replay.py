@@ -747,11 +747,15 @@ def moved(to, stranger=None):
 @pytest.mark.parametrize("signed", ["/blob/1?signature=a1", f"/blob/{CANARY}.txt?signature=a1"])
 def test_a_private_file_behind_a_redirect_is_a_leak(web, path, signed):
     web.pages = {path: moved("/step"), "/step": moved(f"..{signed}"), signed: f"mine {CANARY}"}
-    assert verdicts(check(web, [get(path, COOKIE)])) == {path: Verdict.CONFIRMED}
+    report = check(web, [get(path, COOKIE)])
+    assert verdicts(report) == {path: Verdict.CONFIRMED}
     # Nothing of the session goes along.
     [_, alone] = web.headers_for(path)
     assert "cookie" not in alone
     assert not any("cookie" in headers for headers in web.headers_for(signed))
+    # Someone who opens this address with `curl` has to follow it too.
+    assert report.results[0].redirected
+    assert report.results[0].reason == f"after a redirect, the answer contains {CANARY}"
 
 
 def test_a_redirect_on_the_own_address_of_the_app_is_followed_too(web):
