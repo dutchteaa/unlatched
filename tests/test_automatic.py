@@ -457,6 +457,7 @@ ONLY_ENGLISH = {
     "SETUP": r"\b(set ?up|install(ation|er)?|wizard|first run|onboarding)\b",
     "GO_AWAY": r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|close"
     r"|dismiss)\b",
+    "RESTORES": r"restor|recover|migrat|\b(import|upload)\b",
     "NOT_SEND": r"cancel|back|show|hide|forgot|help|language|theme",
     "CODE": r"secret|token|code",
     "MAILED_CODE": r"(?<![a-z])(otp|pin)(?![a-z])|\bdigits?\b",
@@ -5420,6 +5421,16 @@ def test_an_app_that_needs_a_setup_first_is_tested_completely():
 
 
 @pytest.mark.docker
+def test_an_app_made_of_web_components_is_tested_completely():
+    person = FakePerson(interactive=False)
+    report = run_app(APPS / "parts" / "docker-compose.yml", person)
+    assert "created an account" in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert report.findings == []
+
+
+@pytest.mark.docker
 def test_a_setup_that_asks_for_a_code_from_a_file_is_tested_completely(monkeypatch):
     found = []
 
@@ -6074,6 +6085,40 @@ result["said"] = visitor.label(page.locator("button"))
         "fields": ["Email"],
         "said": "Create my home",
     }
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("title", "page", "pressed"),
+    [
+        ("Setup", "<button type=button id=go>Get started</button>", ["go"]),
+        ("Setup", "<button type=button id=go>Create my home</button>", ["go"]),
+        (
+            "Setup",
+            "<button id=copy>Import</button><button id=no>Reset</button><button id=go>Go</button>",
+            ["go"],
+        ),
+        # Nothing here that surely goes on to a new account.
+        ("Setup", "<button type=button>Upload a copy</button>", None),
+        ("Setup", "<button type=button>Restore</button><button type=button>Theme</button>", None),
+        ("Setup", "<button type=button>Delete all and start</button>", None),
+        ("Setup", "<a href=/other>Create my home</a>", None),
+        ("Setup", "<a href=/login>Log in</a><button type=button>Create a map</button>", None),
+        ("Setup", "<input type=password><button type=button id=go>Create</button>", ["go"]),
+        ("Setup", "<h1>Log in</h1><input type=password><button type=button>Go</button>", None),
+        # A normal page without a login. Nobody asks us to set it up.
+        ("My notes", "<button type=button>Create</button>", None),
+    ],
+)
+def test_a_setup_can_start_with_only_a_button(title, page, pressed):
+    steps = """
+result["starts"] = visitor.go_to_sign_up()
+if result["starts"]:
+    visitor.fill_and_send(body)
+result["pressed"] = page.evaluate("pressed")
+"""
+    found = on_page(f"<title>{title}</title>{COMPONENTS}{page}", steps)
+    assert found == {"starts": pressed is not None, "pressed": pressed or []}
 
 
 @pytest.mark.docker

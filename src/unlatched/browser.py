@@ -187,6 +187,13 @@ SETUP = re.compile(
     r"|premi[èe]re (utilisation|connexion)|configuraci[óo]n inicial)\b",
     re.I,
 )
+# A setup can also put back what another copy of the app had. Then the logins of that one count.
+RESTORES = re.compile(
+    r"restor|recover|migrat|\b(import|upload)\b"
+    r"|terugzetten|importe(er|ren)|wiederherstell|importier|restaur(er|ar|aci)|r[ée]cup[ée]r|importar|"
+    + words(r"herstel(len)?|importer|migrer|migrar"),
+    re.I,
+)
 GO_AWAY = re.compile(
     r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|dismiss"
     r"|close(?!.{0,15}\b(account|sessions?)\b)"
@@ -359,7 +366,8 @@ const join = e => !mixed.has(e) ? e.innerText || '' : shown(e).map(part => {
   if (display === 'none') return '';
   return /^(inline|contents)/.test(display) ? join(part) : `\\n${join(part)}\\n`;
 }).join('');
-const textOf = e => mixed.has(e) ? join(e).replace(/\\s*\\n\\s*/g, '\\n').trim() : e.innerText || '';
+const textOf = e => !mixed.has(e) ? e.innerText || ''
+  : join(e).replace(/\\s*\\n\\s*/g, '\\n').trim();
 const below = e => !mixed.has(e) ? [...e.querySelectorAll('*')]
   : shown(e).filter(part => part.nodeType === Node.ELEMENT_NODE).flatMap(e => [e, ...below(e)]);
 // Such a part often has its name on the outside, as in <x-button label="Delete">.
@@ -1439,9 +1447,11 @@ class Visitor:
         `clear`: its words have to say that it sends something, because "Menu" doesn't. The same for
         "Add" if that opens a menu.
         """
-        options = []
+        options, setup = [], self.in_setup()
         for info, control in self.controls(root):
             label = info["label"]
+            # In a setup, "Get started" goes on too.
+            goes_on = NEXT.search(label) or (setup and SIGN_UP.search(label))
             if not info["visible"] or is_dangerous(info) or OTHER_LOGIN.search(label):
                 continue
             # "Save and log out" can be the button of our form, but not one outside of it.
@@ -1455,14 +1465,16 @@ class Visitor:
                 continue  # this shows the password
             if outside and (LOG_IN.search(label) or label in self.old_labels):
                 continue
-            if clear and (info["menu"] or not (SEND.search(label) or NEXT.search(label))):
+            if clear and (info["menu"] or not (SEND.search(label) or goes_on)):
                 continue
-            if info["submit"] or SEND.search(label) or NEXT.search(label):
+            if info["submit"] or SEND.search(label) or goes_on:
                 # A link such as "Next step" is only used if there is no real button.
                 old = label in self.old_labels
                 # In a setup, other buttons add something optional and only "Next" moves on.
-                other = self.in_setup() and not NEXT.search(label)
-                rank = (bool(info["href"]), old, other, not info["submit"], not SEND.search(label))
+                other = setup and not NEXT.search(label)
+                last = setup and bool(RESTORES.search(label))
+                rank = (bool(info["href"]), old, last, other, not info["submit"])
+                rank = (*rank, not SEND.search(label))
                 # One form can have a button to log in and another one to sign up.
                 login = sign_up and bool(LOG_IN.search(label))
                 options.append((login, *rank, info["index"], control))
@@ -2225,12 +2237,12 @@ class Visitor:
             now = self.look(self.page), self.page.url
             if now == before or not self.time_left():
                 break
-            if self.passwords() == 1 and not self.is_sign_up():
+            if self.passwords() == 1 and not (self.is_sign_up() or self.starts_setup()):
                 break  # we have an account, and now the app wants us to log in
             more = self.find(SEND, avoid=NOT_SEND, icons=False)
             more = more or self.find(NEXT, avoid=NOT_SEND, icons=False)
             # In a setup, the button can be off until you choose something.
-            if not self.passwords() and not more and not self.is_sign_up():
+            if not (self.passwords() or more or self.is_sign_up() or self.starts_setup()):
                 break
             if self.find(LOG_OUT, visible=False):
                 break
@@ -2284,7 +2296,7 @@ class Visitor:
 
     def go_to_sign_up(self) -> bool:
         self.open("/")
-        if self.is_sign_up():
+        if self.is_sign_up() or self.starts_setup():
             return True
         found = self.find(SIGN_UP, avoid=OTHER_LOGIN)
         if found and self.click(found[1]) and any(i["visible"] for i, _ in self.fields()):
@@ -2294,6 +2306,17 @@ class Visitor:
             if found and self.click(found[1]) and any(i["visible"] for i, _ in self.fields()):
                 return True
         return any(self.open(path) and self.is_sign_up() for path in SIGNUP_PATHS)
+
+    def starts_setup(self) -> bool:
+        """Tell if this is a page of a setup with only a button that goes on, such as "Get started".
+
+        Only for the page where the app itself sends every visitor. If we choose an address such as
+        /setup, many apps show their normal page there.
+        """
+        if not self.in_setup() or self.find(LOG_IN) or LOG_IN.search(self.look(self.page)[1]):
+            return False
+        button = self.send_button(self.page.locator("body"), outside=True, clear=True)
+        return bool(button) and not RESTORES.search(self.label(button))
 
     def is_sign_up(self) -> bool:
         if self.passwords() > 1 or self.asks_for_our_code():
