@@ -242,6 +242,7 @@ class Report:
     images: list[dict[str, str]] = field(default_factory=list)  # which version of the app this was
     comparison: Comparison | None = None  # with an earlier report
     kept: bool = False  # --keep was passed, so don't tell the user to pass it
+    same_for_everyone: int = 0  # protected pages that don't change with a login
 
     @property
     def found(self) -> bool:
@@ -410,6 +411,7 @@ def build_report(
         ),
         images=images,
         kept=kept,
+        same_for_everyone=sum(r.for_everyone for r in logged_out.results),
     )
     return _hide(report, codes, finished=FINISHED)
 
@@ -718,6 +720,10 @@ def _is_not_a_website(port: str) -> bool:
 
 def _details(report: Report) -> list[str]:
     tested = ", ".join(f"{count} {verdict.value}" for verdict, count in report.verdicts.items())
+    if report.same_for_everyone:
+        protected = Verdict.PROTECTED.value
+        same = f"{protected} ({report.same_for_everyone} the same for everyone)"
+        tested = tested.replace(protected, same)
     skipped = ", ".join(f"{count} {why}" for why, count in report.skipped.items())
     lines = [
         f"Opened by: {report.opened_by}",
@@ -800,6 +806,7 @@ def _details(report: Report) -> list[str]:
         report.verdicts[verdict]
         for verdict in (Verdict.PROTECTED, Verdict.REVIEW, Verdict.CONFIRMED)
     )
+    private -= report.same_for_everyone
     if report.skipped[CHANGES] + report.skipped[LIVE] > report.tested:
         lines.append(
             "Careful: this app mostly uses live connections or requests that can change something, "
@@ -1104,6 +1111,7 @@ def to_json(report: Report) -> str:
             "sign_up": report.sign_up,
             "other_accounts": report.other_accounts,
             "well_known_addresses": report.well_known_addresses,
+            "same_for_everyone": report.same_for_everyone,
             "session_ended": report.session_ended,
             "canary_seen": report.canary_seen,
             "contacted": {

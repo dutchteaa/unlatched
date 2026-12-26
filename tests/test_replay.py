@@ -154,6 +154,22 @@ def verdicts(report):
     return {r.path: r.verdict for r in report.results}
 
 
+def test_we_know_which_protected_pages_are_the_same_for_everyone(web):
+    # Many apps give everyone the same frame on every address, and fill it with a script.
+    count = iter(range(1000))
+    web.default = lambda request: f"<title>app</title><script nonce=n{next(count)}></script>"
+    web.pages = {
+        "/closed": private("mine"),
+        # Without a login, this one is the frame too, but with a login there is something in it.
+        "/rendered": lambda r: "mine" if r.headers.get("Cookie") else web.default(r),
+        "/moved": (302, {"Location": "/home"}, ""),
+    }
+    pages = ("/home", "/notes/7", *web.pages)
+    found = {r.path: r for r in check(web, [get(path, COOKIE) for path in pages]).results}
+    assert {r.verdict for r in found.values()} == {Verdict.PROTECTED}
+    assert {p for p, r in found.items() if r.for_everyone} == {"/home", "/notes/7"}
+
+
 def test_the_report_knows_which_pages_are_pictures_or_do_not_have_our_text(web):
     png = {"Content-Type": "Image/PNG"}
     web.pages = {

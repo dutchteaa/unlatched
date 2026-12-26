@@ -454,6 +454,32 @@ def test_an_app_that_was_mostly_skipped_is_not_a_clean_result():
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_page_that_is_the_same_for_everyone_is_not_a_private_page(write):
+    frame = replace(FINE, for_everyone=True)
+    live = Counter({"live connection (WebSocket)": 1})
+
+    def text(*results):
+        return " ".join(write(report(results, skipped=live)).split())
+
+    assert "only tested a small part" in text(*[frame] * 16)
+    assert "16 protected (16 the same for everyone)" in text(*[frame] * 16)
+    assert "only tested a small part" in text(*[frame] * 16, FINE, FINE)
+    # With enough private pages, the frame around them changes nothing.
+    enough = text(*[frame] * 16, FINE, FINE, FINE)
+    assert "small part" not in enough
+    assert "19 protected (16 the same for everyone)" in enough
+    assert "3 protected" in text(FINE, FINE, FINE) and "for everyone" not in text(FINE, FINE, FINE)
+
+
+def test_the_json_says_how_many_pages_are_the_same_for_everyone():
+    data = json.loads(to_json(report([replace(FINE, for_everyone=True), FINE])))
+    assert data["same_for_everyone"] == 1
+    # They are still closed for a comparison with a later run.
+    assert data["verdicts"] == {"protected": 2}
+    assert data["format"] == 2
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_an_app_that_uses_websockets_for_most_things_gets_a_warning(write):
     ws = lambda n: Counter({"live connection (WebSocket)": n})  # noqa: E731
     # 2 private pages next to a WebSocket, or 1 private page in a static-heavy SPA.

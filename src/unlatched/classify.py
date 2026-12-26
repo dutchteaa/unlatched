@@ -234,3 +234,4 @@ class Result:
     needs: tuple[tuple[str, str], ...] = ()  # headers without which nobody sees it, as we sent them
     picture: bool = False
     without_text: bool = False  # True: we looked, and our test text was not in the answer
+    for_everyone: bool = False  # protected, but the page is the same with a login as without one

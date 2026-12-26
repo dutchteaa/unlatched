@@ -773,6 +773,10 @@ def check_logged_out(
                     without_text = read and not contains(anonymous, canary)
                     picture = _is_picture(anonymous)
                     found = replace(found, picture=picture, without_text=without_text)
+                if result.verdict == Verdict.PROTECTED and anonymous.ok and control.ok:
+                    # Such as the frame of an app, that gets everything on it from a script.
+                    same = any(same_page(control, samples) for samples in known or [])
+                    found = replace(found, for_everyone=same)
                 report.results.append(found)
                 if result.verdict == Verdict.PUBLIC and anonymous.unreadable:
                     # Since then, our text can be on it. That can't be in a file of the app itself.
@@ -1386,7 +1390,7 @@ def check_after_logout(
 ) -> LogoutCheck:
     """Request private pages with the credentials from before the logout."""
     if not first.private:
-        why = "no page was found that is protected by the login"
+        why = "no protected page was found that is different with your login"
         why = LOGIN_ENDED if first.session_ended else why
         return LogoutCheck(not_tested=replayer.limit.why(why))
     logout = next((e for e in after if _is_logout_request(e)), None)
