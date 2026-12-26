@@ -41,7 +41,16 @@ from unlatched.compose import (
     published_ports,
     untested_ports,
 )
-from unlatched.help import NAME, OWN_IMAGE, Facts, Private, help_text, image_name, without_details
+from unlatched.help import (
+    NAME,
+    OWN_IMAGE,
+    REPORT_HERE,
+    Facts,
+    Private,
+    help_text,
+    image_name,
+    without_details,
+)
 from unlatched.record import (
     AFTER_LOGOUT,
     BEFORE_LOGIN,
@@ -1106,6 +1115,8 @@ NO_LOGIN = "found no login or sign-up page"
 NEED_CODE = "found no login page, but a field for a secret or code that we don't have"
 NO_START = "the start page did not open"
 BAD_LOGIN = "the app did not accept this --user and --password"
+FAILED = "the automatic browser failed"
+STOPPED = "the automatic browser stopped"
 
 # Reason -> (non-interactive advice, interactive lines before manual takeover).
 LOGIN_ADVICE: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -1141,6 +1152,22 @@ LOGIN_ADVICE: dict[str, tuple[str, tuple[str, ...]]] = {
         ("Please do it yourself, in your own browser, or Ctrl+C and check --user.",),
     ),
 }
+# The same for our own problems. A login has nothing to do with those.
+OUR_PROBLEMS = {
+    FAILED: (
+        f" That is a mistake in unlatched, not in your login. Please report it with {NAME}, at "
+        f"{REPORT_HERE}. You can still use --manual.",
+        (
+            f"That is a mistake in unlatched, not in your login. Please report it with {NAME}, at",
+            f"{REPORT_HERE}.",
+            "You can still go on yourself, in your own browser below.",
+        ),
+    ),
+    STOPPED: (
+        " Try again, or use --manual to do it in your own browser.",
+        ("Please do it yourself, in your own browser, or Ctrl+C and try again.",),
+    ),
+}
 DEFAULT_ADVICE = (
     " The first login of an app is often in its documentation. Pass it with --user and --password, "
     "or use --manual.",
@@ -1156,8 +1183,8 @@ def _advice_for(why: str, *, other_port: bool = False, has_login: bool = False):
     """Look up both non-interactive and interactive advice from one table."""
     if other_port:
         return "", ()
-    for reason, advice in LOGIN_ADVICE.items():
-        if why == reason or why.startswith(f"{reason}."):
+    for reason, advice in (LOGIN_ADVICE | OUR_PROBLEMS).items():
+        if why == reason or why.startswith((f"{reason}.", f"{reason},", f"{reason}:")):
             return advice
     return LOGIN_ADVICE[BAD_LOGIN] if has_login else DEFAULT_ADVICE
 

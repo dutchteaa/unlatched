@@ -673,6 +673,7 @@ class Visitor:
         self.page = self.context.new_page()
         self.old_labels = set()  # buttons that were there before we opened a dialog
         self.names = []  # account names that we may have signed up with
+        self.sent = []  # the addresses that got the last form, and their status
         self.uploads = self.failed_uploads = 0  # files that we chose, and that we could not choose
         self.made = 0
         self.tried = set()
@@ -680,7 +681,6 @@ class Visitor:
 
     # The port inside the container for each published port, but not for the one that we open.
     container_ports: dict[str, int] = {}
-    sent = ()  # the addresses that got the last form, and their status
     wrote = False  # True: the page sent something, and not only a question
     accepted = 0  # files that the app took
     chosen = 0  # files that we chose on this page, and that the app didn't take yet

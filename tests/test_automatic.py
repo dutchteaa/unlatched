@@ -4345,6 +4345,21 @@ def test_what_a_stranger_comes_across_is_in_the_report_too(monkeypatch):
     assert first.contacted == {"cdn.example.org"}
 
 
+def test_a_page_can_send_something_before_we_click_anything(monkeypatch):
+    # Such as statistics. An error in here comes out at a later step, or nobody ever sees it.
+    monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))
+    config = {"address": "a", "canary": "c", "password": "ours", "only_given": False}
+    config |= {"places": [], "container_ports": {}, "network": "172.20.0.0/16"}
+    visitor = browser.Visitor(None, {**config, "given_logins": [], "common_logins": []})
+    visitor.noting = True
+    visitor.on_response(answer_to("POST", 429))
+    assert visitor.sent == [("http://a/", 429)]
+    # What comes after that in the same function is not skipped.
+    assert (visitor.statuses, visitor.too_many) == ((429,), True)
+    # The next visitor starts with nothing.
+    assert visitor.someone_else().sent == []
+
+
 def test_a_stranger_never_uses_our_own_name_or_password(monkeypatch):
     # With our password, it could end up in our account and look like someone new.
     monkeypatch.setattr(browser.Visitor, "new_context", lambda self: SimpleNamespace(new_page=str))

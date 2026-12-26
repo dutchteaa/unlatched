@@ -14,6 +14,7 @@ from unlatched.compare import is_made_up
 from unlatched.compose import one_line
 
 NAME = "unlatched-help.md"
+REPORT_HERE = "https://github.com/dutchteaa/unlatched/issues/new?template=bug.yml"
 OWN_IMAGE = "an image of your own"
 MAX_LINES = 80
 FIRST, LAST = 15, 40  # steps that we keep of a long story
@@ -229,7 +230,7 @@ def help_text(facts: Facts, reason: str, steps: list[dict], private: Private) ->
     return (
         "# unlatched could not get into an app\n\n"
         "Read this before you share it (for example at "
-        "https://github.com/dutchteaa/unlatched/issues/new?template=bug.yml). "
+        f"{REPORT_HERE}). "
         "We left out passwords, settings and addresses, but only you know what else is private.\n\n"
         f"{fence}text\n{block}\n{fence}\n"
     )

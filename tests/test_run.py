@@ -669,6 +669,17 @@ def test_the_port_to_choose_is_the_one_inside_the_container():
     assert "in your browser" in str(error.value)
 
 
+def test_a_mistake_of_ours_says_so_and_where_to_report_it():
+    for has_login in (True, False):
+        for lines in run._advice_for("the automatic browser failed: x", has_login=has_login):
+            text = " ".join([lines] if isinstance(lines, str) else lines)
+            assert "mistake in unlatched" in text
+            assert "unlatched-help.md" in text and "issues/new?template=bug.yml" in text
+    # Here the app can be too slow or too large, so we don't know that it is a mistake.
+    slow = run._advice_for("the automatic browser stopped, because it took too long")
+    assert "mistake" not in slow[0]
+
+
 def test_someone_without_a_login_hears_where_to_find_one():
     for lines in run.DEFAULT_ADVICE:
         text = " ".join([lines] if isinstance(lines, str) else lines)
@@ -711,6 +722,18 @@ def test_ssh_tunnel_explains_what_to_replace_if_the_address_is_internal(monkeypa
         ("the start page did not open", False, None, False, True, False),
         ("the sign-up page has a captcha", False, None, False, True, False),
         ("the app only answered with errors", False, None, False, True, False),
+        # Our own problem, so nothing about a login helps.
+        ("the automatic browser failed: 'int' has no 'x'", False, None, False, True, False),
+        ("the automatic browser failed: Timeout", False, ("me", "pw"), False, True, False),
+        ("the automatic browser stopped.", False, None, False, True, False),
+        (
+            "the automatic browser stopped, because it took too long",
+            False,
+            None,
+            False,
+            True,
+            False,
+        ),
         # A loose word inside another reason does not trigger a special case.
         ("something else about captcha", False, None, True, True, False),
         ("something else about verify your email", False, None, True, True, False),
@@ -795,6 +818,8 @@ def test_non_interactive_login_advice_matches_each_reason(
         ("the sign-up page has a captcha", [{"tries": "signing up"}], False, False),
         # Server errors -> do not suggest --user.
         ("the app only answered with errors", [], False, False),
+        # Our own problem -> do not suggest --user.
+        ("the automatic browser failed: 'int' has no 'x'", [], False, False),
     ],
 )
 def test_interactive_login_advice_and_existing_account_hint(
