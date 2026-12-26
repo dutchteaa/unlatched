@@ -858,6 +858,130 @@ def test_pages_that_are_all_alike_have_the_same_shape():
     assert shape("http://localhost:3000/") != shape("http://localhost:8000/")
 
 
+@pytest.mark.parametrize(
+    ("one", "other", "same"),
+    [
+        ("/?page=users", "/?page=files", False),
+        ("/?page=users&id=1", "/?page=files&id=1", False),
+        ("/?page=admin/users", "/?page=admin/files", False),
+        ("/#/settings", "/?page=settings", False),
+        # Only another number, or a code that is new every time.
+        ("/?page=users&id=1", "/?page=users&id=2", True),
+        ("/?page=users&rid=5f3a9c1e", "/?page=users&rid=77be01aa", True),
+        ("/?month=2026-01", "/?month=2026-02", True),
+        ("/?page=1", "/?page=2", True),
+        # The same list, in another way.
+        ("/?page=users&sort=name", "/?page=users&sort=date", True),
+        ("/?page=users&order_by=name&dir=asc", "/?page=users&order_by=date&dir=desc", True),
+        ("/?filter=open", "/?filter=closed", True),
+        ("/?q=summer", "/?q=winter", True),
+        ("/?search=summer", "/?search=winter", True),
+        ("/?text=what+is+new", "/?text=what+is+old", True),
+        ("/?lang=nl", "/?lang=de", True),
+        # This does something, so it is better not to open all of them.
+        ("/?page=users&action=ban&id=1", "/?page=users&action=mail&id=1", True),
+        ("/?do=ban", "/?do=mail", True),
+        ("/?module=users", "/?module=files", False),
+    ],
+)
+def test_a_word_in_the_address_can_be_another_page(one, other, same):
+    page_of = browser.page_of
+    assert (page_of(f"http://a{one}") == page_of(f"http://a{other}")) is same
+
+
+class Linked(browser.Visitor):
+    """An app with these pages, and the links on each of them."""
+
+    def __init__(self, links):
+        self.base, self.canary, self.deadline = "http://a", CANARY, float("inf")
+        self.pages, self.opened, self.made = links, [], 0
+        self.uploads = self.failed_uploads = 0
+        self.finish_setup = self.clear_the_way = lambda: None
+        self.page = SimpleNamespace(url="http://a/")
+
+    def open(self, address, page=None):
+        self.opened.append(address)
+        self.page.url = urljoin(self.base, address)
+        return True
+
+    def links(self):
+        links = self.pages(self.page.url) if callable(self.pages) else self.pages
+        return [self.base + link for link in links]
+
+    def create_things(self, address):
+        pass
+
+
+WORDS = ("news", "people", "help", "about", "rooms", "tags", "notes", "files")
+
+
+def test_all_pages_on_one_address_are_opened():
+    visitor = Linked([f"/?page={word}" for word in WORDS])
+    seen = visitor.visit_pages(["http://a/"], create=False, limit=60)
+    assert {address.partition("=")[2] for address in seen} == {"", *WORDS}
+    assert not visitor.more_pages
+
+
+def test_endless_pages_still_stop():
+    def links(address):
+        number = int(re.search(r"\d+|$", address)[0] or 0) + 1
+        sorts = [f"/?page=list&sort={word}" for word in WORDS]
+        return [f"/?page=calendar&month={number}", *sorts, f"/?q={'x' * number}", "/last"]
+
+    visitor = Linked(links)
+    seen = visitor.visit_pages(["http://a/"], create=False, limit=60)
+    assert "http://a/last" in seen
+    assert len(seen) <= 14  # four of each kind, the start page and the last one
+    # They are all alike, so nothing is missing.
+    assert not visitor.more_pages
+
+
+def test_pages_that_only_differ_in_a_word_come_after_all_others():
+    # Such as a tag for every word that someone thought of.
+    tags = [f"/?tag={chr(97 + one)}{chr(97 + two)}" for one in range(9) for two in range(9)]
+    visitor = Linked([*tags, "/settings", "/people"])
+    seen = visitor.visit_pages(["http://a/"], create=False, limit=20)
+    assert seen[5:7] == ["http://a/settings", "http://a/people"]
+    assert visitor.more_pages
+
+
+def test_the_same_pages_with_new_codes_do_not_hide_the_other_pages():
+    names = [*WORDS, "home", "people", "rules", "stats"]
+    codes = iter(range(10**7, 10**8))
+    visitor = Linked(lambda _: [f"/?page={name}&rid={next(codes)}" for name in names])
+    seen = visitor.visit_pages(["http://a/"], create=False, limit=25)
+    assert {name for name in names if any(f"={name}&" in link for link in seen)} == {*names}
+
+
+def test_choosing_the_next_page_is_fast():
+    def links(address):
+        here = len(visitor.opened)
+        items = [f"/item/{here}{number:03}?view=list" for number in range(400)]
+        return [*(f"/page{word}" for word in "abcdefghij"), *items]
+
+    visitor = Linked(links)
+    start = time.monotonic()
+    seen = visitor.visit_pages(["http://a/"], create=False, limit=60)
+    assert len(seen) == 15  # the start page, ten others, and four of the items
+    assert time.monotonic() - start < 5
+
+
+def test_one_list_in_many_ways_does_not_hide_the_other_pages():
+    lists = [f"/?view=list&{name}=1" for name in ("get", "state", "id", "week", "size", "at")]
+    lists += [f"{link}&more={number}" for link in lists for number in range(4)]
+    words = [f"/?view=settings&part={word}" for word in WORDS]
+    notes = [f"/notes/{number}" for number in range(9)]
+    seen = Linked([*lists, *notes, *words]).visit_pages(["http://a/"], create=False, limit=30)
+    assert {link.removeprefix("http://a") for link in seen} >= {*words, *notes[:4]}
+
+
+@pytest.mark.parametrize(("number", "left"), [(8, False), (81, True)])
+def test_the_browser_says_if_it_left_out_pages(number, left):
+    links = [f"/{chr(97 + n // 9)}/{chr(97 + n % 9)}" for n in range(number)]
+    visitor = Linked(links)
+    assert visitor.use()["pages_left"] is left
+
+
 def request_to(address, failure="", page=False):
     return SimpleNamespace(
         url=address, failure=failure, is_navigation_request=lambda: page, method="GET"
@@ -4587,6 +4711,27 @@ def test_a_logout_that_is_only_in_a_menu_is_found(crowded):
 def test_logins_that_are_no_email_address_were_not_judged(crowded):
     # It only looked at the password of `admin@example.com`.
     assert crowded.logins == "none of the 1 we tried works"
+
+
+@pytest.mark.docker
+def test_all_pages_of_an_app_with_one_address_are_tested(crowded):
+    closed = " ".join(page.path for page in crowded.pages if page.result == "protected")
+    for word in ("notes", "rooms", "tags"):
+        assert f"page={word}" in closed
+    assert not crowded.pages_left
+
+
+@pytest.mark.docker
+def test_leaks_in_an_app_with_one_address_are_found():
+    # The same app with a few bugs. Our text is only on the page with the tags because of its own
+    # button there, and not because of the one with the same word on every page.
+    report = run_app(APPS / "crowded" / "open.yml", FakePerson(interactive=False))
+    assert not report.uploads_failed
+    assert {(f.title, f.verdict.name) for f in report.findings} == {
+        ("Anyone can read this without logging in", "CONFIRMED"),
+        ("You stay logged in after logging out", "CONFIRMED"),
+        ("Anyone can log in with a well-known name and password", "CONFIRMED"),
+    }
 
 
 @pytest.mark.docker

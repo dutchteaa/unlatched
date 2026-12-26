@@ -16,7 +16,8 @@ import threading
 import time
 from collections import Counter
 from contextlib import suppress
-from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit
+from functools import cache
+from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 MAX_PLACES = 300  # that we remember of each kind, because a page can ask for endless ones
@@ -512,6 +513,7 @@ def on_http(address: str) -> str:
     return re.sub(r"^(http|ws)s:", r"\1:", address, flags=re.I)
 
 
+@cache  # we ask this for every link on every page
 def shape(address: str) -> str:
     """Return the same text for pages that only differ in a number or a search word."""
     url = urlsplit(address)
@@ -523,6 +525,31 @@ def shape(address: str) -> str:
         f"{url.path}#{url.fragment}",
     )
     return f"{url.netloc}{page}?{'&'.join(names)}"
+
+
+@cache
+def page_of(address: str, names: bool = True) -> str:
+    """Return the same text for addresses that show the same page of the app.
+
+    Without `names`, also if one of them has more settings for that page, such as `&size=20`.
+
+    Some apps have all their pages on one address, such as `/?page=users`. So there, a plain word is
+    another page. A number, a code or a search word is not.
+    """
+    # The names of what only shows the same page in another way: a search, an order or a language.
+    same = (
+        # And what does something with it, such as `&action=ban`: better not open all of those.
+        r"^(action|do|op|cmd|task|q|s|by|dir|direction|asc|desc|lang|language|locale|theme|next|return|redirect|from|ref)$"
+        r"|query|search|zoek|suche|recherche|buscar|term|keyword|filter|sort|order|token|nonce|csrf"
+    )
+    words = []
+    for part in urlsplit(address).query.split("&"):
+        name, _, value = part.partition("=")
+        is_word = re.fullmatch(r"[a-z]+([._/-][a-z]+)*", unquote_plus(value), re.I)
+        if is_word and not re.search(same, name, re.I):
+            words.append(part)
+    page = shape(address)
+    return "&".join([page if names else page.partition("?")[0], *sorted(words)])
 
 
 def name_of(info: dict) -> str:
@@ -677,6 +704,7 @@ class Visitor:
     saw_captcha = False  # True: the sign-up page had a captcha (never solved)
     unclear = False  # True: after a login or a sign-up, we could not tell if it worked
     pages_left = False  # True: there was no time to open every page
+    more_pages = False  # True: the last time that we looked around, there were too many pages
     noting = False  # tell each step, for the file that people can share when we can't get in
     https_port = None  # the one of those where the pages send us with https://
     https = ()  # the addresses of the app, such as `localhost:8443`, where it speaks HTTPS itself
@@ -2032,7 +2060,7 @@ class Visitor:
         self.visit_pages([self.start, *seen], create=False, limit=60)
         refused = self.uploads - self.accepted  # or never sent
         counts = {"uploads": self.accepted, "failed_uploads": self.failed_uploads + refused}
-        counts["pages_left"] = self.pages_left
+        counts["pages_left"] = self.pages_left or self.more_pages
         return {"ok": True, "pages": len(seen), "made": self.made, **counts}
 
     def clear_the_way(self):
@@ -2044,17 +2072,30 @@ class Visitor:
                 return
 
     def visit_pages(self, queue: list[str], create: bool, limit: int) -> list[str]:
-        seen, shapes = [], {}
-        while queue and len(seen) < limit and self.time_left():
-            # Pages with the canary first: those are ours, so they matter most.
-            queue.sort(key=lambda link: self.canary not in unquote(link))
-            address = queue.pop(0)
+        seen, alike, opened = [], Counter(), Counter()
+
+        def turn(link: str) -> tuple:
+            # Pages with the canary first: those are ours, so they matter most. Then one of each
+            # kind. After that they take turns, because there can be a lot of one kind: a list in
+            # many ways, or a page for each tag.
+            before = opened[page_of(link, names=False)]
+            return self.canary not in unquote(link), before or alike[shape(link)] // 4, before
+
+        left = dict.fromkeys(queue)  # every address once, in the order that we found them
+        while left and len(seen) < limit and self.time_left():
+            address = min(left, key=turn)
+            del left[address]
             # A calendar or a long list has endless pages that are all alike.
-            kind = shape(address)
-            if address in seen or shapes.get(kind, 0) >= 4:
+            kind = page_of(address)
+            if opened[kind] >= 4:
+                left = {link: None for link in left if opened[page_of(link)] < 4}
+                continue
+            # Later, we still have to open everything once more to see what we made.
+            if create and alike[shape(address)] >= 4 and self.deadline - time.monotonic() < 90:
                 continue
             seen.append(address)
-            shapes[kind] = shapes.get(kind, 0) + 1
+            alike[shape(address)] += not opened[kind]  # only other pages, and not this one again
+            opened.update({kind, page_of(address, names=False)})
             if self.is_file(address):
                 self.fetch(address)
                 continue
@@ -2062,9 +2103,10 @@ class Visitor:
                 continue
             if create:
                 self.create_things(address)
-            queue += [link for link in (*self.links(), *self.menu_links) if link not in seen]
-        if not self.time_left() and any(link not in seen for link in queue):
+            left |= {link: None for link in (*self.links(), *self.menu_links) if link not in seen}
+        if left and not self.time_left():
             self.pages_left = True
+        self.more_pages = any(not opened[page_of(link)] for link in left)
         return seen
 
     def links(self) -> list[str]:
@@ -2104,7 +2146,7 @@ class Visitor:
         self.use_forms(address)
         self.use_loose_files(address)
         self.use_loose_fields(address)
-        kind = shape(address)
+        kind = page_of(address)
         buttons = [info for info, _ in self.controls() if adds_something(info)]
         self.add_places |= {(None, kind), *((self.place(info), kind) for info in buttons)}
         # Another page can have another button with the same words. It comes after the one in the
@@ -2132,7 +2174,7 @@ class Visitor:
 
     def place(self, info: dict) -> tuple:
         """Return the same for a button that is on more than one page."""
-        return name_of(info).lower(), info.get("place", ""), info["href"] and shape(info["href"])
+        return name_of(info).lower(), info.get("place", ""), info["href"] and page_of(info["href"])
 
     def is_everywhere(self, info: dict) -> bool:
         """Tell if this button is on every page that we saw, such as in a menu."""
@@ -2184,10 +2226,10 @@ class Visitor:
 
     def use_loose_files(self, address: str):
         """Use a file field that is not in a form. Those often upload as soon as you choose."""
-        if self.page.locator("form").count() or ("files", shape(address)) in self.tried:
+        if self.page.locator("form").count() or ("files", page_of(address)) in self.tried:
             return
         if any(info["kind"] == "file" for info, _ in self.fields()):
-            self.tried.add(("files", shape(address)))
+            self.tried.add(("files", page_of(address)))
             for picture in (False, True):
                 self.set_files(self.page.locator("body"), picture)
                 self.open(address)

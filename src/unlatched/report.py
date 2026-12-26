@@ -698,8 +698,9 @@ def _details(report: Report) -> list[str]:
         )
     if report.pages_left:
         lines.append(
-            "Careful: the automatic browser stopped clicking around, because the time for that "
-            "was up. It did not open every page. With --manual, you can open more pages yourself"
+            "Careful: the automatic browser stopped clicking around, because the time or the "
+            "number of pages for that was up. It did not open every page. With --manual, you can "
+            "open more pages yourself"
         )
     if report.uploads_failed:
         lines.append(
