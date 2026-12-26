@@ -7,6 +7,7 @@ import socket
 import sys
 import threading
 import time
+import tracemalloc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -668,6 +669,7 @@ def test_a_page_behind_a_redirect_that_we_can_not_judge_is_not_called_protected(
     [
         (NotOurNotes("not a normal file"), "notes of our own proxy or DNS server were changed"),
         (SandboxError("no such container"), "Docker gave an error"),
+        (MemoryError(), "not enough memory"),
     ],
 )
 def test_an_error_keeps_the_results_and_says_why_it_stopped(error, reason):
@@ -742,6 +744,14 @@ def test_every_parent_folder_is_asked_once_and_the_root_never(web):
     asked = [p for p, _ in web.seen if re.fullmatch(r"/(\w/)*", p)]
     assert sorted(asked) == ["/a/", "/a/b/"]
     assert not any("cookie" in headers for _, headers in web.seen)
+
+
+def test_a_very_long_address_does_not_fill_the_memory(web):
+    tracemalloc.start()
+    assert folders(web, "/a" * 5_000 + "/x.png") == {}
+    assert tracemalloc.get_traced_memory()[1] < 10_000_000
+    tracemalloc.stop()
+    assert [path for path, _ in web.seen] == ["/a" * count + "/" for count in range(1, 21)]
 
 
 def test_folder_pages_that_are_not_listings_are_ignored(web):

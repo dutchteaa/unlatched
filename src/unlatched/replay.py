@@ -80,6 +80,7 @@ SIGNATURE = re.compile(r"(x[_-]?)?sig(nature)?", re.IGNORECASE)
 OUR_PASSWORD = re.compile(r"Unlatched-[0-9a-f]{12}-\d")
 LOGOUT = re.compile(r"(?<![a-z])(log|sign)[-_]?(out|off)(?![a-z])", re.IGNORECASE)
 
+MAX_FOLDERS = 20  # above one file
 Recorded = dict[Phase, list[Exchange]]
 
 
@@ -137,6 +138,9 @@ class TimeLimit:
             yield
         except RecordingError as error:
             self.stop("the app sent or got too many requests to keep them all")
+            self.error = error
+        except MemoryError as error:
+            self.stop("there was not enough memory for the answers of the app")
             self.error = error
         except NotOurNotes as error:
             self.stop("the notes of our own proxy or DNS server were changed")
@@ -938,7 +942,8 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
 def _folders_above(path: str) -> list[str]:
     host, path = split_address(path)
     start = f"http://{host}/" if host else "/"
-    parts = path.partition("?")[0].split("/")[1:-1]
+    # An app can make an address with thousands of folders. All of those don't fit in the memory.
+    parts = path.partition("?")[0].split("/", MAX_FOLDERS + 1)[1:-1]
     return [start + "/".join(parts[: i + 1]) + "/" for i in range(len(parts)) if all(parts)]
 
 
