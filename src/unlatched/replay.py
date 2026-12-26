@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import product
 from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit
 
@@ -1128,6 +1128,7 @@ class _KnownPages:
 @dataclass
 class ListingCheck:
     results: list[Result] = field(default_factory=list)  # only the folders that show a list
+    files: list[Result] = field(default_factory=list)  # the ones that send our file itself
     closed: list[str] = field(default_factory=list)
 
 
@@ -1175,10 +1176,18 @@ def check_listings(
                 # but leave a page that the browser opened itself to check 1.
                 skip = folder in opened or canary in unquote(folder)
                 has_upload = answer.ok and any(contains(answer, name) for name in uploads)
-                if not is_listing(answer) and (skip or not has_upload):
+                listed = is_listing(answer)
+                if not listed and (skip or not has_upload):
                     check.closed.append(folder)
                     continue
-                ours = next((name for name in shown if contains(answer, name)), None)
+                page = replace(answer, headers=[])  # the name of a download is not on the page
+                on_page = any(contains(page, name) for name in uploads)
+                if not listed and (_is_one_file(answer) or not on_page):
+                    # Our file opens without its name. Its full address can still be closed.
+                    reason = f"the answer contains {canary}"
+                    check.files.append(Result(folder, Verdict.CONFIRMED, reason, phase.account))
+                    continue
+                ours = next((name for name in shown if contains(page, name)), None)
                 verdict = Verdict.CONFIRMED if ours else Verdict.REVIEW
                 # Without spaces and new lines, a name can't look like a sentence of ours.
                 reason = "shows a list of files"
@@ -1186,6 +1195,12 @@ def check_listings(
                     reason = f"the list of files contains {quote(ours)}"
                 check.results.append(Result(folder, verdict, reason, phase.account))
     return check
+
+
+def _is_one_file(answer: Answer) -> bool:
+    kind = answer.header("Content-Type").strip().lower()
+    is_download = answer.header("Content-Disposition").strip().lower().startswith("attachment")
+    return is_download or kind.startswith(("image/", "audio/", "video/"))
 
 
 def _folders_above(path: str) -> list[str]:

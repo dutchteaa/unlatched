@@ -1311,6 +1311,40 @@ def test_a_folder_page_with_our_file_is_not_always_a_list(web):
     assert folders(web, f"/thumbs/{CANARY}.png/small.png") == {}
 
 
+FILE_ANSWERS = [
+    ({"Content-Type": "text/plain"}, CANARY),
+    ({"Content-Type": "text/plain", "Content-Disposition": f"inline; filename={CANARY}.txt"}, "x"),
+    ({"Content-Type": "image/png"}, f"\x89PNG {CANARY}.txt"),
+    ({"Content-Disposition": "attachment"}, f"a packed folder with {CANARY}.txt"),
+]
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"), FILE_ANSWERS, ids=["text", "name of the file", "picture", "download"]
+)
+def test_an_address_that_sends_one_file_is_not_a_list(web, headers, body):
+    # This app never looks at the name in the address, so without a name it sends the same file.
+    web.pages["/media/7/"] = 200, headers, body
+    assert folders(web, f"/media/7/{CANARY}.txt") == {}
+
+
+@pytest.mark.parametrize(("headers", "body"), FILE_ANSWERS[1:])
+def test_a_file_without_its_name_in_the_address_is_a_leak_of_its_own(web, headers, body):
+    # Its full address can ask for a login, and then check 1 doesn't find this.
+    web.pages["/media/7/"] = 200, headers, body
+    recorded = {BEFORE: [], ALICE: [get(f"/media/7/{CANARY}.txt", COOKIE)]}
+    found = check_listings(Replayer(web.url, SECRET, pause=0), recorded, canary=CANARY)
+    assert [(r.path, r.verdict) for r in found.files] == [("/media/7/", Verdict.CONFIRMED)]
+    assert (found.results, found.closed) == ([], ["/media/"])  # and the folder above it is fine
+
+
+def test_a_list_can_have_a_file_name_of_its_own(web):
+    # Some frameworks do this with every answer in JSON.
+    headers = {"Content-Type": "application/json", "Content-Disposition": "inline;filename=f.txt"}
+    web.pages["/media/7/"] = 200, headers, f'["a.txt", "{CANARY}.txt"]'
+    assert folders(web, f"/media/7/{CANARY}.txt") == {"/media/7/": Verdict.CONFIRMED}
+
+
 def test_any_other_listing_needs_review(web):
     web.pages["/static/"] = listing("a.css")
     assert folders(web, "/static/a.css?v=1") == {"/static/": Verdict.REVIEW}

@@ -506,6 +506,20 @@ def test_a_run_in_which_nothing_breaks_is_complete(whole_run):
     assert browser.asked == ["pause", "second", "leave", "stranger"]
 
 
+def test_an_open_file_is_in_the_report_as_a_file_and_not_as_a_list(web, whole_run):  # noqa: F811
+    # Only the full address asks for a login, so check 1 alone does not find it.
+    path = f"/files/7/{CANARY}.txt"
+    web.pages[path] = web.pages["/me"]
+    headers = {"Content-Disposition": f"inline; filename={CANARY}.txt"}
+    web.pages["/files/7/"] = 200, headers, CANARY
+    recorded = whole_run.recording.split()
+    recorded[ALICE].append(get(path, COOKIE, canary_received=True))
+    whole_run.recording.split = lambda: recorded
+    found = [(f.check, f.paths) for f in whole_run()[0].findings]
+    assert (Check.LOGGED_OUT, ["/note", "/files/7/"]) in found
+    assert not [check for check, _ in found if check == Check.LISTING]
+
+
 @pytest.mark.parametrize("command", ["pause", "second", "leave", "stranger"])
 def test_a_browser_that_fails_makes_the_run_incomplete(whole_run, command):
     report, _, screen = whole_run(command)
