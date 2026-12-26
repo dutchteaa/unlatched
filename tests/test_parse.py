@@ -7,6 +7,7 @@ import os
 import random
 import re
 import resource
+import shutil
 import socket
 import struct
 import subprocess
@@ -48,6 +49,24 @@ def test_the_real_env_file_and_shell_are_not_used(write, monkeypatch):
         "{A: '${FROM_DOTENV:-x}', B: '${FROM_SHELL:-x}', FROM_SHELL: }}}"
     )
     assert environment(parse_compose(path)) == {"A": "x", "B": "x", "FROM_SHELL": None}
+
+
+def test_the_path_of_the_user_is_not_used(write, monkeypatch):
+    # It often has their name in it, and `${PATH}` would put that in the app and in the report.
+    monkeypatch.setenv("PATH", f"/home/zebra/bin:{os.environ['PATH']}:/home/zebra/.cargo/bin")
+    path = write("services: {web: {image: a, environment: {A: '${PATH}'}}}")
+    found = environment(parse_compose(path))["A"].split(":")
+    assert "/usr/bin" in found
+    assert not [folder for folder in found if "zebra" in folder]
+
+
+def test_docker_can_be_in_a_folder_of_its_own(write, tmp_path, monkeypatch):
+    own = tmp_path / "docker" / "bin"
+    own.mkdir(parents=True)
+    (own / "docker").symlink_to(shutil.which("docker"))
+    monkeypatch.setattr(sandbox, "SYSTEM_PATH", "/nowhere")
+    monkeypatch.setenv("PATH", f"{own}:{os.environ['PATH']}")
+    assert parse_compose(write("services: {web: {image: a}}")).project["name"] == "app"
 
 
 def test_service_env_files_are_listed_but_not_read(write):

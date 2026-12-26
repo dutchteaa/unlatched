@@ -56,6 +56,7 @@ LOOKUPS = Path(__file__).with_name("lookups.py")
 NETWORK_SETTINGS = Path("/proc/sys/net/ipv4/conf")
 MAX_SECRET_SIZE = 1024  # bytes
 MAX_LOG_LINE = 2000  # characters
+SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 READING_MEMORY = 2 * 1024**3  # bytes. Compose needs less than 0.7 GB, with 256 processors
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
@@ -187,8 +188,10 @@ def _clean_environment():
         if plugins.is_dir():
             (Path(home) / ".docker").mkdir()
             (Path(home) / ".docker" / "cli-plugins").symlink_to(plugins)
+        docker_folder = os.path.dirname(shutil.which("docker") or "/usr/bin/docker")
         yield {
-            "PATH": os.environ.get("PATH", ""),
+            # Not the one of the user, because a compose file can ask for it with `${PATH}`.
+            "PATH": f"{docker_folder}:{SYSTEM_PATH}",
             "HOME": home,
             # Compose can download a part of a compose file. We never want that, and `check_files`
             # refuses it too, because an experimental setting can disappear.
