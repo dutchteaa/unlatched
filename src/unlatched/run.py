@@ -781,7 +781,7 @@ class ByBrowser:
         self.person.show("Trying to get in...")
         # Apart, because these pages are neither public by design nor private.
         self.recording.start(SIGNING_IN)
-        self.person.show(f"  {self.do('enter')['how']}")
+        self.person.show(f"  {self.do('enter').get('how', 'got in')}")
         if setup:
             # Only now the app has a start page and a login page for visitors.
             self.do("pause")

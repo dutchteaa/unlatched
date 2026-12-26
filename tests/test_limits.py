@@ -183,7 +183,7 @@ SLOW = (
 
 
 @contextlib.contextmanager
-def slow_browser(tmp_path, monkeypatch, limit=None):
+def slow_browser(tmp_path, monkeypatch, limit=None, script=SLOW):
     removed = []
 
     def docker(*args):
@@ -201,7 +201,7 @@ def slow_browser(tmp_path, monkeypatch, limit=None):
     monkeypatch.setattr(automatic.sandbox, "dns_address", lambda run_id: address)
     browser = AutomaticBrowser("0123456789ab", 4000, CANARY, limit=limit)
     browser.docker_command = browser.command
-    browser.command = [sys.executable, "-c", SLOW]
+    browser.command = [sys.executable, "-c", script]
     with browser:
         yield browser, removed
 
@@ -210,6 +210,8 @@ def test_the_browser_can_not_start_endless_programs(tmp_path, monkeypatch):
     with slow_browser(tmp_path, monkeypatch) as (browser, _):
         command = browser.docker_command
     assert int(command[command.index("--pids-limit") + 1]) >= 2048  # one page can have many
+    # Docker would save everything that it says too, and we already read that ourselves.
+    assert command[command.index("--log-driver") + 1] == "none"
 
 
 def test_a_proxy_in_the_settings_of_docker_does_not_reach_the_browser(tmp_path, monkeypatch):
@@ -241,6 +243,112 @@ def test_the_browser_stops_when_the_time_of_the_run_is_up(tmp_path, monkeypatch)
             answer = browser.do(command)
             assert not answer["ok"] and answer["why"] == TIME_IS_UP
         assert limit.not_complete == [TIME_IS_UP] and removed
+
+
+# --- A browser that a page broke into ---------------------------------------
+
+# It starts like the real one, and then says something else.
+TAKEN_OVER = """
+import sys
+sys.stdin.readline()
+print('{"ok": true}', flush=True)
+sys.stdin.readline()
+%s
+sys.stdout.flush()
+sys.stdin.readline()
+"""
+
+
+def says(text):
+    return TAKEN_OVER % f"sys.stdout.buffer.write({text!r} + b'\\n')"
+
+
+STRANGE = [
+    *(("use", text) for text in (b"nonsense", b"", b"[1]", b"5", b"null", b"{}", b"\xff\xfe")),
+    *(("use", text) for text in (b'{"ok": 1}', b'{"ok": false}', b'{"ok": false, "why": 5}')),
+    ("use", b"[" * 100_000),  # more than Python can read
+    ("use", b'{"step": 5'),
+    ("use", b'{"ok": true}'),  # without the numbers that we show
+    ("first look", b'{"ok": true, "contacted": 5}'),
+    ("first look", b'{"ok": true, "not_loaded": [5]}'),
+    ("first look", b'{"ok": true, "names": "bob"}'),
+    ("before", b'{"ok": true, "title": "a", "setup": "yes"}'),
+    ("enter", b'{"ok": true, "how": 5}'),
+    ("enter", b'{"ok": true, "how": "", "changed": ["bob"]}'),
+    ("enter", b'{"ok": false, "why": "", "other_port": {}}'),
+    ("second", b'{"ok": true, "sign_up": "", "no_sign_up": ""}'),
+    ("second", b'{"ok": true, "sign_up": "", "no_sign_up": "", "sign_up_page": "", "more": 1}'),
+    ("stranger", b'{"ok": true, "login": "", "no_login": "", "tried": "4", "login_page": "/"}'),
+]
+
+
+@pytest.mark.parametrize(("command", "text"), STRANGE)
+def test_a_strange_answer_is_a_browser_that_stopped(tmp_path, monkeypatch, command, text):
+    with slow_browser(tmp_path, monkeypatch, script=says(text)) as (browser, removed):
+        answer = browser.do(command, timeout=10)
+        assert answer == {"ok": False, "why": "the automatic browser stopped.", "broken": True}
+        assert removed  # it could still use the app
+        assert browser.do("leave") == answer
+
+
+@pytest.mark.parametrize("text", ["[1]", "nonsense", '{"ok": 5}'])
+def test_a_strange_first_answer_is_a_browser_that_did_not_start(tmp_path, monkeypatch, text):
+    script = f"print({text!r}, flush=True); input(); input()"
+    with (
+        pytest.raises(sandbox.SandboxError, match="did not start: the automatic browser stopped"),
+        slow_browser(tmp_path, monkeypatch, script=script),
+    ):
+        pass
+
+
+def test_text_that_nobody_can_save_does_not_stop_the_report(tmp_path, monkeypatch):
+    # Half of a character that takes two places. Python can't write that to a file or a screen.
+    text = b'{"ok": true, "contacted": ["a\\ud800.example"], "how": "\\ud83d\\ude00"}'
+    with slow_browser(tmp_path, monkeypatch, script=says(text)) as (browser, _):
+        assert browser.do("enter")["how"] == "\N{GRINNING FACE}"
+        assert browser.contacted == {"a?.example"}
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "x" * 1000,  # one line without an end
+        '{"step": {"opened": "' + "x" * 1000 + '"}}\n',
+        '{"step": 0}\n',
+        "[]\n",
+    ],
+)
+def test_a_browser_that_never_stops_talking_can_not_use_up_our_memory(tmp_path, monkeypatch, said):
+    monkeypatch.setattr(automatic, "MAX_SAID", 100_000)
+    script = TAKEN_OVER % f"while True: sys.stdout.write({said!r})"
+    with slow_browser(tmp_path, monkeypatch, script=script) as (browser, removed):
+        answer = browser.do("use", timeout=10)
+        assert answer["why"] == "the automatic browser stopped."
+        assert removed
+        assert len(str(browser.steps)) <= 100_000
+        assert sum(map(len, browser.answers.queue)) <= 100_000
+
+
+def test_nobody_waits_for_a_browser_that_said_too_much(tmp_path, monkeypatch):
+    # `docker rm` stops the container, but `docker run` first wants to pass on everything it said.
+    monkeypatch.setattr(automatic, "MAX_SAID", 1000)
+    script = TAKEN_OVER % "sys.stdout.write('x' * 3_000_000); sys.exit()"
+    with slow_browser(tmp_path, monkeypatch, script=script) as (browser, _):
+        monkeypatch.setattr(automatic.sandbox, "docker", lambda *args: None)
+        started = time.monotonic()
+        assert browser.do("use", timeout=10)["broken"]
+        assert time.monotonic() - started < 5
+        assert browser.process.returncode == 0
+
+
+def test_a_browser_that_never_stops_complaining_can_not_fill_the_disk(tmp_path, monkeypatch):
+    monkeypatch.setattr(automatic, "MAX_LOG", 5000)
+    script = TAKEN_OVER % "for _ in range(3000): sys.stderr.write('x' * 1000)\nprint('stop')"
+    with slow_browser(tmp_path, monkeypatch, script=script) as (browser, _):
+        # It still gets everything that it says out, or it would hang.
+        answer = browser.do("use", timeout=10)
+    assert answer["why"] == "the automatic browser stopped. " + "x" * 500
+    assert (tmp_path / "browser.log").stat().st_size == 5000
 
 
 # --- Something breaks after we already have results -------------------------

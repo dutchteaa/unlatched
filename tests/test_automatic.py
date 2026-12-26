@@ -1474,7 +1474,7 @@ def test_the_steps_are_kept_if_the_browser_stops():
     outside = object.__new__(AutomaticBrowser)
     outside.steps, outside.answers = [], queue.Queue()
     lines = ['{"step": {"opened": "/"}}\n', '{"ok": true}\n', '{"step": {"opened": "/a"}}\n']
-    outside.process = SimpleNamespace(stdout=lines)
+    outside.process = SimpleNamespace(stdout=io.StringIO("".join(lines)))
     outside._read()
     assert outside.steps == [{"opened": "/"}, {"opened": "/a"}]
     assert outside.answers.get() == '{"ok": true}\n'
@@ -1926,6 +1926,27 @@ def test_a_password_is_never_one_of_the_names():
     visitor.fill_and_send(None)
     assert visitor.typed == [{"user": "test", "Login password": "ours"}]
     assert visitor.known_as() == ["test"]
+
+
+def test_a_page_can_not_fill_the_memory_with_addresses():
+    visitor = object.__new__(browser.Visitor)
+    visitor.network = ipaddress.ip_network("172.30.0.0/16")
+    visitor.places = {"http://localhost:3000"}
+    visitor.is_container = lambda name: name.startswith("db")
+    visitor.contacted, visitor.not_loaded = set(), set()
+    visitor.not_reached, visitor.missing = set(), set()
+    for number in range(1000):
+        end = f"/{number}/" + "x" * 5000
+        visitor.remember_server(f"https://{number}.{'x' * 5000}.example/")
+        visitor.remember_server(f"https://localhost:3000{end}")
+        visitor.remember_server(f"http://db{end}")
+        visitor.remember_server(f"http://localhost:{number}{end}")
+    found = visitor.contacted, visitor.not_loaded, visitor.not_reached, visitor.missing
+    for places in found:
+        assert 100 <= len(places) <= 500
+        assert max(map(len, places)) <= 500
+    # The first part is enough to know which address it was.
+    assert any(place.startswith("https://localhost:3000/0/xxx") for place in visitor.not_loaded)
 
 
 def test_the_browser_tells_which_names_our_account_has():

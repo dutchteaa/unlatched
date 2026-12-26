@@ -675,6 +675,11 @@ class Visitor:
                 port = self.container_ports.get(str(url.port or 443))
                 self.https_port = port or self.https_port
 
+    def remember(self, places: set[str], place: str):
+        """Add this to a list for the report. A page can ask for endless and very long addresses."""
+        if len(places) < 300:
+            places.add(place[:300])
+
     def remember_server(self, address: str):
         url = urlsplit(address)
         if url.scheme in ("http", "https", "ws", "wss"):
@@ -682,14 +687,14 @@ class Visitor:
             place = f"{url.scheme}://{url.netloc.rpartition('@')[2]}"
             if url.hostname not in (None, "127.0.0.1", "localhost"):
                 if self.is_container(url.hostname):
-                    self.not_reached.add(place + url.path)
+                    self.remember(self.not_reached, place + url.path)
                 else:
-                    self.contacted.add(url.hostname)
+                    self.remember(self.contacted, url.hostname)
             elif url.hostname and not self.is_ours(address):
                 if self.is_ours(on_http(address)):
-                    self.not_loaded.add(place + url.path)
+                    self.remember(self.not_loaded, place + url.path)
                 else:
-                    self.missing.add(place)
+                    self.remember(self.missing, place)
 
     def is_container(self, name: str) -> bool:
         """Tell if this name or address leads to a container of the app.
@@ -2235,7 +2240,7 @@ def main():
             try:
                 answer = commands[values.pop("do")](**values)
             except Exception as error:
-                why = f"the automatic browser failed: {error}"
+                why = f"the automatic browser failed: {str(error)[:2000]}"
                 answer = {"ok": False, "why": why, "broken": True}
             answer["contacted"] = sorted(visitor.contacted)
             answer["asked"] = sorted(visitor.asked)
