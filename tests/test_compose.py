@@ -6,11 +6,13 @@
 import contextlib
 import json
 import os
+import pwd
 import re
 import time
 from ipaddress import ip_interface
 from pathlib import Path
 from threading import Timer
+from types import SimpleNamespace
 
 import pytest
 
@@ -770,24 +772,68 @@ def test_a_file_that_only_looks_like_an_env_file_is_copied(build, folder, name):
     assert len(build({"volumes": [bind(folder / name)]}).copies) == 1
 
 
-@pytest.mark.parametrize("name", [".ssh/id_ed25519", ".netrc", "conf/.docker/config.json"])
-def test_a_hidden_file_is_never_copied(build, folder, name):
-    # People also keep a compose file in their home folder, next to their keys.
+@pytest.mark.parametrize(
+    "name",
+    [
+        *(".ssh/id_ed25519", ".gnupg/a/key", ".aws/credentials", ".kube/config", ".git/config"),
+        *(".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", "conf/.docker/config.json"),
+    ],
+)
+def test_a_private_file_is_never_copied(build, folder, name):
     (folder / name).parent.mkdir(parents=True, exist_ok=True)
     (folder / name).write_text("private")
     sandbox = build({"volumes": [bind(folder / name)]})
     assert_replaced_by_an_empty_volume(sandbox)
-    assert "starts with a dot" in change(sandbox, "volumes").what
+    assert "is often private" in change(sandbox, "volumes").what
     # A link from or to it doesn't help.
     (folder / "app.conf").symlink_to(name)
     assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "app.conf")]}))
 
 
-def test_a_hidden_link_to_a_folder_is_hidden_too(build, folder):
+def test_a_private_link_to_a_folder_is_private_too(build, folder):
     (folder / "vault").mkdir()
     (folder / "vault" / "key").write_text("private")
-    (folder / ".keys").symlink_to("vault")
-    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / ".keys" / "key")]}))
+    (folder / ".ssh").symlink_to("vault")
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / ".ssh" / "key")]}))
+
+
+HIDDEN = [".docker/nginx/default.conf", ".config/app.yml", ".htaccess", "web/.docker/php.ini"]
+
+
+@pytest.mark.parametrize("name", [*HIDDEN, "docker/config.json", ".docker/config.json/a"])
+@pytest.mark.parametrize("home", ["", "/", "/bin", "/nonexistent", "{folder}/..", "{folder}-2"])
+def test_hidden_settings_of_a_project_are_copied(build, folder, monkeypatch, home, name):
+    # Also in a folder of a home folder. And system users can have any folder as their home.
+    user = SimpleNamespace(pw_dir=home.format(folder=folder))
+    monkeypatch.setattr(pwd, "getpwall", lambda: [user])
+    monkeypatch.setenv("HOME", str(folder.parent))
+    monkeypatch.chdir(folder)
+    (folder / name).parent.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text("fine")
+    assert len(build({"volumes": [bind(folder / name)]}).copies) == 1
+
+
+@pytest.mark.parametrize("name", HIDDEN)
+@pytest.mark.parametrize("home", [".", "me", "people/me"])
+@pytest.mark.parametrize("known_by", ["HOME", "the list of users", "a link"])
+def test_nothing_hidden_is_copied_from_a_home_folder(
+    build, folder, monkeypatch, tmp_path, known_by, home, name
+):
+    # Programs keep passwords there in files that nobody can list, such as in `.config`.
+    place = folder / home
+    if known_by == "a link":
+        place = tmp_path / "link"
+        place.symlink_to(folder / home)
+    monkeypatch.setenv("HOME", str(place if known_by == "HOME" else tmp_path))
+    users = [] if known_by == "HOME" else [SimpleNamespace(pw_dir=str(place))]
+    monkeypatch.setattr(pwd, "getpwall", lambda: users)
+    (folder / name).parent.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text("private")
+    sandbox = build({"volumes": [bind(folder / name)]})
+    assert_replaced_by_an_empty_volume(sandbox)
+    assert "is often private" in change(sandbox, "volumes").what
+    (folder / "app.conf").write_text("fine")
+    assert len(build({"volumes": [bind(folder / "app.conf")]}).copies) == 1
 
 
 def test_two_slashes_in_front_of_the_compose_folder_change_nothing(folder, tmp_path):

@@ -7,6 +7,7 @@ writes every `$` as `$$`. We leave that as it is, because our own file is read b
 
 import json
 import os
+import pwd
 import re
 import socket
 import stat
@@ -74,6 +75,9 @@ COPIED_ULIMITS = ("nofile", "nproc", "memlock", "core", "stack")
 HOST_POWER_ULIMITS = ("rtprio", "rttime", "nice")
 # These get their own handling below, so they are not reported as "any other key".
 HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file", "build", "ulimits")
+# These have logins or keys in them. The same goes for `.docker/config.json`.
+PRIVATE_NAMES = {".ssh", ".gnupg", ".aws", ".kube", ".git", ".netrc", ".pgpass", ".npmrc"}
+PRIVATE_NAMES |= {".pypirc", ".git-credentials"}
 HOST_POWER_KEYS = ("privileged", "cap_add", "devices", "device_cgroup_rules", "use_api_socket")
 HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
 
@@ -482,6 +486,12 @@ def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> 
     return changes
 
 
+def _has_a_home(folder: Path) -> bool:
+    """Tell if this is the home folder of a user, or a folder above one."""
+    homes = [str(Path.home()), *(user.pw_dir for user in pwd.getpwall())]
+    return any(Path(os.path.realpath(home)).is_relative_to(folder) for home in homes if home)
+
+
 class _Mounts:
     """Replace every volume and bind mount. Remembers them, so services can still share one."""
 
@@ -490,6 +500,7 @@ class _Mounts:
         # As Compose writes it: it can have a link in it, but not two slashes in front.
         self.given_dir = Path("/", *compose_dir.parts[1:])
         self.compose_dir = compose_dir.resolve()
+        self.has_a_home = _has_a_home(self.compose_dir)
         self.run_dir = run_dir
         self.env_files = env_files
         self.labels = labels
@@ -535,12 +546,15 @@ class _Mounts:
             return "it is not a regular file"
         if real.stat().st_size > MAX_FILE_SIZE:
             return "it is larger than 1 MB"
-        # Such as a key in `.ssh`, if the compose file is in the home folder of the user.
-        parts = real.relative_to(self.compose_dir).parts
+        paths = [real.relative_to(self.compose_dir)]
         if source.is_relative_to(self.given_dir):
-            parts += source.relative_to(self.given_dir).parts
-        if any(part.startswith(".") for part in parts):
-            return "a name that starts with a dot is often private"
+            paths.append(source.relative_to(self.given_dir))
+        for path in paths:
+            if PRIVATE_NAMES.intersection(path.parts) or path.match(".docker/config.json"):
+                return "a file with this name or in this folder is often private"
+            # Many projects have settings in `.docker/`. But in a home folder, it can be anything.
+            if self.has_a_home and any(part.startswith(".") for part in path.parts):
+                return "a hidden file in a home folder is often private"
         return None
 
     def _copy(self, service: str, source: Path, mount: dict) -> dict:
