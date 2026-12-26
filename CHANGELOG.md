@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.2 - 2026-12-26
+
+Small repairs, after we checked 0.5.1 once more.
+
+- **Fewer false alarms:** a login page that repeats the address you wanted, such as `/login?next=/notes/...`, is no longer called a leak in two common cases. One is an app that first looks if the page exists. The other is an app that sends everyone past its login page.
+- A leak behind a redirect is now confirmed, and not only something to review, if the app gives an error for a name that doesn't exist.
+- With `--manual`, finds leaks on pages with your name in the address, such as `/users/jane-austen/`, also if the app keeps only that name in a login cookie.
+- **`unlatched clean` no longer forgets a sandbox if another Docker is selected.** Before, it said "Removed" while the sandbox was still there. Now it says what to do. This only works for tests that you start with this version or a newer one.
+- Ctrl+C right after the start no longer leaves a network behind.
+- If one run can't be removed, `unlatched clean` goes on with the others.
+
 ## 0.5.1 - 2026-12-26
 
 **Please update.** We looked for mistakes in unlatched itself again, and found serious ones. For most of them, someone has to give you a harmful compose file or app on purpose. We don't know of anyone who did that.

@@ -59,6 +59,8 @@ Docker Desktop, rootless Docker and Docker on another computer don't work either
 DOCKER_HOST= DOCKER_CONTEXT=default unlatched docker-compose.yml
 ```
 
+Put the same words in front of `unlatched clean`.
+
 ## Does it send anything to the internet?
 
 It downloads the app, the browser, the small browser library from PyPI, and the proxy, and nothing else. The report stays on your computer.

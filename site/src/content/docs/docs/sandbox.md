@@ -48,6 +48,8 @@ Everything unlatched made: containers, volumes, networks and recordings. This al
 
 If your computer switched off halfway, run `unlatched clean`.
 
+Do you use more than one Docker? Then select the one where the test ran before you run `unlatched clean`. With another one selected, the sandbox stays, and unlatched tells you how to go on.
+
 :::note
 Containers are not a perfect wall. Use a virtual machine for an app that you don't trust.
 :::

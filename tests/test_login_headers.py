@@ -141,6 +141,17 @@ def test_a_page_that_only_repeats_the_address_is_nothing(web):
     assert run(web, path).user is None
 
 
+def test_a_redirect_that_only_repeats_the_address_is_a_closed_page(web):
+    path = f"/notes/{CANARY}"  # with another name, the answer is 404
+    page = private(NOTE, sent("Remote-User", "owner"))
+    to_login = 302, {"Location": f"/login?next={path}"}, ""
+    web.pages[path] = lambda r: to_login if page(r) == REFUSED else NOTE
+    web.pages["/login"] = "log in"
+    result = run(web, path, before=[get("/login", started=1.0)])
+    assert result.user.headers == [("Remote-User", "owner")]
+    assert result.tried == 1
+
+
 def test_a_file_that_is_named_after_our_text_still_counts(web):
     path = f"/files/{CANARY}.txt"
     web.pages[path] = private(CANARY, sent("Remote-User", "owner"))

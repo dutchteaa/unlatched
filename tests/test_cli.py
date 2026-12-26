@@ -280,6 +280,26 @@ def test_clean_says_what_it_does_not_remove(monkeypatch, state_dir):
     assert "live" not in result.output
 
 
+def test_clean_goes_on_after_a_run_that_can_not_be_removed(monkeypatch, state_dir):
+    removed = []
+
+    def clean_up(run_id):
+        if run_id.startswith("0"):
+            raise sandbox.SandboxError("it is in another Docker")
+        removed.append(run_id)
+
+    monkeypatch.setattr(sandbox, "leftover_runs", lambda: ["0123456789ab", "a123456789ab"])
+    monkeypatch.setattr(sandbox, "not_ours", lambda: ["live"])
+    monkeypatch.setattr(cli, "clean_up", clean_up)
+    result = CliRunner().invoke(app, ["clean"], input="y\ny\n")
+    assert result.exit_code == 2
+    assert removed == ["a123456789ab"]
+    assert "it is in another Docker" in result.output
+    assert "Removed 0123456789ab" not in result.output
+    assert "Removed a123456789ab" in result.output
+    assert "live" in result.output
+
+
 def test_options_work_before_the_file_name():
     result = CliRunner().invoke(app, ["--keep", "gone.yml"])
     assert "gone.yml" in result.output

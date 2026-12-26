@@ -59,6 +59,7 @@ MAX_LOG_LINE = 2000  # characters
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 READING_MEMORY = 2 * 1024**3  # bytes. `docker` and Compose need less than 0.3 GB each
 THREAD_STACK = 2 * 1024**2  # bytes. Also what C takes if there is no limit
+ID_TIMEOUT = 10  # seconds. A cleanup may not hang on this, because nobody can stop that
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
 START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
@@ -576,6 +577,10 @@ def secret(run_id: str) -> str:
     return (run_dir(run_id) / "secret").read_text()
 
 
+def _docker_file(run_id: str) -> Path:
+    return run_dir(run_id) / "docker-id"
+
+
 def recording_file(run_id: str) -> Path:
     return run_dir(run_id) / "recordings" / RECORDING_NAME
 
@@ -615,6 +620,8 @@ def check_isolation(run_id: str) -> None:
     name = f"unlatched-{run_id}-check"
     label = f"{LABEL}={run_id}"
     options = [f"--opt={k}={v}" for k, v in ISOLATED_NETWORK["driver_opts"].items()]
+    # Right before the first thing that we make, because the user can select another Docker.
+    _docker_file(run_id).write_text(_docker_id())
     _untouched.discard(run_id)
     try:
         network = docker("network", "create", "--internal", "--label", label, *options, name)
@@ -719,6 +726,7 @@ def copy_file(copy: FileCopy) -> None:
 
 
 def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
+    _is_selected(_saved_docker(run_id), run_id)
     folder = run_dir(run_id)
     for copy in copies:
         copy_file(copy)
@@ -1094,8 +1102,50 @@ def _has_our_name(names: str, run_id: str) -> bool:
     return any(name.startswith(ours) and "/" not in name for name in names.split(","))
 
 
+def _docker_id() -> str:
+    """Return the ID of the Docker that is selected now, or nothing if that isn't clear."""
+    with contextlib.suppress(SandboxError):
+        info = _run(["docker", "info", "--format", "{{.ID}}"], timeout=ID_TIMEOUT)
+        found = info.stdout.strip()
+        if re.fullmatch(r"[A-Za-z0-9:._-]{1,200}", found):
+            return found
+    return ""
+
+
+def _saved_docker(run_id: str) -> str:
+    """Return the ID of the Docker of this run. A run of an older version doesn't have one."""
+    file = _docker_file(run_id)
+    return file.read_text() if file.exists() else ""
+
+
+def _is_selected(home: str, run_id: str) -> bool:
+    """Tell if the Docker with this ID is selected now. Stop if that is surely another one.
+
+    Without an ID to compare with, we have to believe that it is this one.
+    """
+    now = _docker_id() if home else ""
+    if home and now and home != now:
+        raise SandboxError(
+            f"Only the recordings and other files of run {run_id} were removed, and not its "
+            "sandbox, because another Docker is selected now. Select the right one again with "
+            f"`docker context use` or DOCKER_HOST, and run `unlatched clean {run_id}`. If that "
+            f"Docker is gone or was installed again, delete {_docker_file(run_id)} first."
+        )
+    return home == now
+
+
 def cleanup(run_id: str) -> None:
     """Remove everything from one run, and nothing else."""
+    try:
+        _remove_run(run_id)
+    except OSError as error:
+        raise SandboxError(
+            f"Could not remove everything from run {run_id}, in {run_dir(run_id)}: "
+            f"{error.strerror or error}"
+        ) from None
+
+
+def _remove_run(run_id: str) -> None:
     folder = run_dir(run_id)
     untouched = run_id in _untouched
     try:
@@ -1108,10 +1158,14 @@ def cleanup(run_id: str) -> None:
             if folder.exists():
                 shutil.rmtree(folder)
             raise
-        # Then the folder has to stay, because it tells `clean` that this run is ours. But nothing
-        # in it: the recordings have sessions.
+        # Then the folder has to stay, because it tells `clean` that this run is ours, and in which
+        # Docker it is. But nothing else in it: the recordings have sessions.
         for path in folder.iterdir() if folder.exists() else []:
-            shutil.rmtree(path) if path.is_dir() else path.unlink()
+            if path == _docker_file(run_id):
+                continue
+            # Of a link, only the link itself.
+            is_folder = path.is_dir() and not path.is_symlink()
+            shutil.rmtree(path) if is_folder else path.unlink()
         raise
     _untouched.discard(run_id)
     if folder.exists():
@@ -1120,21 +1174,33 @@ def cleanup(run_id: str) -> None:
 
 def _remove_docker_objects(run_id: str) -> None:
     _check_run_id(run_id)
-    error = None
-    # After Ctrl+C, Docker can still be busy creating the last container, so look again until
-    # there is nothing left.
-    for _ in range(10):
-        found = False
+    home, seen, error = _saved_docker(run_id), False, None
+    # After Ctrl+C, Docker can still be busy creating the first network or the last container, so
+    # look again until there was nothing two times.
+    found = True
+    for _ in range(11):
+        found_before, found = found, False
         for listing, form, remove in KINDS:
             labelled = _labelled(listing, form, f"{LABEL}={run_id}")
             ids = [thing for thing, name in labelled if _has_our_name(name, run_id)]
             if ids:
                 found = True
+                if listing[0] == "network" and not seen:
+                    # A run only has those in its own Docker, so this is the one, also with a new
+                    # ID. Look now, because while we remove them another one can be selected.
+                    home, seen = _docker_id() or home, True
                 try:
                     docker(*remove, *ids)
                 except SandboxError as problem:
                     error = problem
-        if not found:
+        if not found and not found_before:
+            # Nothing is left, or this is another Docker.
+            if not _is_selected(home, run_id) and not seen:
+                raise SandboxError(
+                    f"Found no sandbox of run {run_id}, but could not see if this is the Docker "
+                    f"where it was. Try `unlatched clean {run_id}` again. If this keeps happening "
+                    f"and you use only one Docker, delete {_docker_file(run_id)} first."
+                )
             return
         time.sleep(0.3)
     raise SandboxError(f"Could not remove everything from run {run_id}. {error or ''}")

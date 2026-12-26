@@ -220,15 +220,23 @@ def clean(
         others = sandbox.not_ours() if run_id is None else []
         if not runs:
             typer.echo("Nothing to remove.")
+        failed = False
         for found in runs:
             if typer.confirm(f"Remove run {found}? It may still be in use in another terminal"):
-                clean_up(found)
-                typer.echo(f"Removed {found}.")
+                try:
+                    clean_up(found)
+                except SandboxError as error:  # the others can still go
+                    typer.echo(f"\n{printable(str(error))}\n", err=True)
+                    failed = True
+                else:
+                    typer.echo(f"Removed {found}.")
         if others:
             typer.echo(
                 "These were not removed. They have a label of unlatched, but they may be a real "
                 f"app of yours, or a run by another user: {printable(', '.join(others))}"
             )
+        if failed:
+            raise typer.Exit(2)
 
 
 if __name__ == "__main__":
