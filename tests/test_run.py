@@ -634,8 +634,8 @@ def test_interactive_login_advice_and_existing_account_hint(
             super().__init__(self)
             self.steps = steps
 
-        def close(self):
-            pass
+        def remove(self):
+            removed.append(self)
 
     def use_the_app(self):
         raise run.CannotEnter(why)
@@ -646,7 +646,7 @@ def test_interactive_login_advice_and_existing_account_hint(
     monkeypatch.setattr(run, "ByHand", lambda *args: SimpleNamespace(use_the_app=lambda: None))
     monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
     monkeypatch.setattr(run._Test, "save_help", lambda self, *_: None)
-    let_in = []
+    let_in, removed = [], []
     monkeypatch.setattr(sandbox, "let_people_in", lambda *args: let_in.append(args) or True)
     replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: True)
     parts = SimpleNamespace(
@@ -658,6 +658,7 @@ def test_interactive_login_advice_and_existing_account_hint(
         test.get_in(stack)
     # Until now only the automatic browser could use the app.
     assert let_in == [("0123456789ab", 4000)]
+    assert removed  # one that hangs would still use the app, and we would think it is the user
     assert ("--user" in person.screen) == want_user
     assert ("already exists" in person.screen) == want_exists
     if why == run.VERIFY_EMAIL:

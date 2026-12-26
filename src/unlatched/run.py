@@ -625,7 +625,7 @@ class _Test:
                         + advice
                     ) from None
                 # An open page can keep sending requests, and those are not the user's.
-                browser.close()
+                browser.remove()
                 if not sandbox.let_people_in(self.run_id, self.port):
                     raise SandboxError("The proxy of the sandbox stopped.") from None
                 _show_cannot_enter(
