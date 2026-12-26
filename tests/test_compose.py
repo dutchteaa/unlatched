@@ -482,12 +482,15 @@ def test_keys_that_ask_for_host_power_are_dropped_and_flagged(build, key, value)
 
 
 def test_only_limits_that_apps_need_are_copied(build):
-    # With `rtprio` or `nice`, one program of the app can take all processors for itself.
+    # With one of these three, a program of the app can take all processors for itself.
     fine = {"nofile": {"soft": 1, "hard": 2}, "nproc": 9, "memlock": -1, "core": 0, "stack": 1}
-    sandbox = build({"ulimits": {**fine, "rtprio": 99, "nice": 40, "a_new_one": 1}})
+    power = {"rtprio": 99, "rttime": 9, "nice": 40}
+    sandbox = build({"ulimits": {**fine, **power, "fsize": 9, "a_new_one": 1}})
     assert web(sandbox)["ulimits"] == fine
-    for name in ("rtprio", "nice", "a_new_one"):
-        assert change(sandbox, f"ulimits.{name}").host_power
+    for name in (*power, "fsize", "a_new_one"):
+        found = change(sandbox, f"ulimits.{name}")
+        assert found.what == "removed"
+        assert found.host_power == (name in power)
     assert not [c for c in sandbox.changes if c.key.endswith(tuple(fine))]
     assert "ulimits" not in web(build({"ulimits": {"rtprio": 99}}))
 

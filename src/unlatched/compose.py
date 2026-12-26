@@ -50,7 +50,8 @@ ISOLATED_NETWORK = {
     "driver_opts": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
 }
 # The proxy needs this network for its port. Without the address of the host on what it sends, no
-# answer from the internet can find the way back. So an app that breaks into it has no internet.
+# answer from the internet can find the way back. An app that breaks into it can still send
+# something, but it gets nothing.
 PORT_NETWORK = {"driver_opts": {"com.docker.network.bridge.enable_ip_masquerade": "false"}}
 # With raw sockets an app can still send packets to the host's link-local address on the bridge.
 DROPPED_CAPABILITIES = ["NET_RAW"]
@@ -68,8 +69,9 @@ COPIED_KEYS = (
     "tmpfs",
     "shm_size",
 )
-# The other ones can give power over the host. With `rtprio`, a program can go before all others.
 COPIED_ULIMITS = ("nofile", "nproc", "memlock", "core", "stack")
+# With one of these, a program can go before all others on this computer.
+HOST_POWER_ULIMITS = ("rtprio", "rttime", "nice")
 # These get their own handling below, so they are not reported as "any other key".
 HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file", "build", "ulimits")
 HOST_POWER_KEYS = ("privileged", "cap_add", "devices", "device_cgroup_rules", "use_api_socket")
@@ -471,7 +473,8 @@ def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> 
         )
     for limit in service.get("ulimits") or {}:
         if limit not in COPIED_ULIMITS:
-            changes.append(Change(name, f"ulimits.{limit}", "removed", host_power=True))
+            power = limit in HOST_POWER_ULIMITS
+            changes.append(Change(name, f"ulimits.{limit}", "removed", host_power=power))
     for key, value in service.items():
         if key in COPIED_KEYS or key in HANDLED_KEYS or not value:
             continue
