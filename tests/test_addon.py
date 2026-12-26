@@ -747,11 +747,22 @@ AWAY_FROM_HERE = {"Sec-Fetch-Site": "cross-site"}
         {"Origin": "http://localhost.evil.example"},
         {"Referer": "http://evil.example/http://localhost:4000/"},
         {"Origin": "https://evil.example", "Referer": "http://localhost:4000/"},
+        # Chromium doesn't send `Sec-Fetch-Site` for a WebSocket, and an old browser never does.
+        {"Sec-Fetch-Site": "", "Upgrade": "websocket", "Origin": "https://evil.example"},
+        {"Sec-Fetch-Site": "", "Upgrade": "websocket", "Origin": "null"},  # from a closed-off frame
+        {"Sec-Fetch-Site": "", "Referer": "https://evil.example/"},
+        # Whatever the rest says: nothing on this page is ours.
+        {"Sec-Fetch-Site": "same-origin", "Origin": "https://evil.example"},
+        {"Sec-Fetch-Site": "none", "Origin": "null"},
+        # A website can ask Chromium to open a page early, and that looks like a typed address.
+        {"Sec-Fetch-Site": "none", "Sec-Purpose": "prefetch"},
+        {"Sec-Fetch-Site": "none", "Sec-Purpose": "prefetch;prerender"},
     ],
 )
 def test_another_website_can_not_use_the_app(proxy, headers):
     # The browser of the user has our cookies, and any website that is open can send it here.
-    flow, recorded = ask(proxy, HOST, "POST", **AWAY_FROM_HERE, **headers)
+    headers = {name: value for name, value in {**AWAY_FROM_HERE, **headers}.items() if value}
+    flow, recorded = ask(proxy, HOST, "POST", **headers)
     assert flow.response.status_code == 403
     assert recorded == []
 
@@ -766,6 +777,10 @@ def test_another_website_can_not_use_the_app(proxy, headers):
         # For a browser, these two names of this computer are two websites.
         {**AWAY_FROM_HERE, "Origin": "http://localhost:4000"},
         {**AWAY_FROM_HERE, "Referer": "http://[::1]:4000/notes"},
+        {"Upgrade": "websocket", "Origin": "http://127.0.0.1:4000"},
+        # An app with `Referrer-Policy: no-referrer` sends its own login form like this.
+        {"Sec-Fetch-Site": "same-origin", "Origin": "null"},
+        {"Sec-Fetch-Site": "same-origin", "Sec-Purpose": "prefetch"},
     ],
 )
 def test_the_pages_of_the_app_itself_still_work(proxy, headers):

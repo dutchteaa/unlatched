@@ -107,7 +107,14 @@ def from_another_website(headers) -> bool:
     websites too, but both are the app here.
     """
     page = headers.get("Origin") or headers.get("Referer", "")
-    return headers.get("Sec-Fetch-Site") == "cross-site" and not OUR_PAGE.fullmatch(page)
+    site = headers.get("Sec-Fetch-Site")
+    if page == "null":
+        # The browser hides where this comes from. That can be a form of the app itself.
+        return site not in ("same-origin", "same-site")
+    if page:  # not every browser sends `Sec-Fetch-Site`, and Chromium doesn't for a WebSocket
+        return not OUR_PAGE.fullmatch(page)
+    # A website can let Chromium open a page early. That says "none", like an address that you type.
+    return site == "cross-site" or (site == "none" and "Sec-Purpose" in headers)
 
 
 class Scanner:
