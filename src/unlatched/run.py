@@ -125,6 +125,9 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         "built": {**sandbox.own_images(parsed.project), **parsed.built},
     }
     preview = build_sandbox(parsed.project, **settings)
+    if compose_file.is_symlink() or compose_file.absolute().parent.is_symlink():
+        real = one_line(f"this file is really {compose_file.resolve()}")
+        preview.changes.insert(0, Change(one_line(compose_file.name), "link", real))
     addresses = find_real_addresses(parsed.project, public)
     _show_changes(person, preview, parsed, options)
     if not options.manual:

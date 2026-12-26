@@ -374,6 +374,25 @@ def test_changes_intro_and_also_different_heading(tmp_path):
     assert "Also different:" in person.screen
 
 
+@pytest.mark.parametrize("linked", ["file", "folder", "nothing"])
+def test_a_link_to_another_compose_file_is_shown_before_the_start(
+    docker_calls, tmp_path, monkeypatch, linked
+):
+    # A folder that someone shares can have a link to the compose file of a live app.
+    live = tmp_path / "live" / "docker-compose.yml"
+    live.parent.mkdir()
+    live.write_text("services: {}")
+    (tmp_path / "app").symlink_to("live")
+    (tmp_path / "one.yml").symlink_to(live)
+    path = {"file": tmp_path / "one.yml", "folder": tmp_path / "app" / live.name, "nothing": live}
+    project = {"name": "app", "services": {"web": {"image": "a", "expose": ["80"]}}}
+    monkeypatch.setattr(sandbox, "parse_compose", lambda *_: Parsed(project))
+    person = FakePerson(agree=False)
+    with pytest.raises(KeyboardInterrupt):
+        run_app(path[linked], person)
+    assert (f"link: this file is really {live}" in person.screen) == (linked != "nothing")
+
+
 def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
     from unlatched.compose import Change, Sandbox
 
