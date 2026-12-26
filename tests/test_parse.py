@@ -127,6 +127,17 @@ def test_the_env_file_next_to_the_file_behind_a_link_is_refused(write, monkeypat
         parse_compose(path, env)
 
 
+def test_an_env_file_in_the_folder_where_you_are_can_have_test_values(write, monkeypatch):
+    env = write("PASS=test", "../tests/.env")
+    write("services: {web: {image: a, environment: {A: '${PASS}'}}}")
+    monkeypatch.chdir(env.parent)
+    path = Path("../app/docker-compose.yml")
+    assert environment(parse_compose(path, Path(".env"))) == {"A": "test"}
+    write("PASS=real", ".env")
+    with pytest.raises(ComposeError, match="real settings"):
+        parse_compose(path, Path("../app/.env"))
+
+
 def test_an_env_file_in_another_place_can_have_test_values(write):
     env = write("PASS=test", "tests/.env")
     path = write("services: {web: {image: a, environment: {A: '${PASS}'}}}")

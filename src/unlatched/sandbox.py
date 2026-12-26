@@ -392,7 +392,8 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
         raise ComposeError(f"Can't read {given}: {why}") from error
     if env_file:
         env_file = env_file.absolute()
-        folders = {*path.parents, *path.resolve().parents}  # the file can be a link
+        # Without `..`, because `/tests/../app` is not in `/tests`. And the file can be a link.
+        folders = {*Path(os.path.normpath(path)).parents, *path.resolve().parents}
         _refuse_real_env_file(env_file, [folder / ".env" for folder in folders])
 
     check_docker()  # now, so nobody has to answer a question first
