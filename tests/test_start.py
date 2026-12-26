@@ -142,6 +142,18 @@ def test_the_dns_server_can_not_reach_the_internet_or_the_host(tiny):
         assert python_in(dns, CONNECT, bridge, str(port)).startswith("blocked")
 
 
+def test_the_proxy_gets_no_answer_from_the_internet(tiny):
+    # It is also on a normal network, for its port. An app that breaks into it is not outside yet.
+    run_id, url = tiny
+    proxy = container(run_id, "unlatched-proxy")
+    # First prove that this test can fail: a normal container does get an answer.
+    normal = ("run", "--rm", "python:3-alpine", "python3", "-c", CONNECT)
+    for address, port in (("1.1.1.1", "443"), ("8.8.8.8", "53")):
+        assert docker(*normal, address, port) == "connected"
+        assert python_in(proxy, CONNECT, address, port).startswith("blocked")
+    assert "hello from tiny" in httpx.get(url).text
+
+
 def test_the_app_can_not_reach_a_service_on_the_host(tiny):
     app = container(tiny[0], "web")
     bridge = docker("network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}")

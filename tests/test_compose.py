@@ -1109,6 +1109,11 @@ def test_only_the_proxy_has_a_published_port(build, tmp_path):
     assert compose["networks"]["outside"]["labels"] == {LABEL: RUN}
 
 
+def test_the_network_with_the_port_has_no_internet(build, tmp_path):
+    options = with_proxy(build(), tmp_path)["networks"]["outside"]["driver_opts"]
+    assert options == {"com.docker.network.bridge.enable_ip_masquerade": "false"}
+
+
 def test_the_proxy_service(build, tmp_path):
     proxy = with_proxy(build(), tmp_path)["services"]["unlatched-proxy"]
     assert set(proxy["networks"]) == {"app", "outside"}

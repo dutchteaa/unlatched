@@ -47,6 +47,9 @@ ISOLATED_NETWORK = {
     "enable_ipv6": False,
     "driver_opts": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
 }
+# The proxy needs this network for its port. Without the address of the host on what it sends, no
+# answer from the internet can find the way back. So an app that breaks into it has no internet.
+PORT_NETWORK = {"driver_opts": {"com.docker.network.bridge.enable_ip_masquerade": "false"}}
 # With raw sockets an app can still send packets to the host's link-local address on the bridge.
 DROPPED_CAPABILITIES = ["NET_RAW"]
 
@@ -841,7 +844,7 @@ def add_proxy(
     return {
         **compose,
         "services": {**compose["services"], PROXY_SERVICE: proxy},
-        "networks": {**compose["networks"], OUTSIDE_NETWORK: {"labels": labels}},
+        "networks": {**compose["networks"], OUTSIDE_NETWORK: {**PORT_NETWORK, "labels": labels}},
     }
 
 
