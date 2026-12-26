@@ -192,8 +192,22 @@ def place(path: str) -> str:
     Each run starts with an empty app, so the ids, file names and our own test text are different.
     """
     host, path = split_address(path)
-    path = re.sub(r"[\w-]{8,}", lambda word: "0" if is_made_up(word[0]) else word[0], path)
-    return host + shape(path)
+
+    def same_name(word: re.Match) -> str:
+        return "0" if is_made_up(word[0]) and not _is_a_name(word[0]) else word[0]
+
+    return host + shape(re.sub(r"[\w-]{8,}", same_name, path))
+
+
+def _is_a_name(word: str) -> bool:
+    """Tell if this is a short name such as `getMyApi`. Its words all have a vowel.
+
+    A code can look like that too, but with 8 letters and digits only about once in 800 times.
+    """
+    pieces = re.findall(r"[A-Z]?[a-z]+", word)
+    return "".join(pieces) == word and all(
+        len(piece) > 1 and re.search("[aeiouy]", piece, re.IGNORECASE) for piece in pieces
+    )
 
 
 def is_made_up(word: str) -> bool:

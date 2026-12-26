@@ -89,6 +89,12 @@ def test_names_that_the_app_makes_up_do_not_matter(one, other):
         ("/api/notifications", "/api/subscriptions"),
         ("/s/release-notes-2", "/s/known-problems-2"),
         ("/api/oauth2callback", "/api/oauth2register"),
+        # Short names with capitals, and words with only the letters of a hexadecimal number.
+        ("/api/getMyApi", "/api/setMyUrl"),
+        ("/api/getMyApi", "/api/7"),
+        ("/api/myApiKey", "/api/getMyIds"),
+        ("/decaf-bed", "/bad-facade"),
+        ("/decaf-bed", "/123"),
         ("/api/list", "/api/list?all=1"),
         ("/api/list", "http://localhost:8000/api/list"),
         ("http://localhost:8000/", "http://localhost:9000/"),

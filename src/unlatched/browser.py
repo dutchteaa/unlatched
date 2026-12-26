@@ -465,7 +465,12 @@ def shape(address: str) -> str:
     """Return the same text for pages that only differ in a number or a search word."""
     url = urlsplit(address)
     names = sorted(part.partition("=")[0] for part in url.query.split("&"))
-    page = re.sub(r"[0-9a-f-]{8,}|\d+", "N", f"{url.path}#{url.fragment}")
+    # A word such as `bad-facade` only looks like a hexadecimal number.
+    page = re.sub(
+        r"[0-9a-f-]{8,}|\d+",
+        lambda found: "N" if re.search(r"\d", found[0]) else found[0],
+        f"{url.path}#{url.fragment}",
+    )
     return f"{url.netloc}{page}?{'&'.join(names)}"
 
 
