@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import tracemalloc
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -797,6 +798,24 @@ def test_a_login_page_that_says_where_you_go_next_is_not_a_leak(web):
     # Only someone with a login goes to the file. A visitor is sent to another place.
     assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.PROTECTED}
     assert not [path for path, _ in web.seen if path.startswith("/sso")]
+
+
+def test_a_login_page_after_a_second_redirect_is_not_a_leak(web):
+    # Many apps first add the `/` at the end, and only then ask for a login.
+    note = f"/notes/{CANARY}"
+
+    def everywhere(request):
+        if request.path.startswith("/sso"):
+            return log_in_first(request)
+        if not request.path.endswith("/"):
+            return moved(request.path + "/")(request)
+        with_login = "session=s1" in request.headers.get("Cookie", "")
+        return "my note" if with_login else ask_for_a_login(request)
+
+    web.default = everywhere
+    pages = [replace(get(note, COOKIE), status=302), get(note + "/", COOKIE)]
+    report = check(web, pages)
+    assert verdicts(report) == dict.fromkeys([note, note + "/"], Verdict.PROTECTED)
 
 
 def test_a_page_that_only_sends_us_on_with_a_login_is_not_followed(web):

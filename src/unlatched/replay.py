@@ -625,6 +625,7 @@ def check_logged_out(
             if phase.account is None:
                 continue
             session = Session(exchanges)
+            leads_to = {_page(e.path): _leads_to(e) for e in exchanges}
             private = []
             for exchange in replayer.limit.each(_unique_pages(exchanges, report.skipped)):
                 control = replayer.get(exchange.path, session.headers(exchange))
@@ -652,7 +653,7 @@ def check_logged_out(
                         and anonymous.status in REDIRECTS
                         and _leads_to(control) == _leads_to(anonymous)
                     ):
-                        leave = for_visitors, known_secrets
+                        leave = for_visitors, known_secrets, leads_to
                         end = _follow(replayer, anonymous, headers, *leave)
                         if end and end.ok:
                             shown = _shows_canary(replayer, end.path, headers, end, canary)
@@ -774,9 +775,15 @@ def check_not_banned(replayer: Replayer, first: LoggedOutCheck) -> None:
             replayer.limit.missed(APP_REFUSES)
 
 
-def _leads_to(answer: Answer) -> tuple[int, str]:
+def _leads_to(answer: Answer | Exchange) -> tuple[int, str]:
+    headers = answer.headers if isinstance(answer, Answer) else answer.response_headers
+    location = next((value for name, value in headers if name.lower() == "location"), "")
+    return answer.status, _page(location)
+
+
+def _page(address: str) -> str:
     # What comes after the `?` can be new for every visit.
-    return answer.status, answer.header("Location").partition("?")[0]
+    return address.partition("?")[0]
 
 
 def _became_one_page(now: list[tuple[list[Answer], Answer]]) -> bool:
@@ -847,12 +854,16 @@ def _follow(
     headers: list[tuple[str, str]],
     for_visitors: set[str],
     known_secrets: set[str],
+    leads_to: dict[str, tuple[int, str]],
 ) -> Answer | None:
     """Return the page that a visitor ends up on after a redirect, if we may go there.
 
     Many apps keep files in another place, and send you there with a link that works for everyone.
     Stay inside this part of the app. A page that was opened before the login, such as the login
     page, is for visitors, so we don't have to look there.
+
+    `leads_to` has what the browser got with a login. If a visitor is sent to another place halfway,
+    the app asks for a login there.
     """
     for _ in range(5):
         if answer is None or answer.status not in REDIRECTS:
@@ -866,6 +877,9 @@ def _follow(
         if any(secret in unquote(path) for secret in known_secrets):
             return None
         answer = replayer.get((f"http://{part}" if part else "") + path, headers)
+        if answer and answer.status in REDIRECTS:
+            if leads_to.get(_page(answer.path), _leads_to(answer)) != _leads_to(answer):
+                return None
     return None
 
 
