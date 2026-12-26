@@ -67,6 +67,9 @@ HOW_TO_GIVE_VALUES = (
     "Don't use your real ones."
 )
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
+ONLY_A_MESSAGE = (
+    "The start page only shows a message. Waiting to see if the app is still starting..."
+)
 START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
 START_PAGE_TIMEOUT = 2  # seconds. Stop peeking at a trickling body and treat the app as ready
 PULL_HEARTBEAT = 15  # seconds. Without a terminal, `docker pull` is silent during big layers
@@ -870,6 +873,14 @@ def _is_reloading_page(body: str, refresh_header: str = "") -> bool:
     return False
 
 
+def _has_something_to_do(body: str) -> bool:
+    """Tell if a visitor can press, open or fill in something here, or if a script can add that."""
+    cleaned = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    tags = r"<(?:a|area|button|embed|form|i?frame|input|object|script|select|summary|textarea)\b"
+    refresh = r"<meta\b[^<>]*\bhttp-equiv\s*=\s*[\"']?refresh\b"  # to another page
+    return bool(re.search(rf"{tags}|{refresh}|<[^<>]*\son[a-z]+\s*=", cleaned, re.I))
+
+
 def wait_until_ready(
     run_id: str,
     url: str,
@@ -887,8 +898,7 @@ def wait_until_ready(
     ours = secret(run_id)
     # The first header keeps our own requests out of the recording.
     headers = {REPLAY_HEADER: request_value(ours), **({"Host": host} if host else {})}
-    first_error = None
-    first_reloading = None
+    waiting: dict[str, float] = {}  # why the app is not ready yet, and since when
     told = False
     last_answered = False
     while time.monotonic() < deadline:
@@ -901,27 +911,26 @@ def wait_until_ready(
                 last_answered = False
                 status, server = response.status_code, response.headers.get("Server", "")
                 if response.headers.get(ANSWER_HEADER) == ours:
+                    why = None
                     if status == 500:
-                        last_answered = True
-                        if first_error is None:
-                            first_error = time.monotonic()
-                            say(
-                                "The app answered with an error (500). "
-                                "Waiting to see if it is still starting..."
-                            )
-                        if time.monotonic() - first_error >= ERROR_WAIT:
-                            return
+                        why = "The app answered with an error (500). "
+                        why += "Waiting to see if it is still starting..."
+                    elif status == 404 and ONLY_A_MESSAGE in waiting:
+                        why = ONLY_A_MESSAGE  # it is still adding its pages
                     elif status == 200 and (body := _peek_html(response)) is not None:
-                        if not _is_reloading_page(body, response.headers.get("refresh", "")):
-                            return
+                        refresh = response.headers.get("refresh", "")
+                        if _is_reloading_page(body, refresh):
+                            why = "The start page keeps reloading itself. "
+                            why += "Waiting until the app is ready..."
+                        # The start page of another part, such as an API, is for nobody.
+                        elif not (host or refresh or _has_something_to_do(body)):
+                            why = ONLY_A_MESSAGE
+                    if why:
                         last_answered = True
-                        if first_reloading is None:
-                            first_reloading = time.monotonic()
-                            say(
-                                "The start page keeps reloading itself. "
-                                "Waiting until the app is ready..."
-                            )
-                        if time.monotonic() - first_reloading >= ERROR_WAIT:
+                        if why not in waiting:
+                            waiting[why] = time.monotonic()
+                            say(why)
+                        if time.monotonic() - waiting[why] >= ERROR_WAIT:
                             return
                     elif status not in (502, 503, 504):
                         return

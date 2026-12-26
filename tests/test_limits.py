@@ -92,6 +92,15 @@ def test_a_long_refresh_header_is_not_slow(value):
     assert sandbox._is_reloading_page("", "5" + " " * 100 + "; url=/")
 
 
+@pytest.mark.parametrize("piece", ["<", "<!--", "< on", "<x on" + "a" * 50, "<meta ", " on ="])
+def test_a_start_page_that_is_made_to_be_slow_is_not_slow(piece):
+    size = sandbox.START_PAGE_LIMIT
+    started = time.process_time()
+    sandbox._has_something_to_do((piece * size)[:size])
+    sandbox._has_something_to_do("<x" + (piece.strip("<") * size)[:size])
+    assert time.process_time() - started < 1
+
+
 def test_an_address_with_thousands_of_values_is_not_slow():
     path = "/x?" + "&".join(f"a=value{number}" for number in range(20_000))
     text = "<p>hello</p>" * 10_000
