@@ -428,6 +428,10 @@ def test_checks_that_the_earlier_run_did_not_finish_are_not_blamed_on_an_update(
         )
     )
     assert blamed in to_text(compared(every, login))
+    # The app looked at only some of the logins, so the one that works now can be older.
+    for tried in range(1, len(COMMON_LOGINS)):
+        some = saved(report([FINE], stranger=StrangerCheck(tried=tried)))
+        assert blamed in to_text(compared(some, login))
     no_login = saved(
         report([FINE], stranger=StrangerCheck(no_login="not tested: found no login page"))
     )

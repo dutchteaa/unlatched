@@ -327,6 +327,9 @@ def build_report(
     else:
         pages = "page" if logout.tested == 1 else "pages"
         after = f"the old session stopped working ({logout.tested} {pages} tested)"
+    logins = f"none of the {stranger.tried} we tried works"
+    if stranger.tried == 1:
+        logins = "the only one that we could try does not work"
     report = Report(
         app=app,
         created=f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
@@ -336,8 +339,7 @@ def build_report(
         verdicts=verdicts,
         skipped=skipped,
         logout=after,
-        logins=(f"{stranger.login} works" if stranger.login else stranger.no_login)
-        or f"none of the {stranger.tried} we tried works",
+        logins=(f"{stranger.login} works" if stranger.login else stranger.no_login) or logins,
         login_by_header=_login_by_header(login_headers),
         sign_up=stranger.sign_up or stranger.no_sign_up,
         other_accounts=_other_accounts(others),

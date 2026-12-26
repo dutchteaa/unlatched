@@ -534,6 +534,8 @@ def test_what_a_stranger_could_not_do_is_shown_too(write):
     text = " ".join(write(report([FINE], stranger=refused)).split())
     assert "none of the 4 we tried works" in text
     assert "could not create a second account" in text
+    one = " ".join(write(report([FINE], stranger=replace(refused, tried=1))).split())
+    assert "Well-known logins: the only one that we could try does not work" in one
     nothing = StrangerCheck(no_login="not tested: x", no_sign_up="not tested: y")
     text = " ".join(write(report([FINE], stranger=nothing)).split())
     assert "Well-known logins: not tested: x" in text

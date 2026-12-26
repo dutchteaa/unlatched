@@ -4710,7 +4710,7 @@ def test_a_logout_that_is_only_in_a_menu_is_found(crowded):
 @pytest.mark.docker
 def test_logins_that_are_no_email_address_were_not_judged(crowded):
     # It only looked at the password of `admin@example.com`.
-    assert crowded.logins == "none of the 1 we tried works"
+    assert crowded.logins == "the only one that we could try does not work"
 
 
 @pytest.mark.docker
