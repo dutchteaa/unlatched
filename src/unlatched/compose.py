@@ -344,6 +344,11 @@ def build_sandbox(
                     f"The name `{other}` of service `{name}` is one of unlatched itself. Rename it "
                     "first."
                 )
+        if not original.get("image") and not original.get("build"):  # it has a `provider:`
+            raise ComposeError(
+                f"Service `{name}` is started by another program (`provider:`), and unlatched "
+                "can't do that. Give it an `image:` for the test, or remove it."
+            )
         if not original.get("image"):
             raise ComposeError(
                 f"Service `{name}` is built from source. Build it first with "

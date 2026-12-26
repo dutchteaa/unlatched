@@ -139,8 +139,9 @@ def test_a_service_from_another_program_has_no_image(tmp_path, monkeypatch):
     project = {"services": {"db": {"provider": {"type": "cloud"}}, "web": {"image": "a"}}}
     fake_docker(monkeypatch, project=project, home=tmp_path)
     assert sandbox.own_images(project) == {}
-    with pytest.raises(ComposeError, match="Service `db`"):
+    with pytest.raises(ComposeError, match="Service `db` is started by another program") as error:
         run_app(compose_file(tmp_path), FakePerson())
+    assert "build" not in str(error.value)
 
 
 def test_an_image_that_looks_like_an_option_is_not_given_to_docker(tmp_path, monkeypatch):
