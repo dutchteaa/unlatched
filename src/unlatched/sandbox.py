@@ -319,7 +319,7 @@ def pull_images(images: list[str], tell: Callable[[str], None] | None = None) ->
             raise SandboxError(
                 f"The image {image} comes from an address or a local name instead of a public "
                 "registry, and that can be anything in your own network. If it is your own "
-                f"registry, run `docker pull {image}` yourself first."
+                f"registry, run `docker pull {shlex.quote(image)}` yourself first."
             )
         say(f"Downloading {image}...")
         if _pull(image, say).returncode:
@@ -482,7 +482,8 @@ def _resolve_built_images(project: dict, path: Path) -> dict[str, BuiltImage]:
         image = f"{project_name}-{name}"
         found = _local_image(image)
         if found is None:
-            command = f"docker compose -f {shlex.quote(str(path))} -p {project_name} build"
+            where = shlex.join(["-f", str(path), "-p", project_name])
+            command = f"docker compose {where} build"
             raise ComposeError(
                 f"Service `{name}` is built from source, and the image `{image}` is not on this "
                 f"computer. unlatched never builds apps itself. Run `{command}` first, and try "
