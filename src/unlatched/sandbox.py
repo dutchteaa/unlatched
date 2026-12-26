@@ -726,7 +726,7 @@ def copy_file(copy: FileCopy) -> None:
 
 
 def start(run_id: str, compose: dict, copies: list[FileCopy]) -> None:
-    _is_this_docker(run_id)
+    _is_selected(_saved_docker(run_id), run_id)
     folder = run_dir(run_id)
     for copy in copies:
         copy_file(copy)
@@ -1112,23 +1112,26 @@ def _docker_id() -> str:
     return ""
 
 
-def _is_this_docker(run_id: str) -> bool:
-    """Tell if this run is in the Docker that is selected now. Stop if it is in another one.
-
-    If Docker doesn't say its ID, we can't tell. A run of an older version has no saved ID, and
-    then we have to believe that it is this one.
-    """
+def _saved_docker(run_id: str) -> str:
+    """Return the ID of the Docker of this run. A run of an older version doesn't have one."""
     file = _docker_file(run_id)
-    saved = file.read_text() if file.exists() else ""
-    now = _docker_id() if saved else ""
-    if saved and now and saved != now:
+    return file.read_text() if file.exists() else ""
+
+
+def _is_selected(home: str, run_id: str) -> bool:
+    """Tell if the Docker with this ID is selected now. Stop if that is surely another one.
+
+    Without an ID to compare with, we have to believe that it is this one.
+    """
+    now = _docker_id() if home else ""
+    if home and now and home != now:
         raise SandboxError(
             f"Run {run_id} is in another Docker than the one that is selected now, so it was not "
             "removed. Select that Docker again with `docker context use` or DOCKER_HOST, and run "
             f"`unlatched clean {run_id}`. If that Docker is gone or was installed again, first "
-            f"delete {file}"
+            f"delete {_docker_file(run_id)}"
         )
-    return saved == now
+    return home == now
 
 
 def cleanup(run_id: str) -> None:
@@ -1161,28 +1164,31 @@ def cleanup(run_id: str) -> None:
 
 def _remove_docker_objects(run_id: str) -> None:
     _check_run_id(run_id)
-    sure, error = False, None
+    home, seen, error = _saved_docker(run_id), False, None
     # After Ctrl+C, Docker can still be busy creating the last container, so look again until
     # there is nothing left.
     for _ in range(10):
-        sure = _is_this_docker(run_id) or sure
         found = False
         for listing, form, remove in KINDS:
             labelled = _labelled(listing, form, f"{LABEL}={run_id}")
             ids = [thing for thing, name in labelled if _has_our_name(name, run_id)]
             if ids:
-                # Nothing else has this name and label, so this has to be the right Docker.
-                found = sure = True
+                found = True
+                if listing[0] == "network" and not seen:
+                    # A run only has those in its own Docker, so this is the one, also with a new
+                    # ID. Look now, because while we remove them another one can be selected.
+                    home, seen = _docker_id() or home, True
                 try:
                     docker(*remove, *ids)
                 except SandboxError as problem:
                     error = problem
-        if not found and not sure:
-            raise SandboxError(
-                f"Could not see if run {run_id} is in this Docker, because Docker did not say its "
-                "ID. Try it again."
-            )
         if not found:
+            # Nothing is left, or this is another Docker.
+            if not _is_selected(home, run_id) and not seen:
+                raise SandboxError(
+                    f"Could not see if run {run_id} is in this Docker, because Docker did not say "
+                    "its ID. Try it again."
+                )
             return
         time.sleep(0.3)
     raise SandboxError(f"Could not remove everything from run {run_id}. {error or ''}")

@@ -334,13 +334,16 @@ class Dockers:
 
     def run(self, args, **_):
         here, done = self.things[self.selected], ""
+        networks = [name for name in here if name.endswith("_app")]
         if args[1] == "info":
             done = self.selected if self.id is None else self.id
             if isinstance(done, Exception):
                 raise done
         elif args[1] == "ps":
-            done = "\n".join(f"{name} {name}" for name in here)
-        elif args[1] == "rm":
+            done = "\n".join(f"{name} {name}" for name in here if name not in networks)
+        elif args[1:3] == ["network", "ls"]:
+            done = "\n".join(f"{name} {name}" for name in networks)
+        elif "rm" in args[1:3]:
             here[:] = [name for name in here if name not in args]
         elif args[1:3] == ["network", "create"]:
             done = "0" * 64
@@ -349,7 +352,7 @@ class Dockers:
 
 @pytest.fixture
 def dockers(monkeypatch):
-    """A run with one container in the Docker called `first`. There is an empty one too."""
+    """A run with a container and a network in the Docker `first`. There is an empty one too."""
     run_id = sandbox.new_run_id()
     dockers = Dockers(first=[], second=[])
     monkeypatch.setattr(sandbox, "_run", dockers.run)
@@ -358,7 +361,7 @@ def dockers(monkeypatch):
     monkeypatch.setattr(sandbox.time, "sleep", lambda seconds: None)
     dockers.run_id, dockers.folder = run_id, sandbox.create_run_dir(run_id)
     sandbox.check_isolation(run_id)
-    dockers.things["first"].append(f"unlatched-{run_id}-web-1")
+    dockers.things["first"] += [f"unlatched-{run_id}-web-1", f"unlatched-{run_id}_app"]
     return dockers
 
 
@@ -423,12 +426,15 @@ def test_a_run_without_a_known_docker_is_removed_as_before(dockers, answer):
     assert sandbox.leftover_runs() == [dockers.run_id]
 
 
-def test_another_docker_can_be_selected_while_we_remove_a_run(dockers, monkeypatch):
+@pytest.mark.parametrize("saved", ["first", "an-older-one"])
+@pytest.mark.parametrize("moment", ["rm", "network"])
+def test_another_docker_can_be_selected_while_we_remove_a_run(dockers, monkeypatch, saved, moment):
+    (dockers.folder / "docker-id").write_text(saved)
     real = dockers.run
 
     def run(args, **options):
         result = real(args, **options)
-        if args[1] == "rm":
+        if args[1] == moment and "rm" in args[1:3]:
             dockers.things["first"].append(f"unlatched-{dockers.run_id}-late-1")
             dockers.selected = "second"
         return result
@@ -453,6 +459,24 @@ def test_a_docker_that_hangs_does_not_stop_a_cleanup(monkeypatch, tmp_path):
         sandbox.cleanup(run_id)
     assert time.monotonic() - started < 3
     assert sandbox.leftover_runs() == [run_id]
+
+
+def test_a_docker_with_a_new_id_still_has_our_run(dockers):
+    dockers.id = "a-new-one"
+    sandbox.cleanup(dockers.run_id)
+    assert dockers.things["first"] == sandbox.leftover_runs() == []
+
+
+def test_a_lost_container_in_another_docker_is_not_the_run(dockers):
+    # If someone selects another Docker right before the browser starts, that one can stay there.
+    dockers.selected = "second"
+    dockers.things["second"].append(f"unlatched-{dockers.run_id}-browser")
+    with pytest.raises(SandboxError, match="another Docker"):
+        sandbox.cleanup(dockers.run_id)
+    assert sandbox.leftover_runs() == [dockers.run_id]
+    dockers.selected = "first"
+    sandbox.cleanup(dockers.run_id)
+    assert dockers.things["first"] == sandbox.leftover_runs() == []
 
 
 def test_the_app_only_starts_in_the_docker_that_we_checked(dockers):
