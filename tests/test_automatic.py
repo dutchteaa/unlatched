@@ -5952,6 +5952,165 @@ def test_a_page_that_goes_around_our_proxy_is_not_a_clean_result(tmp_path):
     assert "http://notes:8000/open/notes" in to_text(report)
 
 
+# One page in the real browser, without an app or a network. Then we do some steps, and look at what
+# those leave in `result`.
+ON_PAGE = """
+import json, sys, time
+sys.path.insert(0, "/unlatched")
+import browser
+from playwright.sync_api import sync_playwright
+
+config, html, steps = json.loads(sys.stdin.read())
+sent = []
+
+def app(route):
+    request = route.request
+    if request.method == "POST":
+        sent.append([request.url.rpartition("/")[2], request.post_data])
+    route.fulfill(content_type="text/html", body=html)
+
+with sync_playwright() as playwright:
+    visitor = browser.Visitor(playwright.chromium.launch(args=browser.ARGUMENTS), config)
+    visitor.context.route("**/*", app)
+    visitor.deadline = time.monotonic() + 60
+    visitor.open("/")
+    page, body = visitor.page, visitor.page.locator("body")
+    result = {}
+    exec(steps)
+    print(json.dumps(result))
+"""
+
+
+def on_page(html, steps):
+    config = {
+        **{"address": "127.0.0.1:1", "places": [], "container_ports": {}, "canary": CANARY},
+        **{"password": "Secret-1", "given_logins": [], "common_logins": [], "only_given": False},
+        **{"network": "172.20.0.0/16", "not_recorded": ""},
+    }
+    done = subprocess.run(
+        [
+            *("docker", "run", "--rm", "--interactive", "--network", "none"),
+            *("--volume", f"{automatic.SCRIPT}:/unlatched/browser.py:ro"),
+            *("--volume", f"{download_packages()}:/unlatched/packages:ro"),
+            *("--env", "PYTHONPATH=/unlatched/packages", "--env", "PYTHONDONTWRITEBYTECODE=1"),
+            *(automatic.IMAGE, "python3", "-c", ON_PAGE),
+        ],
+        input=json.dumps([config, html, steps]),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+# Web components. The words of the first two are on the page around them, and those of <x-delete>
+# are only inside.
+COMPONENTS = """<script>
+const part = (name, html) => customElements.define(name, class extends HTMLElement {
+  constructor() { super(); this.attachShadow({mode: "open"}).innerHTML = html }
+});
+part("x-button", "<style>b { color: red }</style><button><slot></slot></button>");
+part("x-field", "<label><slot></slot> <input></label>");
+part("x-delete", "<b>Delete</b>");
+part("x-page", "<h1>My lists</h1><p hidden>Nobody sees this</p><div><slot></slot></div>");
+part("x-row", "<x-field>Item</x-field><x-button>Add</x-button>");
+part("x-danger", "<x-field>Item</x-field><x-button>Delete list</x-button>");
+part("x-error", "<p role=alert>That name is taken</p>");
+const pressed = [];
+addEventListener("click", event => {
+  const button = event.composedPath().find(e => e.localName === "button");
+  if (button) pressed.push(button.getRootNode().host?.innerText || button.id || "?");
+});
+addEventListener("keydown", event => pressed.push(event.key));
+</script>"""
+FORM = "<form onsubmit='return false'><input name=title>{}</form>"
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("buttons", "pressed"),
+    [
+        ("<x-button>Delete account</x-button>", []),
+        ("<x-button>Delete account</x-button><x-button>Save</x-button>", ["Save"]),
+        ("<button id=inside><x-delete></x-delete></button>", []),
+        ("<x-button><i class='bi bi-trash'></i></x-button>", []),
+        ("<x-button label=Delete></x-button>", []),
+        ("<button id=icon><x-icon icon='mdi:trash-can'></x-icon></button>", []),
+        # Without any words or clue, it is still the button of our form.
+        ("<x-button id=plain></x-button>", ["?"]),
+    ],
+)
+def test_the_words_on_a_web_component_are_read_before_we_press_it(buttons, pressed):
+    steps = """
+visitor.fill(page.locator("form"), "a text")
+visitor.send(page.locator("form"))
+result["pressed"] = page.evaluate("pressed")
+visitor.open("/?again")
+visitor.find_log_out(nameless=True)
+result["to log out"] = page.evaluate("pressed")
+"""
+    found = on_page(COMPONENTS + FORM.format(buttons), steps)
+    assert found["pressed"] == pressed
+    assert "Delete" not in str(found["to log out"])
+
+
+@pytest.mark.docker
+def test_the_words_and_fields_of_web_components_are_read():
+    page = "<x-page><x-field>Email</x-field><x-button>Create my home</x-button></x-page>"
+    steps = """
+result["text"] = visitor.look(page)[1]
+result["lines"] = visitor.lines()
+result["errors"] = page.evaluate(browser.READ_ERRORS, True)
+result["buttons"] = [info["label"] for info, _ in visitor.controls()]
+result["fields"] = [info["label"] for info, _ in visitor.fields()]
+result["said"] = visitor.label(page.locator("button"))
+"""
+    assert on_page(COMPONENTS + page + "<x-error></x-error>", steps) == {
+        "text": "My lists Email Create my home That name is taken",
+        "lines": ["My lists", "Email Create my home", "That name is taken"],
+        "errors": ["That name is taken"],
+        "buttons": ["Create my home"],
+        "fields": ["Email"],
+        "said": "Create my home",
+    }
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("page", "loose", "pressed"),
+    [
+        ("<x-row></x-row>", [True], ["Add"]),
+        # Enter can do the same as the button next to the field.
+        ("<x-danger></x-danger>", [True], []),
+        ("<form><x-field>Item</x-field><button id=save>Save</button></form>", [False], []),
+    ],
+)
+def test_a_field_in_a_web_component_knows_what_is_around_it(page, loose, pressed):
+    steps = """
+result["loose"] = [browser.is_loose(info) for info, _ in visitor.fields()]
+visitor.open = lambda address: None  # it opens the page again when it is done
+visitor.use_loose_fields(page.url)
+result["pressed"] = page.evaluate("pressed")
+"""
+    assert on_page(COMPONENTS + page, steps) == {"loose": loose, "pressed": pressed}
+
+
+@pytest.mark.docker
+def test_a_long_page_with_web_components_is_read_quickly():
+    line = "<p><a href=/{0}><x-delete></x-delete> {0}</a><x-button>Open {0}</x-button></p>"
+    page = "<x-page>" + "".join(line.format(number) for number in range(1000)) + "</x-page>"
+    steps = """
+started = time.monotonic()
+result["controls"] = len(visitor.controls())
+visitor.look(page)
+result["seconds"] = time.monotonic() - started
+"""
+    found = on_page(COMPONENTS + page, steps)
+    assert found["controls"] == 2000
+    assert found["seconds"] < 5
+
+
 @pytest.mark.docker
 def test_a_browser_that_takes_too_long_is_removed(run_id):
     port = int(start(run_id, TIGHT, entry=("notes", 8000)).rpartition(":")[2])
