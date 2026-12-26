@@ -20,15 +20,18 @@
 
 Some apps got "Nothing found" while something was open. unlatched now also finds:
 
-- Private files behind a redirect, such as one to a signed link that works for everyone. A redirect to another address or port is still not followed.
+- Private files behind a redirect, such as one to a signed link that works for everyone. The report says so, and its command follows the redirect too, except if the app needs its own address. A redirect to another address or port is still not followed, and neither is one with a new code in its path every time.
 - Sessions that still work after logging out, if the page changed in between. A page with the time on it was enough to miss them.
 - Lists of files from apps made with Go, and every other list with the name of our file in it.
 - `/.git/config`, `/metrics` and the like if the start page has a link to them.
+- Pages with your name in the address, if the app also keeps that name in a cookie such as `auth_user`.
 
 And the rest:
 
 - No more false alarms for signed links, for session tokens in an address, and for login pages with the time on them.
 - Says that our test text did not come back on any page if the app refused it. Before, sending it was enough to count as saved.
+- The commands in the report ask for exactly the address that was found, also if it has `[`, `{` or `/../` in it.
+- Says what is wrong with a service that has a `provider:` and no image.
 - `--compare` doesn't mix up short names in an address anymore, such as `getMyApi` and `setMyUrl`.
 - The report says so if an app looked up more names than unlatched writes down.
 - Shows where a compose file leads if it is a link, and refuses one of more than 1 MB.
