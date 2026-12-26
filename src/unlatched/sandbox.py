@@ -462,7 +462,7 @@ def own_images(project: dict) -> dict[str, BuiltImage]:
     """
     found = {}
     for name, service in project["services"].items():
-        image = service["image"]
+        image = service.get("image") or "-"  # with `provider:`, there is none
         if image.startswith("-") or not has_image(image) or was_downloaded(image):
             continue
         if local := _local_image(image):

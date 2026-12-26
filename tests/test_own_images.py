@@ -134,6 +134,15 @@ def test_an_image_line_with_the_name_of_an_own_image_gets_the_same_warning(
     assert "image: postgres, downloaded if it is not" in person.screen
 
 
+def test_a_service_from_another_program_has_no_image(tmp_path, monkeypatch):
+    # With `provider:`, Compose lets another program start it. We can't do that.
+    project = {"services": {"db": {"provider": {"type": "cloud"}}, "web": {"image": "a"}}}
+    fake_docker(monkeypatch, project=project, home=tmp_path)
+    assert sandbox.own_images(project) == {}
+    with pytest.raises(ComposeError, match="Service `db`"):
+        run_app(compose_file(tmp_path), FakePerson())
+
+
 def test_an_image_that_looks_like_an_option_is_not_given_to_docker(tmp_path, monkeypatch):
     calls = fake_docker(monkeypatch, project={})
     assert sandbox.own_images({"services": {"web": {"image": "--help"}}}) == {}
