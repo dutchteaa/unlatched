@@ -121,6 +121,39 @@ def test_confirmed_findings_come_first():
     assert "/me" not in text
 
 
+PICTURE = replace(result("/logo", Verdict.REVIEW, "gives the same answer"), picture=True)
+WITHOUT = replace(result("/dashboard", Verdict.REVIEW, "gives the same answer"), without_text=True)
+
+
+def why(*results, **options):
+    [finding] = report(results, **options).findings
+    return finding.why
+
+
+def test_only_pictures_are_compared_with_a_logo():
+    assert "such as a logo" in why(PICTURE)
+    assert "Our test text was not in" in why(WITHOUT)
+    for text in (why(WITHOUT), why(WITHOUT, PICTURE), why(CHECK)):
+        assert "logo" not in text
+        assert "decide whether everyone may see" in text
+    # Only if we know it for all of them, and if it says something.
+    unknown = replace(WITHOUT, path="/a", without_text=False)
+    for text in (why(CHECK), why(WITHOUT, unknown), why(WITHOUT, canary_seen=False)):
+        assert "test text" not in text
+
+
+def test_an_open_picture_does_not_say_that_all_private_data_is_open():
+    picture = replace(LEAK, path="/theme/logo", picture=True)
+    assert "other private data" in why(LEAK)
+    assert "other private data" in why(LEAK, picture)
+    text = why(picture)
+    assert "other private data" not in text
+    assert "a picture with the text that we saved" in text and "other pictures" in text
+    [finding] = report([picture]).findings
+    assert finding.verdict == Verdict.CONFIRMED
+    assert finding.title == "Anyone can read this without logging in"
+
+
 def test_outside_findings_come_before_account_and_session_findings():
     built = report(
         [LEAK, FINE],

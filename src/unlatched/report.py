@@ -42,6 +42,13 @@ LEAK = (
     "probably readable too. Some apps make new things public unless you choose otherwise. Is that "
     "what you want? Then you can ignore this.",
 )
+# The same, if there are only pictures. Many apps show those to everyone on purpose.
+OPEN_PICTURE = (
+    LEAK[0],
+    "The answer is a picture with the text that we saved in the app while logged in. It may be "
+    "meant for everyone, such as a logo or a profile picture. But other pictures that you upload "
+    "are probably readable too. Is that what you want? Then you can ignore this.",
+)
 SECRET_LINK = (
     "Anyone with the link can read this without logging in",
     "The address contains a long random code, so it is hard to guess. That is normal for share "
@@ -50,8 +57,15 @@ SECRET_LINK = (
 )
 OPEN_PAGE = (
     "Answers without a login",
-    "This may be meant for everyone, such as a logo. Open it in a private window and decide "
-    "whether everyone may see it.",
+    "This may be meant for everyone. Open it in a private window and decide whether everyone may "
+    "see it.",
+)
+# The same, if it is only pictures, or if we know that our test text was not in any of them.
+LOGO = (OPEN_PAGE[0], OPEN_PAGE[1].replace("everyone.", "everyone, such as a logo.", 1))
+WITHOUT_TEXT = (
+    OPEN_PAGE[0],
+    "Our test text was not in this, so it may be meant for everyone. But it can still have "
+    "something private in it. Open it in a private window and decide whether everyone may see it.",
 )
 OUR_LISTING = (
     "Anyone can list the uploaded files",
@@ -291,7 +305,7 @@ def build_report(
         for r in logged_out.results
     ]
     findings = [
-        *_group(Check.LOGGED_OUT, results, url, LEAK, OPEN_PAGE),
+        *_group(Check.LOGGED_OUT, results, url, LEAK, OPEN_PAGE, saved=canary_seen),
         *_group(Check.LISTING, listings.results, url, OUR_LISTING, LISTING),
         *_group(Check.OTHER_ACCOUNT, by_address, url, OTHER_ACCOUNT, OTHER_ACCOUNT, login),
         *_group(Check.SHARING, shared, url, SHARED, SHARED, login),
@@ -570,10 +584,16 @@ def _well_known(check: WellKnownCheck) -> str:
 
 
 def _group(
-    check: Check, results: list[Result], url: str, confirmed: tuple, review: tuple, login: str = ""
+    check: Check,
+    results: list[Result],
+    url: str,
+    confirmed: tuple,
+    review: tuple,
+    login: str = "",
+    saved: bool = False,  # our test text is somewhere in the app
 ) -> list[Finding]:
     """Put pages with the same problem together, so ten pages don't look like ten problems."""
-    groups: dict[tuple[Verdict, tuple, str, bool, str], list[str]] = {}
+    groups: dict[tuple[Verdict, tuple, str, bool, str], list[Result]] = {}
     for result in results:
         if result.verdict == Verdict.CONFIRMED:
             with_link = WITH_LINK.get(confirmed)
@@ -585,14 +605,24 @@ def _group(
         headers = [f"-H {_quote(f'{name}: {value}')}" for name, value in result.needs]
         needed = " ".join(filter(None, [*headers, login]))
         group = (result.verdict, text, result.reason, result.redirected, needed)
-        groups.setdefault(group, []).append(result.path)
-    return [
-        Finding(
-            *(verdict, *text, reason, list(dict.fromkeys(paths)), check, url, needed),
-            redirected=redirected,
+        groups.setdefault(group, []).append(result)
+    findings = []
+    for (verdict, text, reason, redirected, needed), pages in groups.items():
+        text = _that_fits(text, pages, saved)
+        paths = list(dict.fromkeys(page.path for page in pages))
+        findings.append(
+            Finding(verdict, *text, reason, paths, check, url, needed, redirected=redirected)
         )
-        for (verdict, text, reason, redirected, needed), paths in groups.items()
-    ]
+    return findings
+
+
+def _that_fits(text: tuple, pages: list[Result], saved: bool) -> tuple:
+    """Return this text, or one that says more if that is true for all of these pages."""
+    if all(page.picture for page in pages):
+        return {LEAK: OPEN_PICTURE, OPEN_PAGE: LOGO}.get(text, text)
+    if text == OPEN_PAGE and saved and all(page.without_text for page in pages):
+        return WITHOUT_TEXT
+    return text
 
 
 def _is_secret(path: str) -> bool:

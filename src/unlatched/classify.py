@@ -31,6 +31,7 @@ class Answer:
     headers: list[tuple[str, str]]
     body: bytes
     unreadable: bool = False  # `body` is still packed, so we can't look for our text in it
+    cut: bool = False  # `body` is only the start
 
     def header(self, name: str) -> str:
         return next((v for n, v in self.headers if n.lower() == name.lower()), "")
@@ -231,3 +232,5 @@ class Result:
     account: str | None
     redirected: bool = False  # what we found is behind a redirect
     needs: tuple[tuple[str, str], ...] = ()  # headers without which nobody sees it, as we sent them
+    picture: bool = False
+    without_text: bool = False  # True: we looked, and our test text was not in the answer

@@ -153,6 +153,26 @@ def verdicts(report):
     return {r.path: r.verdict for r in report.results}
 
 
+def test_the_report_knows_which_pages_are_pictures_or_do_not_have_our_text(web):
+    png = {"Content-Type": "Image/PNG"}
+    web.pages = {
+        "/open": "a dashboard",
+        "/logo": (200, png, b"\x89PNG"),
+        "/leak": CANARY,
+        "/picture": (200, png, b"\x89PNG" + CANARY.encode()),
+        "/packed": (200, {"Content-Encoding": "gzip, gzip"}, b"\x01"),
+        "/long": "a" * 10_000_001,
+        "/closed": private("mine"),
+    }
+    found = {r.path: r for r in check(web, [get(path, COOKIE) for path in web.pages]).results}
+    assert {p for p, r in found.items() if r.picture} == {"/logo", "/picture"}
+    reviews = {p for p, r in found.items() if r.verdict == Verdict.REVIEW}
+    assert reviews == {"/open", "/logo", "/packed", "/long"}
+    # We can't look inside the packed one, and we only read the start of the long one.
+    assert {p for p in reviews if found[p].without_text} == {"/open", "/logo"}
+    assert not found["/leak"].without_text and not found["/picture"].without_text
+
+
 # --- The address of the app itself ------------------------------------------
 
 

@@ -268,7 +268,7 @@ class Replayer:
         page = path.partition("?")[0]
         timeout = self.live_timeout if page in self.live else self.timeout
         deadline = time.monotonic() + timeout
-        response, unreadable = None, False
+        response, unreadable, cut = None, False, False
         try:
             with self.client.stream(
                 "GET",
@@ -289,12 +289,14 @@ class Replayer:
                 for chunk in chunks:
                     body += chunk
                     if len(body) > self.max_size or time.monotonic() > deadline:
+                        cut = True
                         break
         except (httpx.ConnectError, httpx.ConnectTimeout):
             raise self._stop(PROXY_STOPPED) from None
         except httpx.DecodingError:
             unreadable = True
         except httpx.TransportError:
+            cut = True
             if response is None:
                 self.check_proxy()
                 return None
@@ -303,7 +305,7 @@ class Replayer:
             self.client.cookies.clear()
         received = [(_text(name).lower(), _text(value)) for name, value in response.headers.raw]
         received = [(name, value) for name, value in received if name != ANSWER_HEADER.lower()]
-        return Answer(path, response.status_code, received, body, unreadable)
+        return Answer(path, response.status_code, received, body, unreadable, cut)
 
     def _check(self, response: httpx.Response) -> None:
         """Stop if this is not from our proxy. Don't try again, because someone else gets it."""
@@ -763,6 +765,11 @@ def check_logged_out(
                 reason = ("after a redirect, " if behind else "") + result.reason
                 needs = tuple(needed) if result.verdict == Verdict.CONFIRMED else ()
                 found = Result(path, result.verdict, reason, phase.account, bool(behind), needs)
+                if anonymous:
+                    read = not (anonymous.unreadable or anonymous.cut)
+                    without_text = read and not contains(anonymous, canary)
+                    picture = _is_picture(anonymous)
+                    found = replace(found, picture=picture, without_text=without_text)
                 report.results.append(found)
                 if result.verdict == Verdict.PUBLIC and anonymous.unreadable:
                     # Since then, our text can be on it. That can't be in a file of the app itself.
@@ -1265,7 +1272,8 @@ def check_listings(
                 if not listed and (_is_one_file(answer) or not on_page):
                     # Our file opens without its name. Its full address can still be closed.
                     reason = f"the answer contains {canary}"
-                    check.files.append(Result(folder, Verdict.CONFIRMED, reason, phase.account))
+                    file = Result(folder, Verdict.CONFIRMED, reason, phase.account)
+                    check.files.append(replace(file, picture=_is_picture(answer)))
                     continue
                 ours = next((name for name in shown if contains(page, name)), None)
                 verdict = Verdict.CONFIRMED if ours else Verdict.REVIEW
@@ -1275,6 +1283,10 @@ def check_listings(
                     reason = f"the list of files contains {quote(ours)}"
                 check.results.append(Result(folder, verdict, reason, phase.account))
     return check
+
+
+def _is_picture(answer: Answer) -> bool:
+    return answer.header("Content-Type").strip().lower().startswith("image/")
 
 
 def _is_one_file(answer: Answer) -> bool:
