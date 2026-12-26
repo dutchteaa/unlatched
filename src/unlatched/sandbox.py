@@ -1136,6 +1136,16 @@ def _is_selected(home: str, run_id: str) -> bool:
 
 def cleanup(run_id: str) -> None:
     """Remove everything from one run, and nothing else."""
+    try:
+        _remove_run(run_id)
+    except OSError as error:
+        raise SandboxError(
+            f"Could not remove everything from run {run_id}, in {run_dir(run_id)}: "
+            f"{error.strerror or error}"
+        ) from None
+
+
+def _remove_run(run_id: str) -> None:
     folder = run_dir(run_id)
     untouched = run_id in _untouched
     try:

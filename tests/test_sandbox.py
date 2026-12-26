@@ -324,6 +324,23 @@ def test_a_link_in_the_folder_of_a_run_goes_without_what_is_behind_it(monkeypatc
     assert (tmp_path / "photos" / "one").read_text() == "precious"
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid") or os.getuid() == 0, reason="root can always write")
+def test_a_folder_that_can_not_be_removed_is_a_clear_error(monkeypatch):
+    # Then `clean` goes on with the other runs, and a finished run still shows its report.
+    run_id = sandbox.new_run_id()
+    folder = sandbox.create_run_dir(run_id)
+    monkeypatch.setattr(sandbox, "_remove_docker_objects", lambda run_id: None)
+    folder.chmod(0o500)
+    try:
+        with pytest.raises(SandboxError, match="Permission denied") as error:
+            sandbox.cleanup(run_id)
+    finally:
+        folder.chmod(0o700)
+    assert str(folder) in str(error.value)
+    sandbox.cleanup(run_id)
+    assert sandbox.leftover_runs() == []
+
+
 class Dockers:
     """More than one Docker, without a real one. Each has an ID and the names of what is in it."""
 
