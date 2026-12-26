@@ -566,13 +566,15 @@ def test_only_an_app_that_started_with_a_setup_needs_another_browser():
 
 
 # Before its setup, it has no login page. That page asks for `/methods`, which is open on purpose.
+# With only text on its first page, we would first wait to see if the app is still starting.
 SETUP = """
 import http.server, os
+START = "make a password <a href='/'>here</a>"
 class App(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         ready = os.path.exists("/tmp/ready")
         mine = "session=letmein" in self.headers.get("Cookie", "")
-        pages = {"/": "your notes" if mine else "log in" if ready else "make a password"}
+        pages = {"/": "your notes" if mine else "log in" if ready else START}
         pages |= {"/methods": '["password"]'} if ready else {}
         pages |= {"/me": "me"} if mine else {}
         self.answer(200 if self.path in pages else 401, pages.get(self.path, "log in first"))
