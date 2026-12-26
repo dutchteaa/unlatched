@@ -83,6 +83,7 @@ NOT_REPEATED = {
 }
 # These are about the request itself or the page that sent it, and never have a login of their own.
 FROM_THE_BROWSER = {"cache-control", "content-type", "pragma", "priority", "origin", "referer"}
+COPY_THIS = "<copy-from-your-browser>"  # in place of a value that can be a secret
 CREDENTIAL_PARAMETERS = re.compile(
     r"(access|auth|refresh|id|session|api|x)?[_-]?(token|api[_-]?key|apikey|jwt|sig|signature)"
     r"|auth(orization)?|(j|php)?sess(ion)?[_-]?(id)?|sid|password|passwd|passphrase|pass|pwd|pw|secret",
@@ -608,6 +609,29 @@ def as_someone_else(
     if session.authorization:
         headers.append(("Authorization", session.authorization))
     return headers
+
+
+def headers_for_command(
+    credential: str, sent: list[tuple[str, str]], opens: Callable[[set[str]], bool]
+) -> tuple[tuple[str, str], ...]:
+    """Return the headers that a page needs next to the one with the login, for our command.
+
+    `sent` opened the page. `opens` tells if it also opens with only the headers with these names.
+    If that is not clear, return all of them: too many still work, and with too few it looks as if
+    we were wrong. Only headers that never have a login keep their value.
+    """
+    login, always = credential.lower(), {credential.lower(), "host"}
+    needed = {name.lower() for name, _ in sent} - always
+    if not needed or opens(always):
+        return ()
+    for name in sorted(needed):
+        if opens(always | needed - {name}):
+            needed.remove(name)
+    return tuple(
+        (name, value if name.lower() in HARMLESS_HEADERS else COPY_THIS)
+        for name, value in sent
+        if name.lower() in needed and name.lower() != login
+    )
 
 
 # --- Check 1: answers without a login ---------------------------------------
@@ -1383,6 +1407,7 @@ class LogoutCheck:
     not_tested: str | None = None  # why
     token_expires: float | None = None
     credential: str = "Cookie"  # the header that keeps the user logged in
+    needs: tuple[tuple[str, str], ...] = ()  # the other headers, for the first one in `still_open`
 
 
 def check_after_logout(
@@ -1397,7 +1422,7 @@ def check_after_logout(
     if logout is None:
         return LogoutCheck(not_tested=replayer.limit.why("no logout request was recorded"))
 
-    check, why = LogoutCheck(), NO_USE
+    check, why, still_open_pages = LogoutCheck(), NO_USE, []
     with replayer.limit.keep_results():
         for page in replayer.limit.each(first.private):
             # The app may have replaced the cookies right up to the logout itself.
@@ -1423,10 +1448,25 @@ def check_after_logout(
                 continue
             check.tested += 1
             if still_open:
-                check.still_open.append(page.path)
+                still_open_pages.append(page)
                 check.token_expires = token_expiry(page.session)
                 if page.session.authorization:
                     check.credential = "Authorization"
+    # The command opens the first one, so not a page where we took something out of the address.
+    still_open_pages.sort(key=lambda page: page.path != page.exchange.path)
+    check.still_open = [page.path for page in still_open_pages]
+    # Only now, because an app can end the session if a header is not there.
+    with replayer.limit.keep_results():
+        for page in still_open_pages[:1]:
+            sent = page.session.headers(page.exchange)
+
+            def opens(names: set[str], page=page, sent=sent) -> bool:
+                answer = replayer.get(page.path, [h for h in sent if h[0].lower() in names])
+                return answer is not None and (
+                    same_page(answer, page.samples) or _has_our_text(page, answer, first.canary)
+                )
+
+            check.needs = headers_for_command(check.credential, sent, opens)
     check.unanswered = len(first.private) - check.tested
     if not check.tested:
         check.not_tested = replayer.limit.why(why)
@@ -1560,7 +1600,7 @@ def check_other_account(
         return OtherAccountCheck(not_tested=why)
 
     shared = any(e.canary_received for e in second)
-    check, silent = OtherAccountCheck(), False
+    check, silent, opened = OtherAccountCheck(), False, []
     with replayer.limit.keep_results():
         for page in replayer.limit.each(first.protected):
             control = replayer.get(page.exchange.path, page.session.headers(page.exchange))
@@ -1594,14 +1634,30 @@ def check_other_account(
                 verdict, reason = Verdict.CONFIRMED, f"the second account can read {canary}"
             found = Result(page.path, verdict, reason, page.account)
             check.results.append(replace(found, picture=_is_picture(answer)))
+            opened.append(page)
+    if session.authorization:
+        check.credential = "Authorization"
+    # Only now, because an app can end the session if a header is not there.
+    with replayer.limit.keep_results():
+        for number, page in enumerate(opened):
+
+            def opens(names: set[str], page=page) -> bool:
+                sent = as_someone_else(page, second, session)
+                answer = replayer.get(page.path, [h for h in sent if h[0].lower() in names])
+                if answer is None or not contains(answer, canary):
+                    return False
+                session.learn(answer.headers)
+                return True
+
+            sent = as_someone_else(page, second, session)
+            needs = headers_for_command(check.credential, sent, opens)
+            check.results[number] = replace(check.results[number], needs=needs)
     known = {*check.closed, *(result.path for result in check.results)}
     check.unanswered = len({p.path for p in first.protected if p.has_canary} - known)
     if not check.tested:
         check.not_tested = replayer.limit.why(
             NO_USE if silent else "no private page had our test text in it"
         )
-    if session.authorization:
-        check.credential = "Authorization"
     return check
 
 

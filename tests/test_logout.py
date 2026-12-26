@@ -7,7 +7,14 @@ import pytest
 from test_replay import CANARY, COOKIE, FRAME, SECRET, App, check, get, needs, private
 
 from unlatched.record import AFTER_LOGOUT, Exchange, Phase
-from unlatched.replay import NOT_THE_LOGIN, Replayer, Session, check_after_logout, token_expiry
+from unlatched.replay import (
+    COPY_THIS,
+    NOT_THE_LOGIN,
+    Replayer,
+    Session,
+    check_after_logout,
+    token_expiry,
+)
 
 AFTER = Phase(AFTER_LOGOUT, None, 20.0)
 
@@ -35,6 +42,69 @@ def test_a_session_that_survives_logout_is_one_finding(web):
     result = run(web, [logout()])
     assert result.still_open == ["/a", "/b"]
     assert result.not_tested is None
+
+
+def with_headers(text, *names):
+    """A page that needs the session, and also these headers."""
+
+    def answer(request):
+        return private(text)(request) if all(map(request.headers.get, names)) else (401, {}, "no")
+
+    return answer
+
+
+def test_we_know_which_other_headers_the_old_session_needs(web):
+    # Otherwise someone who tries our command gets an error, and thinks that we were wrong.
+    web.pages = {"/a": with_headers("mine", "X-Csrf-Token", "X-Requested-With")}
+    sent = [COOKIE, ("X-Csrf-Token", "c5"), ("X-Requested-With", "fetch"), ("X-Trace", "t7")]
+    first = check(web, [get("/a", *sent)])
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert result.still_open == ["/a"]
+    # The value of the first one can be a secret. Everyone may know the other one.
+    assert result.needs == (("X-Csrf-Token", COPY_THIS), ("X-Requested-With", "fetch"))
+
+
+def test_a_token_can_need_the_cookie_too(web):
+    def both(request):
+        token = request.headers.get("Authorization") == "Bearer t1"
+        return private("mine")(request) if token else (401, {}, "no")
+
+    web.pages = {"/a": both}
+    first = check(web, [get("/a", COOKIE, ("Authorization", "Bearer t1"))])
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert (result.credential, result.needs) == ("Authorization", (("Cookie", COPY_THIS),))
+
+
+def test_a_session_that_only_needs_itself_has_no_other_headers(web):
+    first = check(web, [get("/a", COOKIE, ("X-Csrf-Token", "c5"), ("X-Trace", "t7"))])
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert result.still_open == ["/a"]
+    assert result.needs == ()
+
+
+def test_looking_for_the_headers_does_not_close_the_other_pages(web):
+    # The app ends the session after a request without the header.
+    ended = []
+
+    def page(request):
+        if not request.headers.get("X-Csrf-Token") and request.headers.get("Cookie"):
+            ended.append(True)
+        return (401, {}, "no") if ended else private("mine")(request)
+
+    web.pages = {"/a": page, "/b": page}
+    first = check(web, [get(p, COOKIE, ("X-Csrf-Token", "c5")) for p in web.pages])
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert result.still_open == ["/a", "/b"]
+    # We could not find out which ones, so name all that we sent.
+    assert result.needs == (("X-Csrf-Token", COPY_THIS),)
+
+
+def test_the_command_is_for_an_address_that_we_did_not_change(web):
+    web.pages = {"/a?token=abc": private("mine"), "/b": private("also mine")}
+    first = check(web, [get(p, COOKIE) for p in web.pages])
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    # The command opens the first one.
+    assert result.still_open == ["/b", "/a"]
 
 
 def test_a_session_that_ends_is_fine(web):

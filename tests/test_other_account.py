@@ -5,7 +5,13 @@ from test_replay import CANARY, SECRET, App, check, get
 
 from unlatched.classify import Verdict
 from unlatched.record import Exchange
-from unlatched.replay import Replayer, check_after_logout, check_other_account, look_again
+from unlatched.replay import (
+    COPY_THIS,
+    Replayer,
+    check_after_logout,
+    check_other_account,
+    look_again,
+)
 
 ALICE_COOKIE = ("Cookie", "session=s1; theme=dark")
 BOB_COOKIE = ("Cookie", "session=s2")
@@ -57,6 +63,21 @@ def test_we_know_if_another_account_got_a_picture(web):
     web.pages["/notes/7"] = page(f"note {CANARY}", f"note {CANARY}")
     result = run(web, "/pictures/7", "/notes/7")
     assert {r.path: r.picture for r in result.results} == {"/pictures/7": True, "/notes/7": False}
+
+
+def test_we_know_which_other_headers_the_second_account_needs(web):
+    def api(request):
+        found = page(f"note {CANARY}", f"note {CANARY}")(request)
+        return found if request.headers.get("X-Csrf-Token") else (401, {}, "no")
+
+    web.pages |= {"/api/7": api, "/notes/7": page(f"note {CANARY}", f"note {CANARY}")}
+    alice, bob = ("X-Csrf-Token", "alice-5"), ("X-Csrf-Token", "bob-5")
+    own = get("/api/8", BOB_COOKIE, bob, ("X-Trace", "t7"), started=22)
+    headers = ALICE_COOKIE, alice, ("X-Trace", "t6")
+    result = run(web, "/api/7", "/notes/7", bob=[own], headers=headers)
+    needs = {r.path: r.needs for r in result.results}
+    assert needs == {"/api/7": (("X-Csrf-Token", COPY_THIS),), "/notes/7": ()}
+    assert not any("alice-5" in str(headers) for headers in web.headers_for("/api/7")[1:])
 
 
 @pytest.mark.parametrize("refusal", [(404, {}, "not found"), (403, {}, "no"), "your own page"])

@@ -20,6 +20,7 @@ from unlatched.compose import NOT_A_WEBSITE, Change, one_line, only_docker_knows
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
     APP_REFUSES,
+    COPY_THIS,
     OUR_PASSWORD,
     UNREADABLE,
     Believed,
@@ -88,6 +89,18 @@ OLD_SESSION = (
     "The app still accepts the old session after a logout. If someone copied it, for example on a "
     "shared computer, logging out does not stop them.",
 )
+
+COPY_HEADERS = (
+    "press F12 in your browser, open Network and click on a request of the app. Copy the whole "
+    "value of each header from there."
+)
+# In a report, `COPY_THIS` is only in the commands of these checks.
+FILL_IN = {
+    Check.LOGOUT: f"To fill in this command, before you log out: {COPY_HEADERS}",
+    Check.OTHER_ACCOUNT: f"To fill in this command, log in with the other account. Then "
+    f"{COPY_HEADERS}",
+}
+FILL_IN[Check.SHARING] = FILL_IN[Check.OTHER_ACCOUNT]
 
 KNOWN_LOGIN = (
     "Anyone can log in with a well-known name and password",
@@ -208,6 +221,11 @@ class Finding:
         parts = ["curl", follow, exact, _quote(self.url + path), host, self.login]
         return " ".join(filter(None, parts))
 
+    @property
+    def fill_in(self) -> str:
+        """Where to find the values that we left out of the command, if one is not a session."""
+        return FILL_IN[self.check] if COPY_THIS in self.login else ""
+
 
 @dataclass
 class Report:
@@ -320,13 +338,15 @@ def build_report(
         codes[setup_code] = "<setup-code>"
     stranger = _hide(stranger, codes)
     login = _other_login(others.credential)
-    by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
-    shared = [r for r in others.results if r.verdict == Verdict.REVIEW]
-    # Take out the secrets before we quote these, because nothing changes them later.
-    results = [
-        replace(r, needs=tuple((n, _hide(v, codes, field="path")) for n, v in r.needs))
-        for r in logged_out.results
-    ]
+
+    def hidden(found):
+        # Take out the secrets before we quote these, because nothing changes them later.
+        needs = tuple((n, _hide(v, codes, field="path")) for n, v in found.needs)
+        return replace(found, needs=needs)
+
+    results = [hidden(r) for r in logged_out.results]
+    by_address = [hidden(r) for r in others.results if r.verdict == Verdict.CONFIRMED]
+    shared = [hidden(r) for r in others.results if r.verdict == Verdict.REVIEW]
     findings = [
         *_group(Check.LOGGED_OUT, results, url, LEAK, OPEN_PAGE, saved=canary_seen),
         *_group(Check.LISTING, listings.results, url, OUR_LISTING, LISTING),
@@ -342,12 +362,13 @@ def build_report(
             reason += f", {_expiry(logout.token_expires)}"
         secret = "login-token" if logout.credential == "Authorization" else "session-cookie"
         login = f"-H '{logout.credential}: <your-{secret}>'"
+        login = " ".join([*_as_options(hidden(logout).needs), login])
         old_session = (*OLD_SESSION, reason, logout.still_open, Check.LOGOUT, url, login)
         findings.append(Finding(Verdict.CONFIRMED, *old_session))
     findings += _as_a_stranger(stranger, url, own, https)
     if login_headers.user:
-        hidden = [(name, _hide(value, codes)) for name, value in login_headers.user.headers]
-        user = replace(login_headers.user, headers=hidden)
+        headers = [(name, _hide(value, codes)) for name, value in login_headers.user.headers]
+        user = replace(login_headers.user, headers=headers)
         findings.append(_by_header(Check.LOGIN_HEADER, user, url, LOGIN_HEADER))
     if login_headers.place:
         findings.append(_by_header(Check.LOCAL_HEADER, login_headers.place, url, LOCAL_HEADER))
@@ -626,8 +647,7 @@ def _group(
             text = review
         else:
             continue
-        headers = [f"-H {_quote(f'{name}: {value}')}" for name, value in result.needs]
-        needed = " ".join(filter(None, [*headers, login]))
+        needed = " ".join(filter(None, [*_as_options(result.needs), login]))
         group = (result.verdict, text, result.reason, result.redirected, needed)
         groups.setdefault(group, []).append(result)
     findings = []
@@ -638,6 +658,10 @@ def _group(
             Finding(verdict, *text, reason, paths, check, url, needed, redirected=redirected)
         )
     return findings
+
+
+def _as_options(headers: Iterable[tuple[str, str]]) -> list[str]:
+    return [f"-H {_quote(f'{name}: {value}')}" for name, value in headers]
 
 
 def _that_fits(text: tuple, pages: list[Result], saved: bool) -> tuple:
@@ -986,6 +1010,8 @@ def to_text(report: Report) -> str:
             lines.append(f"    and {len(paths) - SHOWN} more")
         if finding.curl:  # on one line, so it can be copied
             lines.append(f"  Try it: {finding.curl}")
+            if finding.fill_in:
+                lines.append(_wrap(finding.fill_in, "  ", width))
         else:
             lines.append(_wrap(f"Try it: {finding.steps}", "  ", width))
     for title, findings in _short_lists(comparison) if comparison else []:
@@ -1067,6 +1093,8 @@ def to_markdown(report: Report) -> str:
         lines += [f"- {_code(path)}" for path in finding.paths]
         if finding.curl:
             lines += ["", "```bash", finding.curl, "```", ""]
+            if finding.fill_in:
+                lines += [finding.fill_in, ""]
         else:
             lines += ["", f"Try it: {_code(finding.steps)}", ""]
     lines += ["## Details", "", *(f"- {_plain(line)}" for line in _details(report)), ""]

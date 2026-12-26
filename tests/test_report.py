@@ -20,6 +20,7 @@ from unlatched.record import Contacted
 from unlatched.replay import (
     APP_REFUSES,
     APP_SILENT,
+    COPY_THIS,
     LOGIN_ENDED,
     UNREADABLE,
     Believed,
@@ -451,6 +452,28 @@ def test_an_app_that_was_mostly_skipped_is_not_a_clean_result():
     for much in ({"can change something": 30}, {"live connection (WebSocket)": 30}):
         assert "only tested a small part" in to_text(report([FINE], skipped=Counter(much)))
     assert "small part" not in to_text(report([FINE, CHECK], skipped=Counter({"other": 30})))
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_command_has_all_headers_that_the_page_needs(write):
+    needs = (("X-Csrf-Token", COPY_THIS), ("X-Requested-With", "fetch"))
+    logout = LogoutCheck(tested=1, still_open=["/me"], needs=needs)
+    text = write(report([], logout=logout))
+    headers = f"-H 'X-Csrf-Token: {COPY_THIS}' -H 'X-Requested-With: fetch'"
+    assert f"curl {URL}/me {headers} -H 'Cookie: <your-session-cookie>'" in text
+    assert "before you log out" in " ".join(text.split())
+
+    page = replace(result("/notes/7", Verdict.CONFIRMED, "it can"), needs=needs)
+    text = write(report([], others=OtherAccountCheck(results=[page], tested=1)))
+    cookie = "-H 'Cookie: <session-cookie-of-another-account>'"
+    assert f"curl {URL}/notes/7 {headers} {cookie}" in text
+    assert "with the other account" in " ".join(text.split())
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_command_without_other_headers_needs_no_explanation(write):
+    text = write(report([], logout=LogoutCheck(tested=1, still_open=["/me"])))
+    assert "Network" not in text
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
