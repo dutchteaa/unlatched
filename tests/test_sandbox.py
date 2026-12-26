@@ -439,6 +439,22 @@ def test_another_docker_can_be_selected_while_we_remove_a_run(dockers, monkeypat
     assert sandbox.leftover_runs() == [dockers.run_id]
 
 
+def test_a_docker_that_hangs_does_not_stop_a_cleanup(monkeypatch, tmp_path):
+    # While we remove something, Ctrl+C is ignored. So nobody could stop it.
+    run_id = sandbox.new_run_id()
+    (sandbox.create_run_dir(run_id) / "docker-id").write_text("first")
+    command = tmp_path / "docker"
+    command.write_text('#!/bin/sh\n[ "$1" != info ] || sleep 5\n')
+    command.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setattr(sandbox, "ID_TIMEOUT", 0.2, raising=False)
+    started = time.monotonic()
+    with pytest.raises(SandboxError, match="ould not see"):
+        sandbox.cleanup(run_id)
+    assert time.monotonic() - started < 3
+    assert sandbox.leftover_runs() == [run_id]
+
+
 def test_the_app_only_starts_in_the_docker_that_we_checked(dockers):
     dockers.selected = "second"
     with pytest.raises(SandboxError, match="another Docker"):

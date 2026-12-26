@@ -59,6 +59,7 @@ MAX_LOG_LINE = 2000  # characters
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 READING_MEMORY = 2 * 1024**3  # bytes. `docker` and Compose need less than 0.3 GB each
 THREAD_STACK = 2 * 1024**2  # bytes. Also what C takes if there is no limit
+ID_TIMEOUT = 10  # seconds. A cleanup may not hang on this, because nobody can stop that
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
 START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
@@ -1104,7 +1105,8 @@ def _has_our_name(names: str, run_id: str) -> bool:
 def _docker_id() -> str:
     """Return the ID of the Docker that is selected now, or nothing if that isn't clear."""
     with contextlib.suppress(SandboxError):
-        found = docker("info", "--format", "{{.ID}}")
+        info = _run(["docker", "info", "--format", "{{.ID}}"], timeout=ID_TIMEOUT)
+        found = info.stdout.strip()
         if re.fullmatch(r"[A-Za-z0-9:._-]{1,200}", found):
             return found
     return ""
