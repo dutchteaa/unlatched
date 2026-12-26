@@ -935,6 +935,78 @@ def test_a_page_behind_a_redirect_that_we_can_not_judge_is_not_called_protected(
     assert verdicts(check(web, [get("/a/1", COOKIE)])) == {"/a/1": Verdict.SKIPPED}
 
 
+def sent_to(place, path=FILE, **fields):
+    """A recorded page that sent the browser on."""
+    location = [("Location", place)]
+    return replace(get(path, COOKIE, **fields), status=302, response_headers=location)
+
+
+def in_code(path, page="/sso?state="):
+    return page + base64.urlsafe_b64encode(path.encode()).decode()
+
+
+@pytest.mark.parametrize("start", ["", "..", "http://127.0.0.1:{port}"])
+@pytest.mark.parametrize("known", [(), ("/login", in_code("/"))])
+def test_a_login_page_with_the_address_in_code_is_not_a_leak(web, start, known):
+    # The browser came past it with a login, so we also ask for that page itself.
+    web.default = past_the_same_login(lambda wanted: f"<p>Log in to open {wanted}</p>")
+    place = start.format(port=web.url.rpartition(":")[2]) + in_code(FILE)
+    before = [get(path, started=1.0) for path in known]
+    report = check(web, [sent_to(place), get(in_code(FILE), COOKIE)], before)
+    assert verdicts(report)[in_code(FILE)] == Verdict.REVIEW
+
+
+@pytest.mark.parametrize("known", [(), ("/login", in_code("/"))])
+def test_a_login_page_after_two_redirects_is_not_a_leak(web, known):
+    second = in_code(FILE, "/login?next=")
+    pages = past_the_same_login(lambda wanted: f"<p>Log in to open {wanted}</p>")
+
+    def everywhere(request):
+        if request.path.startswith("/files/"):
+            return 302, {"Location": in_code(request.path, "/login?next=")}, ""
+        if request.path.startswith("/login?next="):
+            return 302, {"Location": request.path.replace("/login?next=", "/sso?state=")}, ""
+        return pages(request)
+
+    web.default = everywhere
+    logged_in = [sent_to(second), sent_to(in_code(FILE), second), get(in_code(FILE), COOKIE)]
+    report = check(web, logged_in, [get(path, started=1.0) for path in known])
+    assert Verdict.CONFIRMED not in verdicts(report).values()
+    assert verdicts(report)[in_code(FILE)] == Verdict.REVIEW
+
+
+def test_a_link_in_code_that_works_for_everyone_stays_confirmed(web):
+    link = in_code(FILE, "/blob?key=")
+    web.pages = {FILE: moved(link), f"/show/{CANARY}": moved(link), link: f"mine {CANARY}"}
+    logged_in = [sent_to(link), sent_to(link, f"/show/{CANARY}"), get(link, COOKIE)]
+    report = check(web, logged_in)
+    assert set(verdicts(report).values()) == {Verdict.CONFIRMED}
+    # With only the login, someone gets the link. Then everyone who has it can still open it.
+    web.pages |= {FILE: moved(link, "/login"), f"/show/{CANARY}": moved(link, "/login")}
+    web.pages["/login"] = "log in"
+    assert verdicts(check(web, logged_in))[link] == Verdict.CONFIRMED
+
+
+def test_a_list_that_an_address_with_our_name_leads_to_stays_confirmed(web):
+    web.pages["/notes"] = f"<li>{CANARY}</li>"
+    web.default = moved("/notes")  # also for every other name
+    logged_in = [sent_to("/notes", f"/add?name={CANARY}"), get("/notes", COOKIE)]
+    assert verdicts(check(web, logged_in))["/notes"] == Verdict.CONFIRMED
+
+
+def test_we_never_send_a_credential_or_log_out_to_compare_an_address(web):
+    web.default = past_the_same_login(lambda wanted: f"<p>Log in to open {wanted}</p>")
+    pages = [sent_to("/a", f"/files/{CANARY}?x=t0k3n-0f-al1ce")]
+    pages += [sent_to("/b", f"/logout?next={CANARY}")]
+    pages += [replace(sent_to("/c", f"/post/{CANARY}"), method="POST")]
+    web.pages = dict.fromkeys(["/a", "/b", "/c"], f"mine {CANARY}")
+    logged_in = [*pages, *(get(path, COOKIE) for path in web.pages)]
+    check(web, logged_in, passwords={"t0k3n-0f-al1ce"})
+    alone = [path for path, headers in web.seen if "cookie" not in headers]
+    assert any(path.startswith("/files/unlatched-") for path in alone)
+    assert not [path for path in alone if "t0k3n" in path or "logout" in path or "post" in path]
+
+
 # --- An error in the middle -------------------------------------------------
 
 
