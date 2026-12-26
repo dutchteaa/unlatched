@@ -770,18 +770,39 @@ def python(code):
 
 
 SERVE = "import http.server as h; h.test(h.SimpleHTTPRequestHandler, port=80)"
-NEEDS_DB = "import socket; socket.create_connection(('db', 80), 2); "
+NEEDS_DB = """
+import contextlib, socket
+database = None
+while not database:  # only stop for an answer, so the database can count how often that was
+    with contextlib.suppress(OSError):
+        database = socket.create_connection(("db", 80), 2)
+database.send(b"NAME")
+assert database.recv(9)
+"""
+# It is ready after `web` stopped 6 times. After a fixed time, it could be ready before `web` even
+# started, on a busy computer. Docker waits longer after every stop, 3 seconds after the last one.
+# After only one stop, it is back before we look.
+DATABASE = """
+import socket
+server, visits = socket.create_server(("", 80)), 0
+while True:
+    visitor, _ = server.accept()
+    visits += visitor.recv(9) == b"web"
+    visitor.sendall(b"ready" if visits > 6 else b"")
+    visitor.close()
+"""
 
 
 @pytest.mark.docker
 def test_an_app_that_stops_until_its_database_is_ready_is_tested(compose_file):
-    web = {**python(NEEDS_DB + SERVE), "restart": "always", "expose": ["80"]}
+    web = NEEDS_DB.replace("NAME", "web") + SERVE
+    web = {**python(web), "restart": "always", "expose": ["80"]}
     # This part takes longer than the one that we open, and it is fine too.
-    worker = python("import time; time.sleep(2); " + NEEDS_DB + "time.sleep(600)")
+    worker = python("import time; time.sleep(2)" + NEEDS_DB + "time.sleep(600)")
     services = {
         "web": web,
         "worker": {**worker, "restart": "unless-stopped"},
-        "db": python("import time; time.sleep(3); " + SERVE),
+        "db": python(DATABASE),
     }
     person = FakePerson()
     report = run_app(compose_file(services), person, Options(manual=True, service="web"))
