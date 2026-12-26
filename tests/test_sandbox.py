@@ -389,7 +389,8 @@ def test_a_run_in_another_docker_is_not_removed(dockers):
         with pytest.raises(SandboxError, match="another Docker") as error:
             sandbox.cleanup(dockers.run_id)
         assert sandbox.leftover_runs() == [dockers.run_id]
-    # The recordings have sessions, so those go.
+    # The recordings have sessions, so those go, and we say so.
+    assert "recordings and other files" in str(error.value)
     assert not list(dockers.folder.rglob("*.jsonl"))
     assert dockers.things["first"]
     # If Docker is installed again, it has another ID. The message says how to go on then.
@@ -423,9 +424,10 @@ def test_docker_does_not_have_to_say_its_id_to_remove_a_run(dockers, answer):
 @pytest.mark.parametrize("answer", UNCLEAR)
 def test_an_empty_docker_that_does_not_say_its_id_can_be_another_one(dockers, answer):
     dockers.selected, dockers.id = "second", answer
-    with pytest.raises(SandboxError, match="Could not see"):
+    with pytest.raises(SandboxError, match="could not see") as error:
         sandbox.cleanup(dockers.run_id)
     assert sandbox.leftover_runs() == [dockers.run_id]
+    assert str(dockers.folder / "docker-id") in str(error.value)  # if Docker never says it
     dockers.selected, dockers.id = "first", None
     sandbox.cleanup(dockers.run_id)
     assert dockers.things["first"] == []

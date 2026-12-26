@@ -1126,10 +1126,10 @@ def _is_selected(home: str, run_id: str) -> bool:
     now = _docker_id() if home else ""
     if home and now and home != now:
         raise SandboxError(
-            f"Run {run_id} is in another Docker than the one that is selected now, so it was not "
-            "removed. Select that Docker again with `docker context use` or DOCKER_HOST, and run "
-            f"`unlatched clean {run_id}`. If that Docker is gone or was installed again, first "
-            f"delete {_docker_file(run_id)}"
+            f"Only the recordings and other files of run {run_id} were removed, and not its "
+            "sandbox, because another Docker is selected now. Select the right one again with "
+            f"`docker context use` or DOCKER_HOST, and run `unlatched clean {run_id}`. If that "
+            f"Docker is gone or was installed again, delete {_docker_file(run_id)} first."
         )
     return home == now
 
@@ -1196,8 +1196,9 @@ def _remove_docker_objects(run_id: str) -> None:
             # Nothing is left, or this is another Docker.
             if not _is_selected(home, run_id) and not seen:
                 raise SandboxError(
-                    f"Could not see if run {run_id} is in this Docker, because Docker did not say "
-                    "its ID. Try it again."
+                    f"Found no sandbox of run {run_id}, but could not see if this is the Docker "
+                    f"where it was. Try `unlatched clean {run_id}` again. If this keeps happening "
+                    f"and you use only one Docker, delete {_docker_file(run_id)} first."
                 )
             return
         time.sleep(0.3)
