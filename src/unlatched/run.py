@@ -122,7 +122,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         "run_id": run_id,
         "run_dir": sandbox.run_dir(run_id),
         "test_env": parsed.test_env,
-        "built": parsed.built,
+        "built": {**sandbox.own_images(parsed.project), **parsed.built},
     }
     preview = build_sandbox(parsed.project, **settings)
     addresses = find_real_addresses(parsed.project, public)

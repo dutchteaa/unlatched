@@ -344,8 +344,11 @@ def image_digest(image: str) -> str:
 
 
 def was_downloaded(image: str) -> bool:
-    """Tell if this image is from a registry. Newer versions of Docker can't always tell."""
-    return bool(json.loads(docker("image", "inspect", image))[0].get("RepoDigests"))
+    """Tell if this image is from a registry. Some versions of Docker can't always tell."""
+    found = json.loads(docker("image", "inspect", image))[0]
+    # Since Docker keeps images in containerd, one that was built here can have a digest too.
+    built_here = (found.get("Identity") or {}).get("Build")
+    return bool(found.get("RepoDigests")) and not built_here
 
 
 # --- Reading the compose file -----------------------------------------------
@@ -445,6 +448,21 @@ def _local_image(name: str) -> tuple[str, str] | None:
     if not image_id.startswith("sha256:"):
         return None
     return image_id, (found.get("Created") or "")[:10]
+
+
+def own_images(project: dict) -> dict[str, BuiltImage]:
+    """Return which services use an image that the user built, as far as Docker can tell.
+
+    The maker of a compose file can guess its name, and the user's own settings can be in it.
+    """
+    found = {}
+    for name, service in project["services"].items():
+        image = service["image"]
+        if image.startswith("-") or not has_image(image) or was_downloaded(image):
+            continue
+        if local := _local_image(image):
+            found[name] = BuiltImage(image, local[1])
+    return found
 
 
 def _resolve_built_images(project: dict, path: Path) -> dict[str, BuiltImage]:

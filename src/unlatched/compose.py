@@ -108,9 +108,9 @@ class RealAddress:
 
 @dataclass(frozen=True)
 class BuiltImage:
-    """A local image that the user built for a service without an `image:` line."""
+    """A local image that the user built."""
 
-    name: str  # `<project>-<service>`, for the report
+    name: str  # for the report. Without an `image:` line, it is `<project>-<service>`
     date: str  # YYYY-MM-DD, when it was built
 
 
@@ -312,7 +312,7 @@ def build_sandbox(
 
     `test_env` holds the values from the user's `--env-file`, as Compose wrote them.
     `replacements` maps (service, variable) to what the user typed.
-    `built` maps services without an `image:` line to the local image the user built.
+    `built` maps services to the local image that the user built.
     """
     labels = {LABEL: run_id}
     sandbox = Sandbox(
@@ -445,31 +445,30 @@ def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> 
         changes.append(Change(name, "container_name", "kept as a hostname only"))
     if set(service.get("networks") or {}) - {"default"}:
         changes.append(Change(name, "networks", "replaced by one isolated network"))
-    if service.get("build"):
-        if built is not None:
-            when = f" on {built.date}" if built.date else ""
-            changes.append(
-                Change(
-                    name,
-                    "build",
-                    f"uses the image `{built.name}` that you built{when}. Everything that your "
-                    "Dockerfile copied or set is in it, so maybe also your .env. Build it again "
-                    "if you changed something",
-                )
+    if built is not None:
+        when = f" on {built.date}" if built.date else ""
+        changes.append(
+            Change(
+                name,
+                "build" if service.get("build") else "image",
+                f"uses the image `{built.name}` that you built{when}. Everything that your "
+                "Dockerfile copied or set is in it, so maybe also your .env. Build it again "
+                "if you changed something",
             )
-        else:
-            # Many projects publish their image and also keep `build:` in the same file, so we
-            # don't refuse. Warn clearly in case the name is only meant for a local build.
-            changes.append(
-                Change(
-                    name,
-                    "build",
-                    f"not built; downloads `{service['image']}` if it is not on this computer "
-                    "yet. If you build it yourself, run `docker compose build` first so Docker "
-                    "doesn't download someone else's image with that name",
-                    warning=True,
-                )
+        )
+    elif service.get("build"):
+        # Many projects publish their image and also keep `build:` in the same file, so we
+        # don't refuse. Warn clearly in case the name is only meant for a local build.
+        changes.append(
+            Change(
+                name,
+                "build",
+                f"not built; downloads `{service['image']}` if it is not on this computer "
+                "yet. If you build it yourself, run `docker compose build` first so Docker "
+                "doesn't download someone else's image with that name",
+                warning=True,
             )
+        )
     for limit in service.get("ulimits") or {}:
         if limit not in COPIED_ULIMITS:
             changes.append(Change(name, f"ulimits.{limit}", "removed", host_power=True))

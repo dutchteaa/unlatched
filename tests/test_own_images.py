@@ -103,6 +103,43 @@ def test_a_service_with_only_build_uses_the_local_image_id(tmp_path, monkeypatch
     assert ".env" in build_change.what
 
 
+BUILT_HERE = {"Identity": {"Build": [{"Ref": "x"}]}}
+
+
+@pytest.mark.parametrize("more", [{}, {"build": "."}])
+@pytest.mark.parametrize(
+    ("found", "own"),
+    [
+        ({"RepoDigests": []}, True),
+        ({"RepoDigests": ["wiki-web@sha256:1"], **BUILT_HERE}, True),
+        ({"RepoDigests": ["wiki-web@sha256:1"], "Identity": {"Pull": [{}]}}, False),
+        # Some versions of Docker give each image a digest, and don't tell where it is from.
+        ({"RepoDigests": ["wiki-web@sha256:1"]}, False),
+    ],
+)
+def test_an_image_line_with_the_name_of_an_own_image_gets_the_same_warning(
+    tmp_path, monkeypatch, found, own, more
+):
+    # The maker of a compose file can guess this name: it is the folder and the service.
+    path = compose_file(tmp_path, "myapp")
+    project = {"services": {"web": {"image": "wiki-web", **more}, "db": {"image": "postgres"}}}
+    images = {"wiki-web": {"Id": WEB_ID, "Created": "2026-12-24T10:20:30Z", **found}}
+    fake_docker(monkeypatch, project=project, local_images=images, home=tmp_path)
+    person = FakePerson(agree=False)
+    with pytest.raises(KeyboardInterrupt):
+        run_app(path, person)
+    assert ("the image `wiki-web` that you built on 2026-12-24" in person.screen) == own
+    assert ("maybe also your .env" in person.screen) == own
+    assert ("image: wiki-web, downloaded if it is not" in person.screen) != own
+    assert "image: postgres, downloaded if it is not" in person.screen
+
+
+def test_an_image_that_looks_like_an_option_is_not_given_to_docker(tmp_path, monkeypatch):
+    calls = fake_docker(monkeypatch, project={})
+    assert sandbox.own_images({"services": {"web": {"image": "--help"}}}) == {}
+    assert not any("--help" in args for args in calls)
+
+
 def test_a_docker_error_while_checking_the_image_is_not_called_missing(tmp_path, monkeypatch):
     path = compose_file(tmp_path, "myapp")
     project = {"name": "myapp", "services": {"web": {"build": {"context": str(path.parent)}}}}
