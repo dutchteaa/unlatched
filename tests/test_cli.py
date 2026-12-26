@@ -640,6 +640,32 @@ def test_a_failed_start_shows_logs_and_a_cause_and_cleans_up(compose_file, state
 
 
 @pytest.mark.docker
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_failed_start_does_not_blame_the_log_of_a_part_that_works(compose_file, code):
+    # Without the main part there is no app, also if it stopped without an error.
+    path = compose_file(
+        {
+            "web": {
+                "image": "python:3-alpine",
+                "command": ["sh", "-c", f"sleep 2; echo no database yet; exit {code}"],
+                "volumes": ["./data:/data"],
+                "expose": ["80"],
+            },
+            "db": {
+                "image": "python:3-alpine",
+                "command": ["sh", "-c", "echo locale: not found; sleep 600"],
+            },
+        }
+    )
+    person = FakePerson()
+    with pytest.raises(sandbox.SandboxError, match="`web` stopped"):
+        run_app(path, person, Options(manual=True, service="web"))
+    said = person.screen.partition("The last messages from the app:")[2]
+    assert "no database yet" in said and "locale: not found" in said
+    assert "Likely cause" not in said
+
+
+@pytest.mark.docker
 def test_a_part_that_stops_is_in_the_report_with_its_logs(compose_file):
     path = compose_file(
         {

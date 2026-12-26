@@ -964,10 +964,11 @@ def _states(run_id: str, service: str) -> list[str]:
     ).split()
 
 
-def crashed_services(run_id: str) -> list[str]:
+def crashed_services(run_id: str, main: str = "") -> list[str]:
     """List the parts of the app that stopped with an error.
 
-    Without an error it is normal: some parts only prepare something, such as the database.
+    Without an error it is normal: some parts only prepare something, such as the database. Only the
+    `main` part, that we open, may never stop.
     """
     containers = docker(
         *("ps", "--all", "--quiet", "--filter", f"label={LABEL}={run_id}"),
@@ -977,9 +978,10 @@ def crashed_services(run_id: str) -> list[str]:
     if not containers:
         return []
     services = {
-        container["Config"]["Labels"]["com.docker.compose.service"]
+        name
         for container in json.loads(docker("inspect", *containers))
-        if container["State"]["ExitCode"] != 0
+        if (name := container["Config"]["Labels"]["com.docker.compose.service"]) == main
+        or container["State"]["ExitCode"] != 0
     }
     return sorted(services - {PROXY_SERVICE, DNS_SERVICE})
 

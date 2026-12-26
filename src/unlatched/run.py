@@ -184,6 +184,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
                 blank_variables=parsed.blank_variables,
                 has_values=bool(options.env_file),
                 error=str(error),
+                stopped=sandbox.crashed_services(run_id, entry[0]),
             )
             raise
         logins = [
@@ -1225,9 +1226,18 @@ def _explain_failure(
     blank_variables: Iterable[str] = (),
     has_values: bool = False,  # the user gave test values
     error: str = "",  # what Docker said
+    stopped: Iterable[str] = (),  # the parts that stopped, if we know that
 ) -> None:
     logs = sandbox.app_logs(run_id, only=only)
     person.show(f"\nThe last messages from the app:\n{logs}")
+    fits, cause = sandbox.causes_in_log(logs, changes), sandbox.likely_cause(logs, changes)
+    if stopped := only or list(stopped):
+        # Another part can have a harmless "not found" in its log. And if this log doesn't say what
+        # is wrong, only the power that we took away is still a good guess.
+        logs = sandbox.app_logs(run_id, only=stopped)
+        own = [c for c in changes if c.service in stopped]
+        fits = sandbox.causes_in_log(logs, own)
+        cause = next(iter([*fits, *(c for c in own if c.host_power)]), None)
     blank = list(blank_variables)
     # Names such as DEBUG and HOST are normal words in a log, so the line has to say what is wrong.
     wrong = re.compile(
@@ -1242,22 +1252,26 @@ def _explain_failure(
         person.show(f"\nLikely cause: {mount.service}  {mount.key}: {mount.what}")
         person.show("The app has a file there, and Docker can't put our empty folder in its place.")
         person.show("Try it with a copy of your compose file without this mount.")
-    elif named and not sandbox.causes_in_log(logs, changes):
+    elif named and not fits:
         person.show(
             f"\nLikely cause: variables without a value ({', '.join(named)}). "
             "Pass test values with --env-file."
         )
-    elif cause := sandbox.likely_cause(logs, changes):
+    elif cause:
         person.show(f"\nLikely cause: {cause.service}  {cause.key}: {cause.what}")
         if env_file:
             also = "" if cause.key == "env_file" else " also"
             person.show(f"The app{also} did not get the values of its env_file.")
             person.show(sandbox.HOW_TO_GIVE_VALUES)
-    elif blank:
-        person.show(
-            f"\nThese variables have no value: {', '.join(blank)}. "
-            "If the app needs them, pass test values with --env-file."
-        )
+    else:
+        if blank:
+            person.show(
+                f"\nThese variables have no value: {', '.join(blank)}. "
+                "If the app needs them, pass test values with --env-file."
+            )
+        if env_file:
+            person.show("\nThe app did not get the values of its env_file.")
+            person.show(sandbox.HOW_TO_GIVE_VALUES)
 
 
 def _show_tunnel(person: Person, port: int) -> None:

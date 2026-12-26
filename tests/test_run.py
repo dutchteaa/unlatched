@@ -62,6 +62,7 @@ def docker_calls(monkeypatch, tmp_path):
     monkeypatch.setattr(sandbox, "let_people_in", lambda *args: True)
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "a log")
     monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [])
+    monkeypatch.setattr(sandbox, "crashed_services", lambda *args: [])
     monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
     monkeypatch.setattr(run, "ignore_signals", lambda: None)
     monkeypatch.setattr(run, "Parts", lambda *args, **_: parts("localhost:3000"))
@@ -661,6 +662,74 @@ def test_an_env_file_is_named_next_to_another_likely_cause(monkeypatch):
     run._explain_failure(person, "0123456789ab", changes)
     after = person.screen.split("Likely cause: db  volumes")[1]
     assert "env_file" in after and "--env-file" in after
+
+
+def stopped_with(monkeypatch, logs, changes, stopped, **values):
+    """Return what we say if these parts stopped. The logs are for each service."""
+    from unlatched.compose import Change
+
+    def app_logs(run_id, only=None):
+        return "\n".join(text for name, text in logs.items() if only is None or name in only)
+
+    monkeypatch.setattr(sandbox, "app_logs", app_logs)
+    person = FakePerson()
+    changes = [Change(*change[:3], warning=True, host_power=len(change) > 3) for change in changes]
+    run._explain_failure(person, "0123456789ab", changes, stopped=stopped, **values)
+    return person.screen
+
+
+WEB_VOLUME = ("web", "volumes", "/srv/web is not mounted (it does not exist), /data starts empty")
+DB_VOLUME = ("db", "volumes", "/srv/db is not mounted (it does not exist), /db starts empty")
+WEB_SOCKET = ("web", "volumes", "/var/run/docker.sock is removed", "power")
+
+
+def test_only_the_log_of_the_part_that_stopped_tells_the_cause(monkeypatch):
+    # Many databases write a harmless "not found" at every start.
+    logs = {"web": "the database does not answer yet", "db": "locale: not found"}
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME, DB_VOLUME], ["web"])
+    assert "Likely cause" not in screen
+    # But we still show both, because a person can see more in them than we do.
+    assert "does not answer yet" in screen and "locale: not found" in screen
+    # The same words from the part that stopped do count, and only for its own settings.
+    logs["web"] = "/data/settings.json: not found"
+    screen = stopped_with(monkeypatch, logs, [DB_VOLUME, WEB_VOLUME], ["web"])
+    assert "Likely cause: web  volumes: /srv/web" in screen
+    # If nothing stopped, any log can have the reason.
+    logs["web"] = "waiting"
+    screen = stopped_with(monkeypatch, logs, [DB_VOLUME, WEB_VOLUME], [])
+    assert "Likely cause: db  volumes: /srv/db" in screen
+
+
+def test_a_power_that_we_took_from_the_part_that_stopped_is_still_named(monkeypatch):
+    logs = {"web": "cannot connect to the daemon", "db": "ready"}
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME, WEB_SOCKET], ["web"])
+    assert "Likely cause: web  volumes: /var/run/docker.sock" in screen
+    assert "Likely cause" not in stopped_with(monkeypatch, logs, [WEB_SOCKET], ["db"])
+
+
+def test_missing_values_are_still_named_if_the_log_does_not_say_why(monkeypatch):
+    logs, env_file = {"web": "stopping"}, ("db", "env_file", "not read: .env")
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME, env_file], ["web"])
+    assert "Likely cause" not in screen
+    assert "did not get the values of its env_file" in screen and "--env-file" in screen
+    screen = stopped_with(monkeypatch, logs, [env_file], ["web"], has_values=True)
+    assert "env_file" not in screen
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME], ["web"], blank_variables=["TZ"])
+    assert "These variables have no value: TZ." in screen
+    # A setting of another part doesn't hide what this log says.
+    logs["web"] = "API_SECRET must be set, no default found: not found"
+    screen = stopped_with(monkeypatch, logs, [DB_VOLUME], ["web"], blank_variables=["API_SECRET"])
+    assert "Likely cause: variables without a value (API_SECRET)" in screen
+
+
+def test_a_failed_start_tells_which_part_stopped(docker_calls, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sandbox, "start", fails)
+    monkeypatch.setattr(sandbox, "crashed_services", lambda run_id, main="": ["db", main])
+    monkeypatch.setattr(run, "_explain_failure", lambda *args, **kw: seen.append(kw["stopped"]))
+    with pytest.raises(SandboxError):
+        run_app(TINY, FakePerson(interactive=False))
+    assert seen == [["db", "web"]]
 
 
 def test_the_port_to_choose_is_the_one_inside_the_container():
