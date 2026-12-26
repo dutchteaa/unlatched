@@ -861,6 +861,58 @@ def test_a_page_that_only_sends_us_on_with_a_login_is_not_followed(web):
 LOST = (502, {"Server": "mitmproxy 1.0"}, "server closed connection")  # the proxy got no answer
 
 
+def past_the_same_login(answer):
+    """With or without a login, a file is first sent to `/sso`. Only there, a visitor has to stop.
+
+    `answer` is what a visitor gets there. It gets the address of the file.
+    """
+
+    def everywhere(request):
+        if not request.path.startswith("/sso"):
+            return ask_for_a_login(request)
+        if "session=s1" in request.headers.get("Cookie", ""):
+            return f"mine {CANARY}"
+        return answer(base64.urlsafe_b64decode(request.path.partition("=")[2]).decode())
+
+    return everywhere
+
+
+def test_a_login_page_that_everyone_passes_is_not_a_leak(web):
+    # Its own address only has the name of our file in code, but the page can read that.
+    web.default = past_the_same_login(lambda wanted: f"<p>Log in to open {wanted}</p>")
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.PROTECTED}
+
+
+@pytest.mark.parametrize(
+    "made_up",
+    [
+        (404, {}, "no such file"),
+        moved("/sign-in"),
+        "<p>There is no such file</p>",
+        None,  # every name leads to the same list, and our file is in it
+    ],
+)
+def test_a_leak_behind_a_redirect_with_our_name_stays_confirmed(web, made_up):
+    times = iter(range(10, 60))
+
+    def answer(wanted):
+        if CANARY in wanted or made_up is None:
+            return f"<li>{CANARY}</li><p>12:30:{next(times)}</p>"
+        return made_up(SimpleNamespace(headers={})) if callable(made_up) else made_up
+
+    web.default = past_the_same_login(answer)
+    web.pages["/sign-in"] = "log in"
+    report = check(web, [get(FILE, COOKIE)])
+    assert verdicts(report) == {FILE: Verdict.CONFIRMED}
+    assert report.results[0].redirected
+
+
+@pytest.mark.parametrize("lost", [LOST, (429, {}, "")])
+def test_a_lost_answer_for_a_made_up_name_behind_a_redirect_is_not_a_verdict(web, lost):
+    web.default = past_the_same_login(lambda wanted: f"mine {wanted}" if CANARY in wanted else lost)
+    assert verdicts(check(web, [get(FILE, COOKIE)])) == {FILE: Verdict.SKIPPED}
+
+
 @pytest.mark.parametrize("answer", [(503, {}, "busy"), (429, {}, ""), LOST])
 def test_an_error_behind_a_redirect_does_not_make_it_protected(web, answer):
     web.pages = {"/a/1": moved("/blob/1"), "/blob/1": answer}

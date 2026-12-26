@@ -673,7 +673,11 @@ def check_logged_out(
                         if says_nothing(end):
                             anonymous = None
                         elif end.ok:
-                            shown = _shows_canary(replayer, end.path, headers, end, canary)
+                            # A page can repeat the address where we started, also if its own
+                            # address only has that one in code.
+                            named = canary in unquote(path)
+                            start, stops = (path, leave) if named else (end.path, None)
+                            shown = _shows_canary(replayer, start, headers, end, canary, stops)
                             anonymous = {True: end, False: anonymous, None: None}[shown]
                             redirected = bool(shown)
                     if anonymous and contains(anonymous, canary) and canary in unquote(path):
@@ -841,16 +845,27 @@ def _unique_pages(exchanges: list[Exchange], skipped: Counter) -> list[Exchange]
 
 
 def _echoes(
-    replayer: Replayer, path: str, headers: list, answer: Answer, canary: str
+    replayer: Replayer,
+    path: str,
+    headers: list,
+    answer: Answer,
+    canary: str,
+    leave: tuple | None = None,
 ) -> list[Answer] | None:
     """Request the same address with made-up names, to see if the app just repeats the name.
 
-    `answer` is what the app says to the real one. Return None if we can't compare it.
+    `answer` is what the app says to the real one. If that is the page behind a redirect, `leave`
+    says where `_follow` stops, and we go to the page behind these too. Return None if we can't
+    compare it.
     """
+
+    def ask(address: str) -> Answer | None:
+        found = replayer.get(address, headers)
+        return _follow(replayer, found, headers, *leave) if leave else found
 
     def made_up() -> Answer | None:
         name = f"unlatched-{secrets.token_hex(4)}"
-        return replayer.get(re.sub(re.escape(canary), name, path), headers)
+        return ask(re.sub(re.escape(canary), name, path))
 
     echoes = [made_up(), made_up()]
     if any(echo is None or echo.status == 429 or echo.unreadable for echo in echoes):
@@ -860,7 +875,7 @@ def _echoes(
     if echoes[0].status >= 500 and echoes[0].status != answer.status:
         # Some apps always break on a name that they don't have. That is a real difference, but only
         # if the page itself works in between. Otherwise the app was broken for a moment.
-        again = replayer.get(path, headers)
+        again = ask(path)
         works = again and again.status == answer.status and contains(again, canary)
         last = made_up() if works else None
         if last is None or last.status < 500:
@@ -904,20 +919,29 @@ def _follow(
 
 
 def _shows_canary(
-    replayer: Replayer, path: str, headers: list, answer: Answer | None, canary: str
+    replayer: Replayer,
+    path: str,
+    headers: list,
+    answer: Answer | None,
+    canary: str,
+    leave: tuple | None = None,
 ) -> bool | None:
     """Tell if our text is in this answer, and not only because it repeats the address.
 
-    Return None if this answer says nothing. That is not the same as a page that is closed.
+    With `leave`, this is the page behind a redirect of `path`, see `_echoes`. Return None if this
+    answer says nothing. That is not the same as a page that is closed.
     """
     if answer is None or answer.status == 429:
         return None
     if contains(answer, canary):
         if canary not in unquote(path):
             return True
-        echoes = _echoes(replayer, path, headers, answer, canary)
+        echoes = _echoes(replayer, path, headers, answer, canary, leave)
         if echoes is None:
             return None
+        # Every name can lead to the same list. If our text is there, nobody repeated it.
+        if leave and any(contains(echo, canary) for echo in echoes):
+            return True
         if not same_page(answer, echoes, also_ignore=[canary]):
             return True
     if answer.unreadable:
