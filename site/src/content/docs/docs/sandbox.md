@@ -43,7 +43,7 @@ With [`--manual`](../options/#--manual), your own browser can still reach the in
 
 Every container also gets wide limits for memory, processes and logs, to limit what one container can use (an app with many parts can still use a lot). If your computer runs out of memory, Linux stops the sandbox first. Starting the containers stops after 15 minutes, and testing stops after one hour (time waiting for you in your own browser doesn't count).
 
-While waiting for the app to start, unlatched waits up to 45 seconds if the app answers with a `500` error (for example while a database is still starting) with a start page that keeps reloading itself, or with one that only has a message on it, such as "Starting, please wait". It tells you while it waits. If a part stops with an error and your compose file has `restart` for it, Docker starts it again, because some apps stop until their database is ready.
+While waiting for the app to start, unlatched waits up to 45 seconds if the app answers with a `500` error (for example while a database is still starting), with a start page that keeps reloading itself, or with one that only has a message on it, such as "Starting, please wait". It tells you while it waits. If a part stops with an error and your compose file has `restart` for it, Docker starts it again, because some apps stop until their database is ready.
 
 ## What is removed afterwards
 
