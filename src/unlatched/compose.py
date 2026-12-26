@@ -316,12 +316,14 @@ def build_sandbox(
     test_env: dict[str, str] | None = None,
     replacements: dict[tuple[str, str], str] | None = None,
     built: dict[str, BuiltImage] | None = None,
+    home: str = "",
 ) -> Sandbox:
     """Build a new compose file from the keys we allow, and list everything that changed.
 
     `test_env` holds the values from the user's `--env-file`, as Compose wrote them.
     `replacements` maps (service, variable) to what the user typed.
     `built` maps services to the local image that the user built.
+    `home` is the folder that Compose used for `~`. The user has to see what they wrote themselves.
     """
     labels = {LABEL: run_id}
     sandbox = Sandbox(
@@ -377,6 +379,8 @@ def build_sandbox(
         service["labels"] = labels
         sandbox.compose["services"][name] = service
         sandbox.changes += _dropped_keys(name, original, built_images.get(name))
+    if home:
+        sandbox.changes = [replace(c, what=c.what.replace(home, "~")) for c in sandbox.changes]
     # These texts come from the file, so they can hold anything. Each one stays on its own line.
     sandbox.changes = [
         replace(c, service=one_line(c.service), key=one_line(c.key), what=one_line(c.what))

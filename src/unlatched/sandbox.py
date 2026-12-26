@@ -380,6 +380,7 @@ class Parsed:
     test_env: dict[str, str] = field(default_factory=dict)
     blank_variables: list[str] = field(default_factory=list)
     built: dict[str, BuiltImage] = field(default_factory=dict)
+    home: str = ""  # what `~` was for Compose: a folder of ours, that is gone again
 
 
 def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
@@ -463,7 +464,7 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
         used = [Path(p) for paths in env_file_paths(project).values() for p in paths]
         _refuse_real_env_file(env_file, used)
     built = _resolve_built_images(project, path)
-    return Parsed(project, test_env, blank, built)
+    return Parsed(project, test_env, blank, built, env["HOME"])
 
 
 def _local_image(name: str) -> tuple[str, str] | None:

@@ -789,6 +789,20 @@ def test_the_user_chooses_when_the_entry_is_unclear(compose_file):
 # --- Cut short --------------------------------------------------------------
 
 
+@pytest.mark.docker
+def test_a_folder_in_the_home_folder_is_shown_as_the_user_wrote_it(compose_file):
+    # Compose gets a home folder of ours, and nobody knows that one.
+    volumes = ["~/.app:/data", "${HOME}/other:/other", "/srv/app:/srv"]
+    path = compose_file({"web": {"image": "a", "volumes": volumes}})
+    person = FakePerson(agree=False)
+    with pytest.raises(KeyboardInterrupt):
+        run_app(path, person)
+    assert "volumes: ~/.app is not mounted (it is outside the compose folder)" in person.screen
+    assert "volumes: ~/other is not mounted" in person.screen
+    assert "volumes: /srv/app is not mounted" in person.screen
+    assert "/unlatched-" not in person.screen
+
+
 def launch(state_dir, path=TINY):
     """Start the real command, with answers for its questions, and wait for the run folder."""
     process = subprocess.Popen(

@@ -132,6 +132,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         "run_dir": sandbox.run_dir(run_id),
         "test_env": parsed.test_env,
         "built": {**sandbox.own_images(parsed.project), **parsed.built},
+        "home": parsed.home,
     }
     preview = build_sandbox(parsed.project, **settings)
     if compose_file.is_symlink() or compose_file.absolute().parent.is_symlink():
