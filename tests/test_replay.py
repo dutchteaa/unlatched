@@ -714,6 +714,24 @@ def test_a_listing_with_the_name_the_app_gave_our_file_is_confirmed(web):
     assert found == {"/media/": Verdict.CONFIRMED}
 
 
+def test_a_list_with_our_file_is_confirmed_in_every_format(web):
+    file = f"/media/{CANARY}.txt"
+    web.pages["/media/"] = f'["a.txt", "{CANARY}.txt"]'
+    assert folders(web, file) == {"/media/": Verdict.CONFIRMED}
+    # Our text alone can be on every page, and then this is not about a list.
+    web.pages["/media/"] = f"<h1>{CANARY}</h1>"
+    assert folders(web, file) == {}
+
+
+def test_a_folder_page_with_our_file_is_not_always_a_list(web):
+    # Check 1 already looks at what the browser opened.
+    web.pages["/album/"] = f"<img src={CANARY}.png>"
+    assert folders(web, "/album/", f"/album/{CANARY}.png") == {}
+    # This only repeats the address.
+    web.default = lambda request: f"no page {request.path}"
+    assert folders(web, f"/thumbs/{CANARY}.png/small.png") == {}
+
+
 def test_any_other_listing_needs_review(web):
     web.pages["/static/"] = listing("a.css")
     assert folders(web, "/static/a.css?v=1") == {"/static/": Verdict.REVIEW}

@@ -901,10 +901,14 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
                 if e.method == "GET" and "." in e.path.partition("?")[0].rpartition("/")[2]
             ]
             # The app may have given our file another name. It is still ours if it has the canary.
-            names = [canary]
+            names, uploads = [canary], []
             for file in files:
+                name = unquote(file.path.partition("?")[0].rpartition("/")[2])
                 if file.canary_received:
-                    names.append(unquote(file.path.partition("?")[0].rpartition("/")[2]))
+                    names.append(name)
+                if canary in name:
+                    uploads.append(name)
+            opened = {e.path.partition("?")[0] for e in exchanges}
             folders = {folder: file for file in files for folder in _folders_above(file.path)}
             in_order = sorted(folders.items(), key=lambda item: item[0])
             for folder, file in replayer.limit.each(in_order):
@@ -914,7 +918,11 @@ def check_listings(replayer: Replayer, recorded: Recorded, *, canary: str) -> Li
                 if answer.unreadable and answer.ok:  # an error is closed, also if it is packed
                     replayer.limit.missed(UNREADABLE)
                     continue
-                if not is_listing(answer):
+                # There are more kinds of lists than we know. The name of our file is proof enough,
+                # but leave a page that the browser opened itself to check 1.
+                skip = folder in opened or canary in unquote(folder)
+                has_upload = answer.ok and any(contains(answer, name) for name in uploads)
+                if not is_listing(answer) and (skip or not has_upload):
                     check.closed.append(folder)
                     continue
                 ours = next((name for name in names if contains(answer, name)), None)
