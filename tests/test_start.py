@@ -371,6 +371,20 @@ def test_nothing_in_the_sandbox_is_mounted_from_the_users_folder(tiny):
             assert not mount["Source"].startswith(str(TINY.parent))
 
 
+def test_a_file_that_we_leave_out_is_the_one_of_the_image(run_id, tmp_path):
+    # An empty volume is a folder. Docker refuses to put that in the place of a file.
+    (tmp_path / ".env").write_text("SECRET=from-the-user")
+    path = tmp_path / "docker-compose.yml"
+    service = {
+        "image": "python:3-alpine",
+        "command": ["python3", "-m", "http.server", "8000", "--directory", "/etc"],
+        "volumes": ["./.env:/etc/alpine-release:ro"],
+    }
+    path.write_text(json.dumps({"services": {"web": service, "job": service}}))
+    url = start(run_id, path)
+    assert re.fullmatch(r"\d+\.\d+\S*\n", httpx.get(f"{url}/alpine-release").text)
+
+
 # --- Apps that don't start --------------------------------------------------
 
 

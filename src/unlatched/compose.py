@@ -78,7 +78,7 @@ HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file", "b
 # These have logins or keys in them. The same goes for `.docker/config.json`.
 PRIVATE_NAMES = {".ssh", ".gnupg", ".aws", ".kube", ".git", ".netrc", ".pgpass", ".npmrc"}
 PRIVATE_NAMES |= {".pypirc", ".git-credentials"}
-# Always a file, and an empty volume is a folder. Docker refuses to put that in the place of a file.
+# Always a file in an image, also if this computer doesn't have it. So never an empty volume.
 TIME_ZONE = ("/etc/localtime", "/etc/timezone")
 HOST_POWER_KEYS = ("privileged", "cap_add", "devices", "device_cgroup_rules", "use_api_socket")
 HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
@@ -532,8 +532,14 @@ class _Mounts:
                 what = f"{_unescape(target)} is left out, so the app can use another time zone"
                 self._note(service, "volumes", what)
                 return None
-            what = f"{source} is not mounted ({problem}), {_unescape(target)} starts empty"
-            self._note(service, "volumes", what, warning=True)
+            what = f"{source} is not mounted ({problem}), {_unescape(target)}"
+            # An empty volume is a folder, and Docker can't put that in the place of a file. This
+            # only looks at what it is and never opens it. If we can't see that, it is False.
+            if os.path.isfile(source):
+                what += " is the one from the image, if there is one"
+                self._note(service, "volumes", what, warning=True)
+                return None
+            self._note(service, "volumes", f"{what} starts empty", warning=True)
         else:
             what = f"{source or 'the volume'} at {_unescape(target)} is replaced by a new empty one"
             self._note(service, "volumes", what)
