@@ -15,7 +15,7 @@
 - An app can't fill the memory of your computer anymore with a very long address or by breaking into the automatic browser, and neither can a strange compose file. If your computer runs out of memory, Linux stops the sandbox first.
 - Only copies `ulimits` that give an app no power over your computer.
 - The proxy of the sandbox can't get answers from the internet anymore.
-- The app can't see the folders in your `PATH` anymore.
+- Your `PATH` isn't given to the app anymore, only the folder of `docker` and the normal ones of the system.
 - Commands in the advice are safe to paste, whatever the name of the image is.
 
 Some apps got "Nothing found" while something was open. unlatched now also finds:
