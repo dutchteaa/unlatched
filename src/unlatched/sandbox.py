@@ -1041,6 +1041,56 @@ def _restarts(run_id: str, service: str) -> int:
     return max((container["RestartCount"] for container in _inspect(*names)), default=0)
 
 
+def _parts(run_id: str) -> list[tuple[str, dict]]:
+    """Return what Docker knows about each container of the app, with the name of its service."""
+    found = _inspect(*(name for name, _ in app_containers(run_id)))
+    return [(c["Config"]["Labels"]["com.docker.compose.service"], c) for c in found]
+
+
+def _is_down(container: dict) -> bool:
+    return container["State"]["Status"] in ("exited", "dead", "restarting")
+
+
+def refused_services(run_id: str) -> list[str]:
+    """List the parts that Docker could not start, such as with a user that doesn't exist."""
+    return sorted({service for service, c in _parts(run_id) if c["State"].get("Error")})
+
+
+def gave_up_on(run_id: str, services: dict) -> list[str]:
+    """List the parts that stopped while another one waited until they work.
+
+    Then Compose gives up at the first stop, also if Docker starts that part again. Every version
+    says that in another way, so look at what Docker knows. `services` is from the compose file.
+    """
+    parts = dict(_parts(run_id))
+    waits = [
+        (needed, config["condition"])
+        for service, settings in services.items()
+        for needed, config in (settings.get("depends_on") or {}).items()
+        if config.get("required", True) and needed in parts
+        # This one never started, so something held it back.
+        if service in parts and parts[service]["State"]["Status"] == "created"
+    ]
+
+    def failed(service):
+        return _is_down(parts[service]) and parts[service]["State"]["ExitCode"]
+
+    # Then a part that stopped once, and is starting again, is not the reason.
+    if refused_services(run_id) or any(
+        condition == "service_completed_successfully" and failed(name) for name, condition in waits
+    ):
+        return []
+    return sorted(
+        {
+            name
+            for name, condition in waits
+            if condition == "service_healthy"
+            and (_is_down(parts[name]) or parts[name]["RestartCount"])
+            and (parts[name]["State"].get("Health") or {}).get("Status") != "healthy"
+        }
+    )
+
+
 def crashed_services(run_id: str, main: str = "", *needed: str) -> list[str]:
     """List the parts of the app that stopped with an error.
 
@@ -1049,11 +1099,9 @@ def crashed_services(run_id: str, main: str = "", *needed: str) -> list[str]:
     another part. Those may never stop, not even if Docker started them again.
     """
     crashed = set()
-    for container in _inspect(*(name for name, _ in app_containers(run_id))):
-        service = container["Config"]["Labels"]["com.docker.compose.service"]
-        state = container["State"]
-        stopped = state["Status"] in ("exited", "dead", "restarting")
-        if (stopped and state["ExitCode"] != 0) or (
+    for service, container in _parts(run_id):
+        stopped = _is_down(container)
+        if (stopped and container["State"]["ExitCode"] != 0) or (
             service in (main, *needed) and (stopped or container["RestartCount"])
         ):
             crashed.add(service)
@@ -1147,11 +1195,13 @@ def likely_cause(logs: str, changes: list[Change]) -> Change | None:
     return next(iter([*causes_in_log(logs, changes), *host_power, *warnings]), None)
 
 
-def refused_mount(error: str, changes: list[Change]) -> Change | None:
+def refused_mount(
+    error: str, changes: list[Change], refused_by: Container[str] = ()
+) -> Change | None:
     """Return the mount that Docker could not make, if its error names the place of one.
 
     We put a new volume there, and that is a folder. If the image has a file in that place, Docker
-    refuses to start the container.
+    refuses to start the container. `refused_by` has the parts that it refused.
     """
     found = re.search(r'to rootfs at \\*"([^"\\]+)', error)
     if not found:
@@ -1159,7 +1209,7 @@ def refused_mount(error: str, changes: list[Change]) -> Change | None:
     ends = (f", {found[1]} starts empty", f" at {found[1]} is replaced by a new empty one")
     mounts = [c for c in changes if c.key == "volumes" and c.what.endswith(ends)]
     # Two services can have a mount in the same place.
-    named = [c for c in mounts if re.search(rf"-{re.escape(c.service)}-\d+ Error", error)]
+    named = [c for c in mounts if c.service in refused_by]
     return next(iter([*named, *mounts]), None)
 
 

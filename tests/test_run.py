@@ -545,6 +545,7 @@ def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
     assert "These variables have no value" not in person.screen
 
 
+# Only some versions of Compose say in front of this which part it is about.
 DOCKER_ERROR = (
     "The app did not start:\n"
     " Container unlatched-0123456789ab-{service}-1 Error response from daemon:"
@@ -567,7 +568,7 @@ def refused(service, place, monkeypatch, logs="database: no such file"):
     person = FakePerson()
     changes = [Change(*change, warning=True) for change in MOUNTS]
     error = DOCKER_ERROR.format(service=service, place=place)
-    run._explain_failure(person, "0123456789ab", changes, error=error)
+    run._explain_failure(person, "0123456789ab", changes, error=error, refused_by=[service])
     return person.screen
 
 
@@ -619,12 +620,62 @@ def test_a_part_that_others_wait_for_can_run_for_a_moment(monkeypatch):
     assert sandbox.crashed_services("0123456789ab", "web", "db") == ["db"]
 
 
-def test_a_failed_start_looks_at_the_part_that_others_wait_for(docker_calls, monkeypatch):
-    def start(*_):
-        raise SandboxError('condition "service_healthy" of service "db" not met: unhealthy')
+def part(name, status, restarts=0, code=0, health=None, error=""):
+    """Return what Docker says about a container."""
+    state = {"Status": status, "ExitCode": code, "Error": error}
+    if health:
+        state["Health"] = {"Status": health}
+    labels = {"com.docker.compose.service": name}
+    return {"RestartCount": restarts, "State": state, "Config": {"Labels": labels}}
 
+
+HEALTHY, DONE = "service_healthy", "service_completed_successfully"
+
+
+@pytest.mark.parametrize(
+    ("db", "others", "expected"),
+    [
+        # What Docker says a moment after Compose gave up. It depends on that moment.
+        (part("db", "restarting", 3, 1, "unhealthy"), [], ["db"]),
+        (part("db", "running", 2, 0, "starting"), [], ["db"]),
+        (part("db", "exited", 0, 1, "unhealthy"), [], ["db"]),
+        (part("db", "exited", 0, 0, "unhealthy"), [], ["db"]),
+        # It stopped once and works now, or it never stopped.
+        (part("db", "running", 1, 0, "healthy"), [], []),
+        (part("db", "running", 0, 0, "unhealthy"), [], []),
+        # Compose gave up for another reason: Docker refused a part, or a preparation failed.
+        (part("db", "running", 1, 0, "starting"), [part("x", "created", error="no user")], []),
+        (part("db", "running", 1, 0, "starting"), [part("prepare", "exited", code=1)], []),
+        (part("db", "running", 1, 0, "starting"), [part("prepare", "exited")], ["db"]),
+    ],
+)
+def test_the_part_that_compose_gave_up_on(monkeypatch, db, others, expected):
+    waits = {"db": {"condition": HEALTHY, "required": True}, "prepare": {"condition": DONE}}
+    services = {"web": {"depends_on": waits}, "db": {}, "prepare": {}, "x": {}}
+
+    def found(web, services=services):
+        monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [("a", "web")])
+        monkeypatch.setattr(sandbox, "docker", lambda *args: json.dumps([web, db, *others]))
+        return sandbox.gave_up_on("0123456789ab", services)
+
+    assert found(part("web", "created")) == expected
+    # If the other part did start, or can do without this one, nobody waited for it.
+    assert found(part("web", "running")) == []
+    for config in ({"condition": HEALTHY, "required": False}, {"condition": "service_started"}):
+        assert found(part("web", "created"), {"web": {"depends_on": {"db": config}}}) == []
+
+
+def test_docker_knows_which_part_it_refused(monkeypatch):
+    found = [part("api", "created"), part("web", "created", code=127, error="error mounting")]
+    monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [("a", "web")])
+    monkeypatch.setattr(sandbox, "docker", lambda *args: json.dumps(found))
+    assert sandbox.refused_services("0123456789ab") == ["web"]
+
+
+def test_a_failed_start_looks_at_the_part_that_others_wait_for(docker_calls, monkeypatch):
     asked = []
-    monkeypatch.setattr(sandbox, "start", start)
+    monkeypatch.setattr(sandbox, "start", fails)
+    monkeypatch.setattr(sandbox, "gave_up_on", lambda run_id, services: ["db"])
     monkeypatch.setattr(sandbox, "crashed_services", lambda _, *names: asked.extend(names) or [])
     with pytest.raises(SandboxError):
         run_app(TINY, FakePerson(interactive=False))

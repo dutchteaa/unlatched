@@ -7,7 +7,7 @@ import re
 import shlex
 import signal
 import time
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
@@ -193,12 +193,16 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
             if restarts and sandbox.stop_restarts(run_id):
                 sandbox.wait_until_ready(run_id, f"http://{public}", entry[0], tell=person.show)
         except SandboxError as error:
+            # First, because a part that starts again can look different in a moment.
+            gave_up_on = sandbox.gave_up_on(run_id, built.compose["services"])
             _explain_failure(
                 *(person, run_id, built.changes),
                 blank_variables=parsed.blank_variables,
                 has_values=bool(options.env_file),
                 error=str(error),
-                stopped=sandbox.crashed_services(run_id, entry[0], *_not_healthy(str(error))),
+                stopped=sandbox.crashed_services(run_id, entry[0], *gave_up_on),
+                gave_up_on=gave_up_on,
+                refused_by=sandbox.refused_services(run_id),
             )
             raise
         logins = [
@@ -1317,12 +1321,6 @@ def _show_other_place(person: Person, own: str) -> None:
     person.show("the sandbox, and it can be your real app.")
 
 
-def _not_healthy(error: str) -> list[str]:
-    """Return the services that another one waited for, and that Compose gave up on."""
-    needed = re.findall(r'condition "service_healthy" of service "([^"]+)" not met', error)
-    return list(dict.fromkeys(needed))
-
-
 def _explain_failure(
     person: Person,
     run_id: str,
@@ -1332,6 +1330,8 @@ def _explain_failure(
     has_values: bool = False,  # the user gave test values
     error: str = "",  # what Docker said
     stopped: Iterable[str] = (),  # the parts that stopped, if we know that
+    gave_up_on: Iterable[str] = (),  # the ones of those that another part waited for
+    refused_by: Container[str] = (),  # the parts that Docker could not start
 ) -> None:
     if has_values:  # so these are not missing, whatever the log says
         changes = [c for c in changes if c.key != "env_file"]
@@ -1358,11 +1358,11 @@ def _explain_failure(
     # `[DEBUG]` is the kind of message.
     named = [n for n in blank if re.search(rf"(?<!\[)\b{re.escape(n)}\b", "\n".join(lines))]
     env_file = next((c for c in changes if c.key == "env_file"), None)
-    # Compose gives up at the first stop of such a part, also if Docker starts it again.
-    if names := [name for name in _not_healthy(error) if name in stopped]:
-        person.show(f"\nService `{', '.join(names)}` stopped. Another part only starts if that one")
+    if gave_up_on:
+        names = ", ".join(gave_up_on)
+        person.show(f"\nService `{names}` stopped. Another part only starts if that one")
         person.show("is healthy, so Docker gave up.")
-    if mount := sandbox.refused_mount(error, changes):
+    if mount := sandbox.refused_mount(error, changes, refused_by):
         person.show(f"\nLikely cause: {mount.service}  {mount.key}: {mount.what}")
         person.show("The app has a file there, and Docker can't put our empty folder in its place.")
         person.show("Try it with a copy of your compose file without this mount.")

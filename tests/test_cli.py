@@ -870,6 +870,19 @@ def test_a_database_that_stops_and_that_others_wait_for_is_named(compose_file):
 
 
 @pytest.mark.docker
+def test_the_part_that_docker_refused_is_named(compose_file):
+    # Both have a mount in the place of a file, but Docker never came to the first one.
+    services = {
+        "api": {**python(SERVE), "volumes": ["/srv/a:/etc/passwd"], "depends_on": ["web"]},
+        "web": {**python(SERVE), "volumes": ["/srv/b:/etc/passwd"], "expose": ["80"]},
+    }
+    person = FakePerson()
+    with pytest.raises(sandbox.SandboxError, match="did not start"):
+        run_app(compose_file(services), person, Options(manual=True, service="web"))
+    assert "Likely cause: web  volumes: /srv/b is not mounted" in person.screen
+
+
+@pytest.mark.docker
 def test_the_user_chooses_when_the_entry_is_unclear(compose_file):
     path = compose_file({"a": {"image": "x", "ports": ["1:80", "2:81"]}, "b": {"image": "y"}})
     person = FakePerson(answers=["nonsense", "9"])
