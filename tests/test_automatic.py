@@ -6103,6 +6103,10 @@ result["said"] = visitor.label(page.locator("button"))
         ("Setup", "<button type=button>Upload a copy</button>", None),
         ("Setup", "<button type=button>Restore</button><button type=button>Theme</button>", None),
         ("Setup", "<button type=button>Delete all and start</button>", None),
+        # The same for the button of a form, if there was nothing to fill in. "Neustart": restart.
+        ("Setup", "<form onsubmit='return false'><button>Neustart</button></form>", None),
+        ("Setup", "<form onsubmit='return false'><button id=go>Begin</button></form>", ["go"]),
+        ("Setup", "<form onsubmit='return false'><input><button id=go>Neustart</button>", ["go"]),
         ("Setup", "<a href=/other>Create my home</a>", None),
         ("Setup", "<a href=/login>Log in</a><button type=button>Create a map</button>", None),
         ("Setup", "<input type=password><button type=button id=go>Create</button>", ["go"]),

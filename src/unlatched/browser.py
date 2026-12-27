@@ -1452,6 +1452,8 @@ class Visitor:
         "Add" if that opens a menu.
         """
         options, setup = [], self.in_setup()
+        # The button of a form that we filled in can say more, but here is nothing to fill in.
+        empty = setup and not self.count_fields()
         for info, control in self.controls(root):
             label = info["label"]
             # In a setup, "Get started" goes on too.
@@ -1461,7 +1463,7 @@ class Visitor:
             # "Save and log out" can be the button of our form, but not one outside of it.
             if (outside or not label) and LOG_OUT.search(name_of(info)):
                 continue
-            if outside and not info["submit"] and DANGER.search(label):
+            if (empty or (outside and not info["submit"])) and DANGER.search(label):
                 continue
             if NOT_SEND.search(label) or (info["href"] and not NEXT.search(label)):
                 continue
@@ -2338,9 +2340,11 @@ class Visitor:
         # But an app can also have "setup" in its name, and then this is on its login page too.
         login = self.passwords() == 1 and self.find(LOG_IN, self.form_with_password())
         if self.in_setup() and (not login or login[0]["href"]):
-            return any(info["submit"] and info["visible"] for info, _ in self.controls()) or any(
-                info["kind"] == "radio" and info["visible"] for info, _ in self.fields()
-            )
+            sends = [i["label"] for i, _ in self.controls() if i["submit"] and i["visible"]]
+            if not self.count_fields():
+                return any(not DANGER.search(label) for label in sends)
+            kinds = {info["kind"] for info, _ in self.fields() if info["visible"]}
+            return bool(sends) or "radio" in kinds
         words = self.look(self.page)[1]
         # A button outside the form can switch from logging in to signing up.
         button = self.find(SIGN_UP, self.form_with_password())
