@@ -1,0 +1,68 @@
+name: I tried unlatched on an app
+description: Tell how unlatched worked when you tried it on an app.
+title: "Tried it: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public. Name the app, or tell about a finding, never both.** Tell findings about a real app to its makers instead, privately.
+
+        This form is for how it went, and not for what unlatched found.
+
+        Is it a security problem in unlatched itself? Then [report it privately](https://github.com/dutchteaa/unlatched/security/advisories/new).
+  - type: input
+    id: app
+    attributes:
+      label: Which app?
+      description: The public name of the app only. Leave out your own addresses, settings and passwords.
+    validations:
+      required: true
+  - type: dropdown
+    id: progress
+    attributes:
+      label: How far did it get?
+      options:
+        - It did everything by itself
+        - I had to give a login or a setting
+        - I went on in my own browser (--manual)
+        - It could not get in
+        - The app did not start
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: stuck
+    attributes:
+      label: Where did it get stuck, or what was confusing?
+      description: Optional. You can paste `unlatched-help.md` here once you have read it and checked that nothing private is in it. Take out passwords, keys and your own addresses too. Don't paste a finding here.
+  # A fixed list, because an open question here gets a finding next to the name of the app.
+  - type: dropdown
+    id: clear
+    attributes:
+      label: Was the report clear?
+      options:
+        - "Yes"
+        - Partly
+        - "No"
+        - There was no report
+  - type: input
+    id: unlatched
+    attributes:
+      label: Version of unlatched
+      description: Run `unlatched --version` and paste what it prints.
+      placeholder: unlatched 0.6.0
+    validations:
+      required: true
+  - type: input
+    id: linux
+    attributes:
+      label: Your Linux
+      description: The name and version, and if it is a virtual machine.
+      placeholder: Debian 13, in a virtual machine
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send it
+      options:
+        - label: I left out passwords, keys and my own addresses/emails, and I never combined a finding with the name, image or addresses of a real app.
+          required: true

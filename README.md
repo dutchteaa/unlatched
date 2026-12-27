@@ -243,7 +243,7 @@ You don't have to take my word for it:
 
 Bug reports, ideas and code are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to start. **Please leave out findings about real apps**, because this repository is public.
 
-Tried unlatched on an app? Tell how it went [on Discord](https://discord.gg/UuqkAwJURq), also if it didn't work. You can ask questions there too. Everyone can join, so leave out findings about real apps there as well.
+Tried unlatched on an app? Tell how it went in [the form on GitHub](https://github.com/dutchteaa/unlatched/issues/new?template=tester.yml), also if it didn't work. You can name the app there, but leave out what it found in that app, because everyone can read it. You can also talk about it [on Discord](https://discord.gg/UuqkAwJURq) and ask questions there. Everyone can join Discord, so leave out findings about real apps there as well.
 
 Found a security problem in unlatched itself? Report it privately, see [SECURITY.md](SECURITY.md).
 

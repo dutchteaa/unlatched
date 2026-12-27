@@ -96,7 +96,7 @@ Yes, AI wrote most of the code. The maker designed the sandbox and the rules it 
 
 ## Where can I ask something else?
 
-[On Discord](https://discord.gg/UuqkAwJURq). You can also tell there how a test went, and that helps a lot, also if it didn't work. Leave out findings about real apps, because everyone can join.
+To tell how a test went on an app, use [the form on GitHub](https://github.com/dutchteaa/unlatched/issues/new?template=tester.yml), also if it didn't work. You can name the app there, but leave out what it found in that app, because everyone can read it. To ask a question, go [on Discord](https://discord.gg/UuqkAwJURq), where you can also tell how a test went. Everyone can join Discord, so leave out findings about real apps there too.
 
 ## I found a mistake in unlatched
 
