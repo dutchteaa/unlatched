@@ -742,6 +742,23 @@ def test_only_we_can_let_people_in(busy):
     assert recorded == ["/notes?a=1"]
 
 
+def test_only_we_can_choose_another_test_text(busy):
+    new = "unlatched-7e57ed00"
+    who = {"client": IN_THE_SANDBOX, **BROWSER}
+    ask(busy, HOST, "POST", f"{OPEN_PATH}?{new}", **who)
+    ask(busy, HOST, path=f"{OPEN_PATH}?{new}", **REAL)
+    ask(busy, HOST, "POST", OPEN_PATH, **REAL)  # this only opens the door
+    text = "/__unlatched__/canary.txt"
+    assert ask(busy, HOST, path=text)[0].response.content == CANARY.encode()
+    ask(busy, HOST, "POST", f"{OPEN_PATH}?{new}", **REAL)
+    # The files, their name, and what we look for.
+    answer = ask(busy, HOST, path=text)[0].response
+    assert answer.content == new.encode() and f"{new}.txt" in answer.headers["Content-Disposition"]
+    picture = ask(busy, HOST, path="/__unlatched__/canary.png")[0].response.content
+    assert new.encode() in picture and CANARY.encode() not in picture
+    assert busy.canary == new
+
+
 @pytest.mark.parametrize(
     ("body", "ends"),
     [

@@ -11,6 +11,7 @@ import threading
 import time
 import tracemalloc
 from dataclasses import replace
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -168,6 +169,31 @@ def test_we_know_which_protected_pages_are_the_same_for_everyone(web):
     found = {r.path: r for r in check(web, [get(path, COOKIE) for path in pages]).results}
     assert {r.verdict for r in found.values()} == {Verdict.PROTECTED}
     assert {p for p, r in found.items() if r.for_everyone} == {"/home", "/notes/7"}
+
+
+@pytest.mark.parametrize(
+    ("kind", "came_back", "expected"),
+    [
+        ("image/png", True, Verdict.SHIPPED),
+        ("image/png", False, Verdict.REVIEW),  # refused, or without our text
+        # The app can draw our name itself, and any page can have it. Those are no uploads.
+        ("image/svg+xml", True, Verdict.REVIEW),
+        ("text/html", True, Verdict.REVIEW),
+        ("text/plain", True, Verdict.REVIEW),
+    ],
+)
+def test_samples_only_came_with_the_app_if_a_picture_of_ours_came_back(
+    web, kind, came_back, expected
+):
+    opened = time.time() - 100
+    sample = {"Content-Type": "image/jpeg", "Last-Modified": formatdate(opened - 10, usegmt=True)}
+    web.pages = {"/sample.jpg": (200, sample, "beach"), "/files/1": private("mine")}
+    headers = [("Content-Type", kind)]
+    ours = get("/files/1", COOKIE, canary_received=came_back, response_headers=headers)
+    # The sample comes first, so this can't depend on the order.
+    found = verdicts(check(web, [get("/sample.jpg", COOKIE), ours], opened=opened))
+    assert found["/sample.jpg"] == expected
+    assert verdicts(check(web, [get("/sample.jpg", COOKIE), ours]))["/sample.jpg"] == Verdict.REVIEW
 
 
 def test_the_report_knows_which_pages_are_pictures_or_do_not_have_our_text(web):

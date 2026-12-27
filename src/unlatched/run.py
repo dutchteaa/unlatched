@@ -17,7 +17,9 @@ from unlatched.addon import HTTPS_HEADER
 from unlatched.automatic import AutomaticBrowser, SetupCode, StrangerCheck, find_setup_code
 from unlatched.browser import (
     CAPTCHA,
+    EVERY_PAGE_FAILED,
     MAX_PLACES,
+    NOTHING_SENT,
     ONLY_ERRORS,
     TOO_MANY_REQUESTS,
     VERIFY_EMAIL,
@@ -98,7 +100,14 @@ from unlatched.replay import (
     look_again,
     private_passwords,
 )
-from unlatched.report import Report, build_report, save_private, to_text
+from unlatched.report import (
+    WITHOUT_LOGIN,
+    OpenApp,
+    Report,
+    build_report,
+    save_private,
+    to_text,
+)
 from unlatched.sandbox import Parsed, SandboxError
 from unlatched.well_known import KINDS
 
@@ -203,6 +212,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
                 stopped=sandbox.crashed_services(run_id, entry[0], *gave_up_on),
                 gave_up_on=gave_up_on,
                 refused_by=sandbox.refused_services(run_id, str(error)),
+                silent=entry[0] if isinstance(error, sandbox.NoAnswer) else "",
             )
             raise
         logins = [
@@ -294,9 +304,10 @@ def _can_be_opened(run_id: str, port: int) -> bool:
 class CannotEnter(Exception):
     """The automatic browser found no way in."""
 
-    def __init__(self, why: str, other_port: bool = False):
+    def __init__(self, why: str, other_port: bool = False, no_login: bool = False):
         super().__init__(why)
         self.other_port = other_port  # it can only work on another port
+        self.no_login = no_login  # nothing in the app says that there is a login
 
 
 class Parts:
@@ -494,33 +505,48 @@ class _Test:
             {"service": name, "image": shown, "digest": sandbox.image_digest(image)}
             for name, (shown, image) in self.images.items()
         ]
+        opened = time.time()  # what is older than this, the app made itself
         with contextlib.ExitStack() as stack:
             visitor = self.get_in(stack)
             replayer = self.parts.replayer
             https = self.parts.https()
             recorded = self.recording.split()
-            self.person.show("\nAsking for the same pages without a login...")
+            to_compare = recorded
+            if visitor.open_app:
+                # There is no login to compare with, so everything was opened by a visitor. Leave
+                # out the well-known addresses, or the check of those thinks that we did them here.
+                opened_by_all = [
+                    e
+                    for exchanges in recorded.values()
+                    for e in exchanges
+                    if split_address(e.path)[1].partition("?")[0] not in KINDS
+                ]
+                to_compare = {Phase(BEFORE_LOGIN, None, 0.0): opened_by_all}
+            else:
+                self.person.show("\nAsking for the same pages without a login...")
             code = visitor.setup_code.code
             # The addresses that can be in the report. A login can be a part of an address too.
-            opened = [e.path for p, es in recorded.items() if p.name != SIGNING_IN for e in es]
+            paths = [e.path for p, es in recorded.items() if p.name != SIGNING_IN for e in es]
             passwords = private_passwords(
                 [*self.compose_logins, *filter(None, [self.options.login])],
-                [*opened, *KINDS],
+                [*paths, *KINDS],
             )
             logged_out = check_logged_out(
-                *(replayer, recorded),
+                *(replayer, to_compare),
                 canary=self.canary,
                 started=started,
+                opened=opened,
                 setup_code=code,
                 passwords=passwords,
                 names=visitor.names,
             )
             limit = replayer.limit
-            if limit.error and not logged_out.results:
+            if limit.error and not logged_out.results and not visitor.open_app:
                 raise limit.error
             listings = check_listings(replayer, recorded, canary=self.canary, names=visitor.names)
-            logged_out.results += listings.files
-            well_known = check_well_known(replayer, recorded, self.parts.others)
+            if not visitor.open_app:  # that everyone can open our file is the finding there
+                logged_out.results += listings.files
+            well_known = check_well_known(replayer, to_compare, self.parts.others)
             # Now and at the end, because some apps forget it after a few minutes.
             check_not_banned(replayer, logged_out)
 
@@ -556,10 +582,12 @@ class _Test:
                 stranger = visitor.come_back_as_a_stranger(stranger)
             if not stranger.login and self.has_stopped():
                 stranger = replace(stranger, no_login=NOT_TESTED + limit.stopped)
-            self.person.show("Trying to get in with a header that says who we are...")
-            login_headers = check_login_headers(
-                replayer, logged_out, visitor.names, canary=self.canary
-            )
+            login_headers = LoginHeaderCheck(not_tested=WITHOUT_LOGIN)
+            if not visitor.open_app:
+                self.person.show("Trying to get in with a header that says who we are...")
+                login_headers = check_login_headers(
+                    replayer, logged_out, visitor.names, canary=self.canary
+                )
             # If every page got an answer, the app was there until the end.
             if not login_headers.tried or login_headers.unanswered:
                 check_still_there(replayer, logged_out)
@@ -593,7 +621,7 @@ class _Test:
             logout=logout,
             changes=preview.changes,
             opened_by=visitor.name,
-            canary_seen=_is_saved(used),
+            canary_seen=_is_saved(used) or bool(visitor.open_app),
             stranger=stranger,
             others=others,
             well_known=well_known,
@@ -606,6 +634,8 @@ class _Test:
             not_complete=limit.not_complete,
             pages_left=visitor.pages_left,
             uploads_failed=visitor.uploads_failed,
+            used=visitor.used,
+            open_app=visitor.open_app,
             https=https,
             not_loaded=sorted(visitor.not_loaded),
             not_reached=sorted(visitor.not_reached),
@@ -689,8 +719,13 @@ class _Test:
                 self.explain_crashes()
                 if self.has_stopped():  # then no login and no other browser can help
                     raise self.parts.replayer.limit.error from None
+                only_errors = str(problem).startswith((ONLY_ERRORS, EVERY_PAGE_FAILED))
+                if only_errors and (entry := self.parts.entry[0]) not in self.explained:
+                    # Only on the screen, because a log can have anything in it.
+                    log = sandbox.app_logs(self.run_id, only=[entry])
+                    self.person.show(f"\nThe last messages from the app:\n{log}")
                 self.save_help(str(problem), browser, visitor.setup_code.code)
-                broken = str(problem) in (ONLY_ERRORS, NO_START)
+                broken = only_errors or str(problem) == NO_START
                 missing = self.missing_values() if broken else ""
                 if not self.person.interactive:
                     advice = _cannot_enter_advice(
@@ -705,7 +740,13 @@ class _Test:
                     ) from None
                 # An open page can keep sending requests, and those are not the user's.
                 browser.remove()
-                if not sandbox.let_people_in(self.run_id, self.port):
+                new_text = []
+                if problem.no_login:
+                    # Our browser saved the old text as a visitor. If the app does have a login,
+                    # that text on a page is no proof that something private is open.
+                    self.canary = sandbox.new_canary()
+                    new_text = [self.canary]
+                if not sandbox.let_people_in(self.run_id, self.port, *new_text):
                     raise SandboxError("The proxy of the sandbox stopped.") from None
                 _show_cannot_enter(
                     *(self.person, problem, browser, missing), has_login=bool(self.options.login)
@@ -778,6 +819,7 @@ class ByBrowser:
     """The automatic browser does everything."""
 
     name = "the automatic browser"
+    open_app: OpenApp | None = None  # if there is no login, and we saw that visitors share things
 
     def __init__(
         self,
@@ -793,6 +835,7 @@ class ByBrowser:
         self.setup_code = SetupCode()
         self.uploads_failed = False  # True: the app has a field for files, but none got in
         self.pages_left = False  # True: there was no time to open every page
+        self.used = ""  # what the browser did in the app
 
     @property
     def own(self) -> str | None:
@@ -821,7 +864,8 @@ class ByBrowser:
     def do(self, command: str, **values) -> dict:
         answer = self.browser.do(command, **values)
         if not answer["ok"]:
-            raise CannotEnter(answer["why"], answer.get("other_port", False))
+            other_port, no_login = answer.get("other_port", False), answer.get("no_login", False)
+            raise CannotEnter(answer["why"], other_port, no_login)
         return answer
 
     def use_the_app(self) -> None:
@@ -830,24 +874,56 @@ class ByBrowser:
         self.do("first look")
         self.follow_the_pages()
         try:
-            self.get_in()
-        except CannotEnter:
-            # With some apps, only the login itself shows which address they need.
-            if not self.follow_the_pages():
-                raise
-            self.recording.phases.clear()
-            self.get_in()
+            try:
+                self.get_in()
+            except CannotEnter:
+                # With some apps, only the login itself shows which address they need.
+                if not self.follow_the_pages():
+                    raise
+                self.recording.phases.clear()
+                self.get_in()
+        except CannotEnter as problem:
+            if problem.no_login and self.works_without_login():
+                return
+            raise
         self.person.show("Saving test data and clicking around. This can take a few minutes...")
         self.recording.start(LOGGED_IN, "account 1")
-        done = self.do("use")
+        self.remember(self.do("use"))
+
+    def works_without_login(self) -> bool:
+        """Tell if one visitor can see what another one saved. Only then we can say something.
+
+        We never know that an app has no login: we can also have missed it.
+        """
+        self.person.show("Found no login. Looking if visitors can use the app without one. This")
+        self.person.show("can take a few minutes...")
+        # This visitor has no account, but the checks look at what it opened in the same way.
+        self.recording.start(LOGGED_IN, "account 1")
+        done = self.browser.do("use", seconds=90)
+        if not done["ok"] or not self.browser.do("pause")["ok"]:
+            return False
+        self.recording.start(BEFORE_LOGIN)  # someone else, who is new here
+        seen = self.browser.do("visit")
+        if not (seen["ok"] and seen["open"]):
+            return False
+        self.open_app = OpenApp(seen["page"], seen["password_page"])
+        self.remember(done)
+        return True
+
+    def remember(self, done: dict) -> None:
+        """Show what the browser did in the app, and keep it for the report."""
         unknown = done["dropped_upload"]
         self.uploads_failed = bool(done["failed_uploads"] and not done["uploads"] and not unknown)
         self.pages_left = done["pages_left"]
-        self.person.show(
-            f"  opened {_count(done['pages'], 'page')}, sent {_count(done['made'], 'form')}, "
+        did = [
+            f"opened {_count(done['pages'], 'page')}, sent {_count(done['made'], 'form')}, "
             f"uploaded {_count(done['uploads'], 'file')}"
-            + ("\n  also sent a file, but the app did not show if it took it" if unknown else "")
-        )
+        ]
+        if unknown:
+            did.append("also sent a file, but the app did not show if it took it")
+        for line in did:
+            self.person.show(f"  {line}")
+        self.used = ", ".join(did)
 
     def follow_the_pages(self) -> bool:
         """Get ready what the pages ask for. Return True if that changed something."""
@@ -891,6 +967,8 @@ class ByBrowser:
 
     def log_out(self) -> str | None:
         """Log out. Return why that did not work, if it didn't."""
+        if self.open_app:
+            return WITHOUT_LOGIN
         self.person.show("Logging out, to test if the session really ends...")
         answer = self.browser.do("leave")
         return None if answer["ok"] else self.why(answer)
@@ -905,6 +983,8 @@ class ByBrowser:
         return why
 
     def second_account(self) -> StrangerCheck:
+        if self.open_app:
+            return not_tested(WITHOUT_LOGIN)
         self.person.show("Trying to make a second account, to test what that one can see...")
         answer = self.browser.do("pause")
         # Only now, so nothing from the first account ends up in this part of the recording.
@@ -916,6 +996,8 @@ class ByBrowser:
         return StrangerCheck(**answer)
 
     def come_back_as_a_stranger(self, so_far: StrangerCheck) -> StrangerCheck:
+        if self.open_app:
+            return so_far
         self.person.show("Trying to get in as a stranger...")
         answer = self.browser.do("stranger")
         if not answer.pop("ok"):
@@ -933,6 +1015,8 @@ class ByHand:
     own = None  # someone's own browser always uses the address of the sandbox
     names = ()  # we don't know what the user called their account
     uploads_failed = pages_left = False  # the same as with `not_loaded`
+    used = ""
+    open_app = None  # we can't know if someone logged in
 
     def __init__(
         self,
@@ -978,7 +1062,8 @@ class ByHand:
             1,
             "Open the login page in a private window. Don't log in yet.\n"
             "The private window keeps cookies from your other apps out of the sandbox.\n"
-            "Or a new app can start with a setup. Open that, but don't fill it in yet.",
+            "Or a new app can start with a setup. Open that, but don't fill it in yet.\n"
+            "No login page? Then open the start page.",
             "Press Enter when the login page is open. ",
         )
         first = self.recording.current()
@@ -990,7 +1075,8 @@ class ByHand:
         self.recording.start(LOGGED_IN, "account 1")
         self.step(
             2,
-            "Sign up or log in, with a password you don't use anywhere else. Then:\n"
+            "Sign up or log in, with a password you don't use anywhere else. Skip that if the app\n"
+            "has no login. Then:\n"
             f"  - Create something and name it {self.canary}\n"
             "  - Upload one of these files, if the app has uploads, and open it there:\n"
             f"      {url}/__unlatched__/canary.txt\n"
@@ -1037,7 +1123,11 @@ class ByHand:
             self.person.show("\nWe saw no other browser, so we don't use this step.")
 
     def log_out(self) -> str | None:
-        self.step(3, "Log out in the browser.", "Press Enter when you are logged out. ")
+        self.step(
+            3,
+            "Log out in the browser. If the app has no login, just press Enter.",
+            "Press Enter when you are logged out. ",
+        )
         return None
 
     def second_account(self) -> StrangerCheck:
@@ -1130,6 +1220,12 @@ def _choose_entry(person: Person, project: dict, options: Options) -> tuple[str,
     candidates = entry_candidates(project, options.service, options.port)
     if len(candidates) == 1:
         return candidates[0]
+    if not candidates and len(project["services"]) == 1:
+        raise ComposeError(
+            f"Can't tell which port of `{next(iter(project['services']))}` to open. Choose it with "
+            "--port. The guide of the app says which one its pages use. That is the port inside "
+            "the container, and not the one that you type in your browser."
+        )
     names = ", ".join(f"{name} on port {port}" for name, port in candidates)
     unclear = ComposeError(
         "Can't tell which part of the app to open. Choose it with --service and --port. That is "
@@ -1230,6 +1326,26 @@ LOGIN_ADVICE: dict[str, tuple[str, tuple[str, ...]]] = {
         " Try again, or use --manual if the app needs more time to start.",
         ("The app may still be starting. Try it in your own browser below, or Ctrl+C.",),
     ),
+    EVERY_PAGE_FAILED: (
+        " Its last messages can say why. Some apps only accept their own address, and refuse "
+        "127.0.0.1. Look for a setting for the names or hosts that are allowed, and add 127.0.0.1 "
+        "in a copy of your compose file.",
+        (
+            "Its last messages can say why. Some apps only accept their own address, and refuse",
+            "127.0.0.1. Then press Ctrl+C and look for a setting for the names or hosts that are",
+            "allowed, and add 127.0.0.1 in a copy of your compose file. Or try it in your own",
+            "browser below.",
+        ),
+    ),
+    # It can be a setup too, so say nothing about a login.
+    NOTHING_SENT: (
+        " Maybe the page needs more time, or wants something else first. Use --manual to do this "
+        "step in your own browser.",
+        (
+            "Maybe the page needs more time, or wants something else first. Please do this step",
+            "yourself, in your own browser.",
+        ),
+    ),
     # A new run starts with an empty app, so waiting only helps for the one that still runs.
     TOO_MANY_REQUESTS: (
         " Many apps have a setting for this limit. Make it higher for the test, or use --manual to "
@@ -1252,8 +1368,14 @@ LOGIN_ADVICE: dict[str, tuple[str, tuple[str, ...]]] = {
         ("Please open it yourself, in your own browser.",),
     ),
     BAD_LOGIN: (
-        " Use --manual to do it in your own browser.",
-        ("Please do it yourself, in your own browser, or Ctrl+C and check --user.",),
+        " The sandbox starts empty, so an account of your real app is not there. Some apps can "
+        "make a first account from a setting in the compose file. Or use --manual to do it in your "
+        "own browser.",
+        (
+            "The sandbox starts empty, so an account of your real app is not there. Some apps can",
+            "make a first account from a setting in the compose file. Then press Ctrl+C, add that",
+            "setting and check --user. Or do it yourself, in your own browser below.",
+        ),
     ),
 }
 # The same for our own problems. A login has nothing to do with those.
@@ -1273,12 +1395,15 @@ OUR_PROBLEMS = {
     ),
 }
 DEFAULT_ADVICE = (
-    " The first login of an app is often in its documentation. Pass it with --user and --password, "
-    "or use --manual.",
+    " The sandbox starts empty, so an account of your real app is not there. Does the app always "
+    "start with the same login? That is often in its documentation. Pass it with --user and "
+    "--password. Some apps can make a first account from a setting in the compose file. Or use "
+    "--manual.",
     (
-        "The first login of an app is often in its documentation. If you know one, press Ctrl+C",
-        "and run again with --user and --password.",
-        "Or do it yourself, in your own browser below.",
+        "The sandbox starts empty, so an account of your real app is not there. Does the app",
+        "always start with the same login? That is often in its documentation. Then press Ctrl+C",
+        "and run again with --user and --password. Some apps can make a first account from a",
+        "setting in the compose file. Or do it yourself, in your own browser below.",
     ),
 )
 
@@ -1332,6 +1457,7 @@ def _explain_failure(
     stopped: Iterable[str] = (),  # the parts that stopped, if we know that
     gave_up_on: Iterable[str] = (),  # the ones of those that another part waited for
     refused_by: Container[str] = (),  # the parts that Docker could not start
+    silent: str = "",  # the part that runs, but never answered
 ) -> None:
     if has_values:  # so these are not missing, whatever the log says
         changes = [c for c in changes if c.key != "env_file"]
@@ -1348,6 +1474,12 @@ def _explain_failure(
         cause = next(iter([*fits, *(c for c in own if c.host_power)]), None)
     elif refused:
         cause = next(iter(fits), None)  # that part never ran, so the first change is no hint
+    # Without the network of the computer, "only this computer" is only its own container. That fits
+    # better than a file, but not better than a setting that the log asks for.
+    networks = (c for c in changes if c.service == silent and c.key == "network_mode")
+    network = None if stopped else next((c for c in networks if c.host_power), None)
+    if network and all(c.key in ("volumes", "configs") for c in fits):
+        fits, cause = [], network
     blank = list(blank_variables)
     # Names such as DEBUG and HOST are normal words in a log, so the line has to say what is wrong.
     wrong = re.compile(
@@ -1376,6 +1508,12 @@ def _explain_failure(
         )
     elif cause:
         person.show(f"\nLikely cause: {cause.service}  {cause.key}: {cause.what}")
+        if cause is network:
+            person.show("The app runs, but nothing answers. Without the network of your computer,")
+            person.show("it may only listen inside its own container (on 127.0.0.1), and unlatched")
+            person.show("can't test it like that. If the app has a setting for the address where")
+            person.show("it listens, try 0.0.0.0 there, in a copy of your compose file. Use that")
+            person.show("copy only for this test: in your real app, it can let others in.")
         if env_file:
             also = "" if cause.key == "env_file" else " also"
             person.show(f"The app{also} did not get the values of its env_file.")

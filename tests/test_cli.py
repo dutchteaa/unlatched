@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from importlib.metadata import version
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -880,6 +881,20 @@ def test_the_part_that_docker_refused_is_named(compose_file):
     with pytest.raises(sandbox.SandboxError, match="did not start"):
         run_app(compose_file(services), person, Options(manual=True, service="web"))
     assert "Likely cause: web  volumes: /srv/b is not mounted" in person.screen
+
+
+@pytest.mark.docker
+def test_the_log_of_an_app_that_refuses_our_address_is_only_on_the_screen(tmp_path):
+    app = Path(__file__).parent / "apps" / "lobby" / "other-name.yml"
+    person = FakePerson(interactive=False)
+    with pytest.raises(sandbox.SandboxError, match="every page that we opened gave an error: 400"):
+        run_app(app, person, Options(output=tmp_path))
+    said = "only rooms.example is allowed"
+    assert said in person.screen
+    # People share this file, and a log can have anything in it.
+    shared = (tmp_path / "unlatched-help.md").read_text()
+    assert "every page that we opened gave an error: 400" in shared
+    assert said not in shared and "rooms.example" not in shared
 
 
 @pytest.mark.docker

@@ -1,11 +1,13 @@
 """What an answer means. Every rule is tested from both sides: the leak and the false alarm."""
 
+from dataclasses import replace
+
 import pytest
 
-from unlatched.classify import Answer, Verdict, classify, is_listing, same_page
+from unlatched.classify import Answer, Classified, Verdict, classify, is_listing, same_page
 
 CANARY = "unlatched-0a1b2c3d"
-RUN_STARTED = 1797980000.0  # Tue, 22 Dec 2026 22:33:20 GMT
+RUN_STARTED = 1797980000.0  # Tue, 22 Dec 2026 22:53:20 GMT
 BEFORE = "Wed, 02 Dec 2026 18:21:47 GMT"
 DURING = "Tue, 22 Dec 2026 23:41:09 GMT"
 
@@ -144,6 +146,46 @@ def test_a_new_missing_or_fake_date_proves_nothing(date):
     assert verdict(file) == Verdict.REVIEW
 
 
+COPIED = "Tue, 22 Dec 2026 22:53:50 GMT"  # by the app itself, 30 seconds after the start
+OPENED = RUN_STARTED + 60  # when the browser opened the app
+
+
+def media(kind="image/jpeg", date=COPIED, body="a sample", **options):
+    return replace(answer(body, Content_Type=kind, Last_Modified=date), **options)
+
+
+@pytest.mark.parametrize("kind", ["image/jpeg", "Image/PNG; x=1", "video/mp4", "audio/mpeg"])
+def test_media_from_before_anyone_used_the_app_came_with_it(kind):
+    assert verdict(media(kind), media(kind), opened=OPENED) == Verdict.SHIPPED
+
+
+@pytest.mark.parametrize(
+    ("anonymous", "control", "opened"),
+    [
+        # We don't know if uploads are open, so these can show that they are.
+        (media(), media(), None),
+        # Someone could have made it: us, or a script that we started.
+        (media(date=DURING), media(date=DURING), OPENED),
+        (media(date="Tue, 22 Dec 2026 22:54:20 GMT"), media(), OPENED),
+        (media(date=""), media(), OPENED),
+        # A visitor gets something else, or we can't see that.
+        (media(), media(body="another"), OPENED),
+        (media(cut=True), media(cut=True), OPENED),
+        # A page, data or a document can have something private in it on the first day.
+        (media("text/html"), media("text/html"), OPENED),
+        (media("application/json"), media("application/json"), OPENED),
+        (media("application/pdf"), media("application/pdf"), OPENED),
+    ],
+)
+def test_other_files_from_the_start_still_need_review(anonymous, control, opened):
+    assert verdict(anonymous, control, opened=opened) == Verdict.REVIEW
+
+
+def test_our_text_in_a_file_from_the_start_is_still_a_leak():
+    ours = media(body=CANARY)
+    assert verdict(ours, ours, opened=OPENED) == Verdict.CONFIRMED
+
+
 def test_the_same_answer_as_with_a_login_needs_review():
     result = classify(
         answer("settings"),
@@ -158,7 +200,7 @@ def test_the_same_answer_as_with_a_login_needs_review():
     assert "same" in result.reason
 
 
-@pytest.mark.parametrize("status", [200, 204, 400, 405, 500])
+@pytest.mark.parametrize("status", [200, 204, 400, 405])
 def test_anything_else_needs_review_and_says_why(status):
     result = classify(
         answer("settings"),
@@ -171,6 +213,25 @@ def test_anything_else_needs_review_and_says_why(status):
     )
     assert result.verdict == Verdict.REVIEW
     assert str(status) in result.reason or "different" in result.reason
+
+
+@pytest.mark.parametrize("status", [500, 502, 503])
+@pytest.mark.parametrize("public", [False, True])
+def test_an_error_without_a_login_is_not_tested(status, public):
+    error = answer("Something went wrong", status=status)
+    asked = {"canary": CANARY, "started": RUN_STARTED, "public_before": public}
+    # Also if every address gives that error: that does not mean that this one is closed.
+    for known in ([], [[replace(error, path="/no-such-page")] * 2]):
+        result = classify(answer("settings"), error, known_pages=known, echoes=[], **asked)
+        assert result == Classified(Verdict.SKIPPED, "gave an error without a login")
+    # Our own text on it is still a leak.
+    leak = answer(f"Can't show {CANARY}", status=status)
+    result = classify(answer("settings"), leak, known_pages=[], echoes=[], **asked)
+    assert result.verdict == Verdict.CONFIRMED
+    # And if we can't tell whether it only repeats the address, someone has to look at it.
+    if not public:
+        result = classify(answer("settings"), leak, known_pages=[], echoes=None, **asked)
+        assert result.verdict == Verdict.REVIEW
 
 
 # --- An address that is repeated --------------------------------------------

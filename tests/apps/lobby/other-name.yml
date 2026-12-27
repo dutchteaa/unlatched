@@ -1,0 +1,8 @@
+# The same app, but it only works if you open it by its own name. The sandbox has another one.
+services:
+  lobby:
+    image: python:3-alpine
+    command: ["python3", "-u", "/app/server.py"]
+    volumes: ["./server.py:/app/server.py:ro"]
+    environment: {NAME: rooms.example}
+    ports: ["8000:8000"]

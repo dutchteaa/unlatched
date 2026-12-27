@@ -37,11 +37,12 @@ class Check(StrEnum):
     SIGN_UP = "sign-up"
     LOGIN_HEADER = "login by header"
     LOCAL_HEADER = "header with a local address"
+    OPEN_APP = "app without a login"
 
 
 BY_HEADER = {Check.LOGIN_HEADER, Check.LOCAL_HEADER}
 # These are one finding for the whole app. The addresses are only examples.
-WHOLE_APP = {Check.SHARING, Check.LOGOUT, Check.LOGIN, Check.SIGN_UP, *BY_HEADER}
+WHOLE_APP = {Check.SHARING, Check.LOGOUT, Check.LOGIN, Check.SIGN_UP, Check.OPEN_APP, *BY_HEADER}
 
 
 class ReportError(Exception):
@@ -157,6 +158,7 @@ def _not_done(data: dict) -> set[Check]:
             or any(finding.get("check") == Check.LOGIN_HEADER for finding in data["findings"])
         )
     )
+    asked_by_header = headers.startswith(("works with", "not accepted"))
     done = {
         # If a part of the app crashed or the session ended, pages could stop working for that.
         Check.LOGOUT: logout == "the old session still works"
@@ -171,9 +173,9 @@ def _not_done(data: dict) -> set[Check]:
         Check.SHARING: others.startswith("could ") and not packed and not crashed,
         # Not if it only tried `admin`, because it did not know the name of the account.
         Check.LOGIN_HEADER: tried_user and not packed and not crashed,
-        Check.LOCAL_HEADER: headers.startswith(("works with", "not accepted"))
-        and not packed
-        and not crashed,
+        Check.LOCAL_HEADER: asked_by_header and not packed and not crashed,
+        # Both of these only use pages where our test text was behind a login.
+        Check.OPEN_APP: (asked_by_header or others.startswith("could ")) and not crashed,
     }
     return {check for check, finished in done.items() if not finished}
 

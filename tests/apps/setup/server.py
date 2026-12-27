@@ -6,6 +6,9 @@ sign up.
 
 With SECRET_FILE, it first asks for a secret that it saved in that file. This proves that you can look
 inside the container, so a stranger can't do the setup before you.
+
+With WAIT, the setup is one page that first shows a message, and only sends its form after that many
+milliseconds. Then making everything takes a while.
 """
 
 import os
@@ -23,6 +26,7 @@ database = None
 secret_file = Path(os.environ["SECRET_FILE"]) if "SECRET_FILE" in os.environ else None
 secret = secrets.token_urlsafe(24) if secret_file else ""
 locked = bool(secret)
+WAIT = os.environ.get("WAIT")
 
 LOCKED = """<h1>Welcome</h1><p>Look in the log to see where the secret is.</p>
 <form method="post" action="/unlock">
@@ -36,6 +40,21 @@ SETUP = """<h1>Welcome</h1><p>Where should this app keep its data?</p>
 for (const choice of document.querySelectorAll("[type=radio]")) {
   choice.onchange = () => { next.disabled = false };
 }
+</script>"""
+INSTALL = """<h1>Welcome</h1><main>
+<input type="email" name="email" placeholder="Email">
+<input type="password" name="password" placeholder="Password">
+<button id="install" type="button">Install</button></main>
+<script>
+install.onclick = () => {
+  const body = new URLSearchParams();
+  for (const field of document.querySelectorAll("input")) body.set(field.name, field.value);
+  document.querySelector("main").textContent = "One moment, please";
+  setTimeout(async () => {
+    await fetch("/install", {method: "POST", body});
+    location = "/";
+  }, WAIT);
+};
 </script>"""
 WELCOME = """<form method="post" action="/login">
 <input type="email" name="email" placeholder="Email">
@@ -55,6 +74,8 @@ class Handler(BaseHTTPRequestHandler):
         number = re.fullmatch(r"/lists/(\d+)", self.path)
         if locked:
             self.answer(LOCKED)
+        elif WAIT and not database:
+            self.answer(INSTALL.replace("WAIT", WAIT))
         elif self.path == "/setup/database" and not database:
             self.answer(SETUP)
         elif not database:
@@ -93,6 +114,11 @@ class Handler(BaseHTTPRequestHandler):
             self.answer("Making the database. This can take a moment.")
             # In another thread, because this waits until the answer is sent.
             threading.Thread(target=self.server.shutdown).start()
+            return
+        if self.path == "/install" and email and password and not database:
+            time.sleep(4)
+            USERS[email], database = password, "file"
+            self.answer("Ready")
             return
         # Only the first visitor can make an account, and has to log in after that.
         if self.path == "/register" and email and password and not USERS:

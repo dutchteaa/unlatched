@@ -349,6 +349,8 @@ def test_report_shows_readable_name_while_docker_only_gets_the_id(tmp_path, monk
         more_contacted=False,
         not_loaded=(),
         uploads_failed=False,
+        used="",
+        open_app=None,
         pages_left=False,
         not_reached=(),
         setup_code=SimpleNamespace(code=""),

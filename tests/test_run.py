@@ -3,6 +3,7 @@
 import contextlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -352,6 +353,22 @@ def test_a_script_gets_the_only_port_with_plain_http():
     two = {**PORTS, "admin": {"ports": [{"published": "8080", "target": 8080}]}}
     with pytest.raises(ComposeError, match="Can't tell which part"):
         run._choose_entry(person, {"services": two}, Options())
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_the_only_part_is_named_if_the_file_has_no_port(interactive):
+    one = {"services": {"app": {}}}
+    with pytest.raises(ComposeError) as caught:
+        run._choose_entry(FakePerson(interactive=interactive), one, Options())
+    said = str(caught.value)
+    assert "`app`" in said and "--port" in said and "guide" in said
+    assert not re.search(r"\d", said)  # never guess a port
+    # The advice has to work.
+    assert run._choose_entry(FakePerson(), one, Options(port=8000)) == ("app", 8000)
+    # With more parts, we don't know which one it is.
+    with pytest.raises(ComposeError, match="Can't tell which part") as caught:
+        run._choose_entry(FakePerson(), {"services": {"app": {}, "db": {}}}, Options())
+    assert "`app`" not in str(caught.value)
 
 
 def test_a_person_still_chooses_if_the_app_can_be_the_one_with_https():
@@ -789,6 +806,8 @@ def test_the_advice_starts_with_the_settings_that_the_app_misses(monkeypatch, wh
     parts = SimpleNamespace(
         own=None, places={}, container_ports={}, replayer=replayer, way_out=lambda: None
     )
+    parts.entry = ("web", 80)
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "a log")
     person = FakePerson(interactive=interactive)
     test = run._Test(person, "0123456789ab", 4000, "canary", Options(), [], [], {}, parts)
     with contextlib.ExitStack() as stack:
@@ -803,6 +822,88 @@ def test_the_advice_starts_with_the_settings_that_the_app_misses(monkeypatch, wh
     assert ("Your values are missing." in said) == (why != "bad login")
     if why == run.ONLY_ERRORS:
         assert said.index("Your values") < said.index("start")
+
+
+EVERY_PAGE = f"{run.EVERY_PAGE_FAILED}: 400"
+
+
+@pytest.mark.parametrize(
+    ("why", "explained", "shown"),
+    [
+        (EVERY_PAGE, [], True),
+        (run.ONLY_ERRORS, [], True),
+        (EVERY_PAGE, ["web"], False),  # it stopped, so its log is on the screen already
+        (run.NO_LOGIN, [], False),
+        (run.CAPTCHA, [], False),
+    ],
+)
+@pytest.mark.parametrize("interactive", [True, False])
+def test_the_log_is_shown_if_every_page_gives_an_error(
+    monkeypatch, why, explained, shown, interactive
+):
+    class Browser(contextlib.nullcontext):
+        def __init__(self, *args, **values):
+            super().__init__(self)
+
+        def remove(self):
+            pass
+
+    def use_the_app(self):
+        raise run.CannotEnter(why)
+
+    logs = {"web": "Invalid host: 127.0.0.1", "db": "ready"}
+    monkeypatch.setattr(run, "AutomaticBrowser", Browser)
+    monkeypatch.setattr(run.ByBrowser, "use_the_app", use_the_app)
+    monkeypatch.setattr(run, "find_setup_code", lambda run_id: SimpleNamespace(code=""))
+    monkeypatch.setattr(run, "ByHand", lambda *args: SimpleNamespace(use_the_app=lambda: None))
+    monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(run._Test, "save_help", lambda self, *_: None)
+    monkeypatch.setattr(sandbox, "let_people_in", lambda *args: True)
+    monkeypatch.setattr(sandbox, "app_logs", lambda run_id, only: "".join(logs[n] for n in only))
+    replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: True)
+    parts = SimpleNamespace(own=None, places={}, container_ports={}, replayer=replayer)
+    parts.way_out, parts.entry = lambda: None, ("web", 80)
+    person = FakePerson(interactive=interactive)
+    test = run._Test(person, "0123456789ab", 4000, "canary", Options(), [], [], {}, parts)
+    test.explained = explained
+    with contextlib.ExitStack() as stack:
+        with contextlib.nullcontext() if interactive else pytest.raises(SandboxError):
+            test.get_in(stack)
+    assert (logs["web"] in person.screen) == shown
+    assert logs["db"] not in person.screen
+
+
+@pytest.mark.parametrize("no_login", [True, False])
+def test_the_user_gets_a_new_test_text_if_a_visitor_saved_the_old_one(monkeypatch, no_login):
+    def use_the_app(self):
+        raise run.CannotEnter(run.NO_LOGIN, no_login=no_login)
+
+    browser = type("Browser", (contextlib.nullcontext,), {"remove": lambda self: None, "steps": []})
+    monkeypatch.setattr(run, "AutomaticBrowser", lambda *args, **values: browser())
+    monkeypatch.setattr(run.ByBrowser, "use_the_app", use_the_app)
+    monkeypatch.setattr(run.ByHand, "use_the_app", lambda self: None)
+    monkeypatch.setattr(run, "find_setup_code", lambda run_id: SimpleNamespace(code=""))
+    monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
+    let_in = []
+    monkeypatch.setattr(sandbox, "let_people_in", lambda *args: let_in.append(args) or True)
+    replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: True)
+    parts = SimpleNamespace(own=None, places={}, container_ports={}, replayer=replayer)
+    parts.way_out, parts.entry = lambda: None, ("web", 80)
+    test = run._Test(FakePerson(), "0123456789ab", 4000, "old text", Options(), [], [], {}, parts)
+    with contextlib.ExitStack() as stack:
+        visitor = test.get_in(stack)
+    assert (test.canary != "old text") == no_login
+    # The user, the proxy and the checks all have the same one.
+    assert visitor.canary == test.canary
+    new_text = [test.canary] if no_login else []
+    assert let_in == [("0123456789ab", 4000, *new_text)]
+
+
+def test_the_advice_after_an_error_on_every_page_is_about_the_address():
+    for lines in run._advice_for(EVERY_PAGE):
+        text = " ".join([lines] if isinstance(lines, str) else lines)
+        assert "127.0.0.1" in text and "setting" in text
+        assert "--user" not in text
 
 
 def test_an_env_file_as_the_likely_cause_comes_with_what_to_do(monkeypatch):
@@ -872,6 +973,40 @@ def test_a_power_that_we_took_from_the_part_that_stopped_is_still_named(monkeypa
     assert "Likely cause" not in stopped_with(monkeypatch, logs, [WEB_SOCKET], ["db"])
 
 
+HOST_NETWORK = ("web", "network_mode", "removed", "power")
+
+
+def test_an_app_that_lost_the_network_of_the_computer_can_listen_only_to_itself(monkeypatch):
+    no_file = {"web": "/data/settings.json: not found"}
+    for logs in ({"web": "ready"}, no_file):
+        for changes in ([WEB_VOLUME, HOST_NETWORK], [WEB_SOCKET, HOST_NETWORK]):
+            screen = stopped_with(monkeypatch, logs, changes, [], silent="web")
+            assert "Likely cause: web  network_mode: removed" in screen
+            assert "may only listen inside its own container" in screen
+            assert "/srv/web" not in screen
+    # Not if we don't know that it runs and gives no answer at all.
+    screen = stopped_with(monkeypatch, no_file, [WEB_VOLUME, HOST_NETWORK], [])
+    assert "Likely cause: web  volumes" in screen and "inside its own container" not in screen
+
+
+def test_the_network_of_the_computer_is_no_cause_if_something_else_is_clearer(monkeypatch):
+    def screen(log, changes, stopped=(), **values):
+        logs = {"web": log, "db": "ready"}
+        return stopped_with(monkeypatch, logs, changes, stopped, silent="web", **values)
+
+    env_file = ("web", "env_file", "not read: .env")
+    assert "Likely cause: web  env_file" in screen("DB_PASS is not set", [env_file, HOST_NETWORK])
+    blank = screen("DB_PASS is empty", [HOST_NETWORK], blank_variables=["DB_PASS"])
+    assert "Likely cause: variables without a value (DB_PASS)" in blank
+    # Something else stopped, or it is about another part, or it was no network of the computer.
+    for text in (
+        screen("ready", [HOST_NETWORK], stopped=["db"]),
+        screen("ready", [("db", *HOST_NETWORK[1:])]),
+        screen("ready", [("web", "network_mode", "removed")]),
+    ):
+        assert "inside its own container" not in text
+
+
 def test_what_docker_itself_refuses_is_shown_without_a_guess(monkeypatch):
     # The app never ran, so none of our changes is more likely than another.
     error = (
@@ -938,6 +1073,16 @@ def test_the_port_to_choose_is_the_one_inside_the_container():
     assert "in your browser" in str(error.value)
 
 
+def test_a_form_that_sent_nothing_gets_no_advice_about_a_login():
+    # It can also be a setup, and then there is no login yet.
+    for why in (run.NOTHING_SENT, f"{run.NOTHING_SENT}. Its pages also need another port"):
+        for has_login in (True, False):
+            script, person = run._advice_for(why, has_login=has_login)
+            assert "--manual" in script and "your own browser" in " ".join(person)
+            for text in (script, " ".join(person)):
+                assert "--user" not in text and "same login" not in text
+
+
 def test_a_mistake_of_ours_says_so_and_where_to_report_it():
     for has_login in (True, False):
         for lines in run._advice_for("the automatic browser failed: x", has_login=has_login):
@@ -953,6 +1098,18 @@ def test_someone_without_a_login_hears_where_to_find_one():
     for lines in run.DEFAULT_ADVICE:
         text = " ".join([lines] if isinstance(lines, str) else lines)
         assert "documentation" in text and "--user" in text and "--password" in text
+
+
+def test_someone_with_a_login_of_the_real_app_hears_why_it_does_not_work():
+    for has_login in (False, True):
+        for lines in run._advice_for("could not create an account or log in", has_login=has_login):
+            text = " ".join([lines] if isinstance(lines, str) else lines)
+            assert "starts empty" in text and "your real app" in text
+            assert "first account" in text and "setting in the compose file" in text
+    # Not for reasons that have nothing to do with a login.
+    for why in (run.CAPTCHA, run.NO_LOGIN, run.TOO_MANY_REQUESTS, run.ONLY_ERRORS, run.FAILED):
+        script, person = run._advice_for(why, has_login=True)
+        assert "starts empty" not in script + " ".join(person)
 
 
 def test_ssh_tunnel_explains_what_to_replace_if_the_address_is_internal(monkeypatch):
@@ -1037,6 +1194,8 @@ def test_non_interactive_login_advice_matches_each_reason(
     monkeypatch.setattr(run._Test, "save_help", lambda self, *_: None)
     replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: True)
     parts = SimpleNamespace(own=None, places={}, container_ports={}, replayer=replayer)
+    parts.entry = ("web", 80)
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "a log")
     person = FakePerson(interactive=False)
     test = run._Test(
         person, "0123456789ab", 4000, "canary", Options(login=login), [], [], {}, parts
@@ -1123,6 +1282,8 @@ def test_interactive_login_advice_and_existing_account_hint(
     parts = SimpleNamespace(
         own=None, places={}, container_ports={}, replayer=replayer, way_out=lambda: None
     )
+    parts.entry = ("web", 80)
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "a log")
     person = FakePerson(interactive=True)
     test = run._Test(person, "0123456789ab", 4000, "canary", Options(), [], [], {}, parts)
     with contextlib.ExitStack() as stack:
@@ -1240,6 +1401,8 @@ def test_every_login_advice_reason_matches_browser():
     assert run.VERIFY_EMAIL is browser.VERIFY_EMAIL
     assert run.CAPTCHA is browser.CAPTCHA
     assert run.ONLY_ERRORS is browser.ONLY_ERRORS
+    assert run.EVERY_PAGE_FAILED is browser.EVERY_PAGE_FAILED
+    assert run.NOTHING_SENT is browser.NOTHING_SENT
 
     tree = ast.parse(Path(browser.__file__).read_text(encoding="utf-8"))
     strings = {
@@ -1256,6 +1419,11 @@ def test_every_login_advice_reason_matches_browser():
     [
         ({"pages": 1, "made": 1, "uploads": 1}, "opened 1 page, sent 1 form, uploaded 1 file"),
         ({"pages": 0, "made": 2, "uploads": 0}, "opened 0 pages, sent 2 forms, uploaded 0 files"),
+        (
+            {"pages": 1, "made": 1, "uploads": 0, "dropped_upload": True},
+            "opened 1 page, sent 1 form, uploaded 0 files, also sent a file, but the app did not "
+            "show if it took it",
+        ),
     ],
 )
 def test_browser_summary_uses_singular_for_one(counts, expected):
@@ -1273,4 +1441,5 @@ def test_browser_summary_uses_singular_for_one(counts, expected):
     visitor = run.ByBrowser(person, run.Recording("0123456789ab"), Browser(), parts)
     visitor.get_in = lambda: None
     visitor.use_the_app()
-    assert expected in person.screen
+    assert expected.replace(", also", " also") in " ".join(person.screen.split())
+    assert visitor.used == expected  # for the saved report

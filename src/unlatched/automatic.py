@@ -74,6 +74,7 @@ ANSWERS = {
         **{"pages": int, "made": int, "uploads": int, "failed_uploads": int},
         **{"dropped_upload": bool, "pages_left": bool},
     },
+    "visit": {"open": bool, "page": str, "password_page": str},
     "second": SIGN_UP_ANSWER,
     "stranger": {"login": str, "no_login": str, "tried": int, "login_page": str},
 }
@@ -288,7 +289,8 @@ def is_answer(command: str, answer) -> bool:
     if not isinstance(answer, dict) or not isinstance(answer.get("ok"), bool):
         return False
     if not answer["ok"]:
-        needed, known = {"why": str}, {**ALSO, "why": str, "other_port": bool, "broken": bool}
+        needed = {"why": str}
+        known = {**ALSO, **needed, **dict.fromkeys(("other_port", "broken", "no_login"), bool)}
     else:
         needed = ANSWERS.get(command, {})
         # If every login works, a stranger also got an account.
@@ -309,6 +311,7 @@ STEP = {
     **dict.fromkeys(("filled", "fields", "sent", "says"), list),
     "status": int,
     "failed": bool,
+    "silent": bool,
 }
 ROWS = {"filled": [str, str, str], "fields": [str, str], "sent": [str, int]}
 

@@ -1,0 +1,8 @@
+# The same app, but right after the first login there is something to read and to tick.
+services:
+  lobby:
+    image: python:3-alpine
+    command: ["python3", "-u", "/app/server.py"]
+    volumes: ["./server.py:/app/server.py:ro"]
+    environment: {HOUSE: page}
+    ports: ["8000:8000"]

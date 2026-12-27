@@ -1,0 +1,8 @@
+# The same app, but every page that a visitor gets is the login page, with an error as its status.
+services:
+  lobby:
+    image: python:3-alpine
+    command: ["python3", "-u", "/app/server.py"]
+    volumes: ["./server.py:/app/server.py:ro"]
+    environment: {CLOSED: "401"}
+    ports: ["8000:8000"]

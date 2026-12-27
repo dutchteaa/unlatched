@@ -86,6 +86,22 @@ def test_a_token_can_need_the_cookie_too(web):
     assert (result.credential, result.needs) == ("Authorization", (("Cookie", COPY_THIS),))
 
 
+@pytest.mark.parametrize(
+    ("sent", "more"),
+    [
+        ([COOKIE], True),
+        ([("Cookie", "session=s1")], False),
+        # Then the command has a token, and says it if the page needs a cookie too.
+        ([COOKIE, ("Authorization", "Bearer t1")], False),
+    ],
+)
+def test_we_know_if_someone_can_copy_the_wrong_cookie(web, sent, more):
+    first = check(web, [get("/a", *sent)])
+    result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])
+    assert result.still_open == ["/a"]
+    assert result.more_cookies == more
+
+
 def test_a_session_that_only_needs_itself_has_no_other_headers(web):
     first = check(web, [get("/a", COOKIE, ("X-Csrf-Token", "c5"), ("X-Trace", "t7"))])
     result = check_after_logout(Replayer(web.url, SECRET, pause=0), first, [logout()])

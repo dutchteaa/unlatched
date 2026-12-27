@@ -86,6 +86,7 @@ flowchart LR
 | **Well-known logins** | `admin / admin` works, and the app never asked you to change it |
 | **Apps that believe who you say you are** | Sending `Remote-User: admin` or `X-Forwarded-For: 127.0.0.1` opens private pages without a login |
 | **Sign-up that stays open** | You made your account, and the next stranger can make one too |
+| **Apps without a login** | One visitor saves something, and every other visitor can see it |
 
 It also shows **which other servers the app tried to contact**, such as one for updates or statistics. The sandbox has no internet, so nothing is sent.
 

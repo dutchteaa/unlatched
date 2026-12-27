@@ -287,6 +287,8 @@ def _line(step: dict, private: Private) -> str:
     line = f'{did} "{private.clean(step["pressed"])}", and was at {at}'
     for address, status in step.get("sent", [])[:3]:
         line += f". It sent the form to {private.address(address)} (status {status})"
+    if step.get("silent"):
+        line += ". The page sent nothing"
     if says := [private.clean(text) for text in step.get("says", [])]:
         quoted = ", ".join(f'"{text}"' for text in says)
         line += f". The page then said: {quoted}"

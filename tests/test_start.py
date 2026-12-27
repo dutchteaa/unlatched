@@ -455,8 +455,22 @@ def test_only_a_small_file_that_the_app_made_is_read(run_id, tmp_path):
 
 def test_an_app_that_never_answers_is_reported(run_id, tmp_path):
     path = broken(tmp_path, "import time; time.sleep(60)")
-    with pytest.raises(SandboxError, match="did not answer"):
+    with pytest.raises(sandbox.NoAnswer, match="did not answer"):
         start(run_id, path, timeout=3)
+
+
+def test_an_app_that_only_gives_errors_did_answer(run_id, tmp_path):
+    # So it listens on an address that we can reach.
+    code = (
+        "from http.server import *\n"
+        "class App(BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        self.send_error(503)\n"
+        "HTTPServer(('', 8000), App).serve_forever()\n"
+    )
+    with pytest.raises(SandboxError, match="did not answer") as caught:
+        start(run_id, broken(tmp_path, code), timeout=8)
+    assert not isinstance(caught.value, sandbox.NoAnswer)
 
 
 CHANGES = [
@@ -480,6 +494,29 @@ CHANGES = [
 )
 def test_the_likely_cause_is_named(logs, key):
     assert sandbox.likely_cause(logs, CHANGES).key == key
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'exec: "open-browser": executable file not found in $PATH',
+        "/entrypoint.sh: line 3: tool: command not found",
+        "/entrypoint.sh: 3: tool: not found",
+        "sh: tool: not found",
+    ],
+)
+def test_a_program_that_is_not_there_is_no_missing_file(line):
+    volume = CHANGES[3:4]
+    assert sandbox.causes_in_log(line, volume) == []
+    # Next to it, a file that is really missing still counts.
+    for missing in ("open /etc/app.conf: no such file", "/data/settings.json: not found"):
+        assert sandbox.causes_in_log(f"{line}\n{missing}", volume) == volume
+        assert sandbox.causes_in_log(f"{missing} {line}", volume) == volume
+
+
+def test_a_script_in_a_folder_that_is_not_there_can_be_a_missing_file():
+    # With a path, it can be a script from a folder of the user.
+    assert sandbox.causes_in_log("sh: 1: /scripts/start: not found", CHANGES[3:4]) == CHANGES[3:4]
 
 
 def test_no_cause_is_invented():

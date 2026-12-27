@@ -212,6 +212,19 @@ def test_the_steps_show_where_it_stopped():
     assert "zebra" not in text.lower()
 
 
+def test_a_form_that_the_page_did_not_send_says_so():
+    at = f"http://{OURS}/setup"
+    text = written(
+        {"pressed": "Install", "sent": [], "says": ["One moment"], "silent": True, "at": at},
+        {"pressed": "Next", "sent": [], "says": [], "at": at},
+    )
+    assert (
+        'Pressed "Install", and was at /setup. The page sent nothing. '
+        'The page then said: "One moment"'
+    ) in text
+    assert text.count("sent nothing") == 1
+
+
 def test_an_address_that_did_not_open_says_why():
     text = written(
         {"opened": f"http://{OURS}/", "error": "net::ERR_FAILED", "at": "about:blank"},
