@@ -10,9 +10,9 @@ CONFIRMED: Anyone can list the uploaded files
   The app shows a list of files in this folder, including the one we uploaded. That
   makes private files easy to find.
 
-  What we saw: the list of files contains d88fddf7f259.txt
+  What we saw: the list of files contains 0cbfae279af9.txt
     /files/
-  Try it: curl http://127.0.0.1:33885/files/
+  Try it: curl http://127.0.0.1:45389/files/
 ```
 
 ## Confirmed or review
@@ -96,7 +96,8 @@ Send them the address, the `curl` command and the version of the app. Until ther
 That is good news, but it doesn't mean the app is safe. It means nothing was found in the requests that were tested. The end of the report shows how many that were, and what was skipped:
 
 ```text
-Tested without a login: 1 public before login, 13 protected, 3 came with the app
+Tested without a login: 1 public before login, 13 protected (1 the same for everyone), 3
+came with the app
 Skipped: 8 can change something
 After logout: the old session stopped working (9 pages tested)
 Well-known logins: none of the 4 we tried works
