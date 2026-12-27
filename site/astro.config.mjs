@@ -29,6 +29,7 @@ export default defineConfig({
         { label: 'Test your first app', slug: 'docs' },
         { label: 'Read the report', slug: 'docs/report' },
         { label: 'Options', slug: 'docs/options' },
+        { label: 'Before you release', slug: 'docs/release' },
         { label: 'The sandbox', slug: 'docs/sandbox' },
         { label: 'What it does not test', slug: 'docs/limits' },
         { label: 'Questions', slug: 'docs/questions' },

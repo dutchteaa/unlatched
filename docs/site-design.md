@@ -32,6 +32,7 @@ People should try unlatched. The site shows in a few seconds what it does, and t
 | `/docs/` | Install unlatched and test the first app |
 | `/docs/report/` | Confirmed and review, how to check a finding, how to report it privately |
 | `/docs/options/` | Every option with an example, and the exit codes |
+| `/docs/release/` | For makers: test your own app before you release it |
 | `/docs/sandbox/` | What happens to the compose file, and what to do if an app won't start |
 | `/docs/limits/` | What is not tested, and why |
 | `/docs/questions/` | Common questions |
