@@ -1,21 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 - 2026-12-27
 
-- **If a login changed nothing on all protected pages, this is no clean result anymore.** Then unlatched only saw the empty frame of the app, and no private data. The report says so, and the exit code is `2`. Something that was found still makes it `1`.
-- **Apps without a login can be tested too.** If unlatched finds no login, it now looks if one visitor can see what another one saved. If so, that is one thing to review for the whole app, and it still looks for open folder listings and the well-known addresses. Before, it stopped with "found no login or sign-up page". With `--manual`, the steps now say what to do if there is no login.
+**Two things are different from 0.5.3, and can give another result for the same app:**
+
+- **If a login changes nothing on all protected pages, this is no clean result anymore.** Then unlatched only saw the empty frame of the app, and no private data. The report now says "Nothing private was tested", and the exit code is `2`. In 0.5.3, such a run could end with "Nothing found" and exit code `0`. If something was found, it is still `1`.
+- **Apps without a login can be tested too.** If unlatched finds no login, it now looks if one visitor can see what another one saved. If so, that is one thing to review for the whole app, with exit code `1`. It also still looks for open folder listings and the well-known addresses. In 0.5.3, it stopped with "found no login or sign-up page" and exit code `2`. With `--manual`, the steps now say what to do if there is no login.
+
+Less to review that says nothing:
+
 - A page that only gives an error without a login, such as a `500`, is no longer something to review. It is skipped, and the report says how many there were. Test text on such a page is still a leak.
 - Some apps copy their own pictures, videos and sounds to an empty folder when they start. Those are no longer something to review, but only if a picture that we uploaded came back. Otherwise we don't know if the pictures of a user are open too.
-- If every page of an app gives an error, unlatched now says that, with the last messages of the app on your screen. Before, it could say that it found no login page. Some apps only accept their own address, and then the advice says what to look for.
+
+The automatic browser tries more. That doesn't mean that it now gets into every app, so also look at what the report says that was not tested:
+
 - Some apps ask for something right after the login, such as to accept their terms. The automatic browser now ticks the boxes and presses the button that goes on. Before, it could say that it could not log in. It still can't do this if you have to fill something in there, or if the page doesn't show which button goes on.
+- The automatic browser now waits up to 3 seconds for a form that the page only sends a moment later, such as one of a setup. If the page still sends nothing, unlatched says so, and no longer gives advice about a login.
 - If an app doesn't take a form with only our test text, the browser sends it once more with a number or a choice from a list, if the form has a field for that.
+- The automatic browser now chooses the file that an upload field asks for, if it has one like that. It also stops sending files that a field refuses. Before, it could send the same ones again on every page.
 - If a page took no file, the browser tries it once more after it made something there. Some apps only take a file if there is something that it can belong to.
-- If the app doesn't start because a program is not in its image, unlatched no longer blames a file or folder that it left out.
+
+Clearer messages if something goes wrong:
+
+- If every page of an app gives an error, unlatched now says that, with the last messages of the app on your screen. Before, it could say that it found no login page. Some apps only accept their own address, and then the advice says what to look for.
+- If the automatic browser can't log in, the advice now says that the sandbox starts empty. So an account of your real app doesn't work there, but some apps can make one from a setting in the compose file.
+- If an app stops because a program is not in its image, unlatched no longer takes that for a missing file or folder.
 - If your compose file uses the network of your computer (`network_mode: host`) and the app runs but never answers, unlatched now says that this is the likely cause. Without that network, some apps can only be reached from inside their own container.
 - If your compose file has one service and no port, the message now names that service, and says where to find the port for `--port`.
-- The automatic browser now waits up to 3 seconds for a form that the page only sends a moment later, such as one of a setup. If the page still sends nothing, unlatched says so, and no longer gives advice about a login.
-- The automatic browser now chooses the file that an upload field asks for, if it has one like that. It also stops sending files that a field refuses. Before, it could send the same ones again on every page.
-- If the automatic browser can't log in, the advice now says that the sandbox starts empty. So an account of your real app doesn't work there, but some apps can make one from a setting in the compose file.
+
+And in the report:
+
 - If the browser sent more than one cookie, the command for "You stay logged in after logging out" now says that you may need to copy them all. With only one, it could look as if the finding was wrong.
 - The saved report now also says how many pages, forms and files the automatic browser used, and if a file was sent without an answer.
 
