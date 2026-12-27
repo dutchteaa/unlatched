@@ -9,6 +9,7 @@ import json
 import queue
 import re
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -375,6 +376,16 @@ def test_login_words_in_other_languages_do_not_match_logout(label, expected):
             ],
             ["Wachtwoord", "Passwort", "Mot de passe", "Contraseña"],
         ),
+        (
+            browser.ACCOUNT,
+            ["Mijn profiel", "Gebruikers", "Konto", "Mon compte", "Mi cuenta", "Usuarios"],
+            ["Kontostand", "Lijst", "Rezepte", "Tous", "Todo"],
+        ),
+        (
+            browser.AMOUNT,
+            ["Aantal", "Prijs", "Anzahl", "Preis (EUR)", "Quantité", "Cantidad", "Precio"],
+            ["Preisgericht", "Titel", "Description", "Nombre"],
+        ),
     ],
 )
 def test_other_language_word_lists(pattern, good, bad):
@@ -473,6 +484,8 @@ ONLY_ENGLISH = {
     "ICON_ADD": r"\b(new|add|plus|create|compose|write|upload)\b",
     "LOGIN_FIELD": r"mail|user|login|account|identifier",
     "NOT_LOGIN_FORM": r"newsletter|subscrib|mailing|updates|contact|comment|feedback",
+    "ACCOUNT": r"\b(accounts?|profiles?|users?|avatar)\b",
+    "AMOUNT": r"\b(amounts?|quantity|qty|prices?|costs?|servings|portions)\b",
 }
 
 
@@ -490,6 +503,9 @@ def test_every_list_of_words_is_in_that_test():
     only_english = {"OTHER_LOGIN", "OTHER_ICON", "NOT_VERIFIED", "CAPTCHA_FIELD"}
     # These are whole sentences, lists of the others, or have only words that English doesn't have.
     others = {"VERIFY_EMAIL_TEXT", "NOT_AWAY", "PASSWORD_WORD"}
+    # These only decide what we say about an app without a login.
+    others |= {"LOGIN_WITH", "LOGIN_ADDRESS", "API_KEY"}
+    others |= {"OTHER_PICTURES"}  # no words, but kinds of files
     assert lists - only_english - others == set(ONLY_ENGLISH) - {"SEARCH"}
 
 
@@ -1727,6 +1743,78 @@ def test_uploads_that_fail_are_counted(monkeypatch, works):
     assert (visitor.uploads, visitor.failed_uploads) == ((2, 0) if works else (0, 2))
 
 
+@pytest.mark.parametrize(
+    ("accept", "pictures"),
+    [
+        ("", (False, True)),
+        ("*/*", (False, True)),
+        (".TXT, image/*", (False, True)),
+        ("text/plain,.png", (False, True)),
+        ("image/*", (True,)),
+        ("image/png", (True,)),
+        (".jpg, .png", (True,)),
+        (".txt", (False,)),
+        ("text/*", (False,)),
+        # None of our files fits. Then only the one that looks the most like it.
+        ("image/jpeg", (True,)),
+        (".jpg,.webp", (True,)),
+        (".md,text/html,.docx", (False,)),
+        ("application/zip", (False,)),
+        # No picture of ours, only a part of a longer word.
+        (".pngx", (False,)),
+    ],
+)
+def test_the_file_fits_with_what_the_field_asks_for(accept, pictures):
+    assert browser.files_for(accept) == pictures
+
+
+def test_a_field_that_refused_our_files_gets_no_more(monkeypatch):
+    visitor, chosen = uploading(monkeypatch, works=True), []
+    monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, p: {"buffer": FILE, "p": p})
+    choose = SimpleNamespace(set_input_files=lambda file: chosen.append(file["p"]))
+    field = {"kind": "file", "accept": "", "name": "file", "index": 0}
+    visitor.fields = lambda root: [(field, choose)]
+
+    def upload(status, address="http://127.0.0.1:1/import/1", page="/notes"):
+        """Send what the field still wants, and return which files those were."""
+        chosen.clear()
+        visitor.files_on = page
+        for picture in (False, True):
+            if visitor.wants_file(field, picture):
+                visitor.set_files(None, picture)
+                answer = answer_to("POST", status)
+                answer.request.url = answer.url = address
+                answer.request.headers = {"content-type": FORM_DATA}
+                answer.request.post_data_buffer = None
+                visitor.on_response(answer)
+        return list(chosen)
+
+    assert upload(400) == [False, True]
+    assert upload(400) == []
+    # The same field on another page can go somewhere else, and only its first file tells.
+    assert upload(400, "http://127.0.0.1:1/import/2", page="/tasks") == [False]
+    assert upload(200, "http://127.0.0.1:1/avatar", page="/me") == [False, True]
+    assert upload(200, "http://127.0.0.1:1/avatar", page="/me") == [False, True]
+    # A busy app did not look at the file.
+    assert upload(503, "http://127.0.0.1:1/busy", page="/busy") == [False, True]
+    assert upload(503, "http://127.0.0.1:1/busy", page="/busy") == [False, True]
+    # After we made something, once more.
+    fields, visitor.fields = visitor.fields, lambda root=None: fields(root)
+    visitor.files_on = "/notes"
+    visitor.try_files_again()
+    assert upload(400) == [False, True]
+    visitor.try_files_again()
+    assert upload(400) == []
+    # If none of our files fits, it is the same field on every page.
+    field.update(accept=".zip", name="import")
+    assert upload(400, "http://127.0.0.1:1/zip") == [False]
+    assert upload(400, "http://127.0.0.1:1/zip", page="/tasks") == []
+    # An app can take more than it says.
+    field["accept"] = ".md"
+    assert upload(201, "http://127.0.0.1:1/md") == [False]
+    assert upload(201, "http://127.0.0.1:1/md", page="/tasks") == [False]
+
+
 FILE = b"a picture"
 FORM_DATA = "multipart/form-data; boundary=x"
 
@@ -2139,6 +2227,19 @@ def test_a_setup_code_that_we_do_not_have_is_explained():
             "found no login or sign-up page",
         ),
         (
+            {"got_page": True, "only_failed": 400},
+            "every page that we opened gave an error: 400",
+        ),
+        # We tried to log in there, but no page has a link to it.
+        ({"login_page": "/login"}, "could not create an account or log in"),
+        ({"login_page": "/", "silent": {"a form"}}, browser.NOTHING_SENT),
+        # A form that did send something says more.
+        (
+            {"login_page": "/", "silent": {"a form"}, "sent_form": True},
+            "could not create an account or log in",
+        ),
+        ({"saw_captcha": True, "silent": {"a form"}}, "the sign-up page has a captcha"),
+        (
             {"wants_email_verification": True},
             "the app wants to verify your email address, and no email can arrive in the sandbox",
         ),
@@ -2377,6 +2478,54 @@ def test_open_tracks_whether_the_app_only_answered_with_errors():
     assert (visitor.got_error, visitor.got_page) == (True, False)
     visitor.open("/")
     assert (visitor.got_error, visitor.got_page) == (True, True)
+
+
+@pytest.mark.parametrize(
+    ("statuses", "found"),
+    [
+        ([400, 404, 404], 400),
+        ([403, 502, 404], 403),
+        ([200, 404, 404], 0),
+        ([404, 404, 200], 0),  # some apps have nothing on their start page
+        ([404, 200, 404], 0),
+    ],
+)
+def test_open_remembers_if_every_page_gave_an_error(statuses, found):
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.patience = "http://127.0.0.1:1", 0
+    visitor.settle = lambda page: None
+    visitor.page = Answers(*((status, "") for status in statuses))
+    for path in ("/", "/login", "/signup"):
+        visitor.open(path)
+    assert visitor.only_failed == found
+
+
+def test_what_our_own_proxy_blocks_is_no_error_of_the_app():
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.settle = "http://127.0.0.1:1", lambda page: None
+    blocked = {"x-unlatched-blocked": "https://rooms.example/"}
+    answer = SimpleNamespace(status=403, headers=blocked)
+    visitor.page = SimpleNamespace(goto=lambda address, wait_until: answer)
+    visitor.open("/")
+    assert not visitor.only_failed
+
+
+@pytest.mark.parametrize(
+    ("login_page", "why"),
+    [
+        (None, "every page that we opened gave an error: 400"),
+        ("/", "the app did not accept this --user and --password"),
+    ],
+)
+def test_a_given_login_was_not_refused_if_there_was_no_page_for_it(login_page, why):
+    visitor = object.__new__(browser.Visitor)
+    visitor.given_logins, visitor.only_given = [("boss", "x")], True
+
+    def log_in(*_):
+        visitor.only_failed, visitor.login_page = 400, login_page
+
+    visitor.log_in = log_in
+    assert visitor.find_a_way_in() == {"ok": False, "why": why}
 
 
 def test_the_setup_code_is_remembered_but_not_shown(monkeypatch):
@@ -2696,6 +2845,214 @@ def test_a_two_step_login_page_is_recognised_and_other_forms_are_not(
     assert visitor.has_login_step() is expected
 
 
+def secret_in(name, *others, form=0):
+    """A field for a password, with these other fields next to it."""
+    fields = [field(name, "password", form=form)]
+    return fields + [field(other, form=form) for other in others]
+
+
+@pytest.mark.parametrize(
+    ("fields", "login"),
+    [
+        ([], False),
+        (secret_in("password"), True),
+        (secret_in("password", "user"), True),
+        (secret_in("password", "team"), True),
+        # This can only be a setting.
+        (secret_in("new password"), False),
+        (secret_in("password", "title", "color", "language"), False),
+        # A sign-up also asks for a new password, and can have more fields.
+        (secret_in("new password", "email"), True),
+        (secret_in("password", "title", "color", "language", "username"), True),
+        # Only what is in the same form says something about it.
+        ([*secret_in("new password"), field("user name", form=1)], False),
+        ([*secret_in("password"), *(field(name, form=1) for name in "abc")], True),
+        ([*secret_in("new password", form=None), field("user name", form=1)], True),
+        # Hidden fields are no questions, but the form itself can still be behind a button.
+        ([*secret_in("password"), *(field(n, "hidden", form=0) for n in "abc")], True),
+        ([field("password", "password", form=0, visible=False)], True),
+        # Some fields have an example of an address in their name.
+        (secret_in("new password", "proxy http://user:pass@proxy.example:8080"), False),
+        (secret_in("new password", "user http://proxy.example"), True),
+    ],
+)
+def test_a_password_field_that_can_not_be_a_login(fields, login):
+    visitor = page_with(path="/settings", fields=fields)
+    visitor.watching, visitor.has_captcha, visitor.lines = True, lambda: False, list
+    visitor.watch()
+    assert visitor.saw_login is login
+    assert visitor.password_page == ("" if login or not fields else "/settings")
+
+
+@pytest.mark.parametrize("name", ["api key", "mail_api_key", "apikey", "access token", "secret"])
+def test_a_field_for_a_key_is_no_place_to_turn_a_login_on(name):
+    visitor = page_with(path="/keys", fields=secret_in(name, "title", "color", "language"))
+    visitor.watching, visitor.has_captcha, visitor.lines = True, lambda: False, list
+    visitor.watch()
+    assert not visitor.saw_login and not visitor.password_page
+    # But without the other fields, it can still be a login.
+    visitor = page_with(path="/keys", fields=secret_in(name))
+    visitor.watching, visitor.has_captcha, visitor.lines = True, lambda: False, list
+    visitor.watch()
+    assert visitor.saw_login
+
+
+@pytest.mark.parametrize(
+    ("info", "login"),
+    [
+        (control("Log in"), True),
+        (control("Create an account", visible=False), True),
+        (control("My profile"), True),
+        (control("Continue with Google"), True),
+        (control("Continue with Microsoft"), True),
+        (control("Weiter mit Google"), True),
+        (control("Mit Apple fortfahren"), True),
+        (control("Continuer avec votre compte Google"), True),
+        (control("Microsoft"), True),
+        (control("Google / GitHub"), True),
+        (control("Microsoft Entra ID"), True),
+        (control("Company SSO"), True),
+        (control("Link: OAuth"), True),
+        (control("OpenIDConnect"), True),
+        (control("Go", href="http://127.0.0.1:1/auth/google"), True),
+        (control("Our company", href="http://127.0.0.1:1/connect/microsoft"), True),
+        (control("") | {"hint": "google"}, True),
+        # The name of a company or a part of a word says nothing about a login.
+        (control("Microsoft Office files"), False),
+        (control("Import from GitHub"), False),
+        (control("Files", href="http://127.0.0.1:1/files/microsoft"), False),
+        (control("Apple pie"), False),
+        (control("Pineapple"), False),
+        (control("Espresso"), False),
+        (control("Lesson 1", href="http://127.0.0.1:1/lesson/1"), False),
+        (control("") | {"hint": "fa user circle"}, True),
+        (control("") | {"hint": "sign in alt"}, True),
+        (control("More", href="http://127.0.0.1:1/login"), True),
+        (control("Our code", href="https://github.com/"), False),
+        (control("Add a list"), False),
+        (control("Settings"), False),
+        (control("") | {"hint": "fa gear"}, False),
+    ],
+)
+def test_everything_that_can_lead_to_a_login_is_noticed(info, login):
+    visitor = page_with(controls=[info])
+    visitor.watching, visitor.has_captcha, visitor.lines = True, lambda: False, list
+    visitor.watch()
+    assert visitor.saw_login is login
+    # Only if we look for it, because this takes time on every page.
+    quiet = page_with(controls=[info])
+    quiet.watch()
+    assert not quiet.saw_login
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize(
+    ("status", "headers", "closed"),
+    [
+        (401, {}, True),
+        (403, {}, True),
+        (404, {}, False),
+        # Our own proxy stopped this, and not the app.
+        (403, {"x-unlatched-blocked": "http://rooms.example/"}, False),
+    ],
+)
+def test_an_app_that_refuses_us_somewhere_can_have_a_login(method, status, headers, closed):
+    visitor = object.__new__(browser.Visitor)
+    visitor.base, visitor.places, visitor.asked = "http://a", {"http://a"}, set()
+    visitor.is_container = lambda name: False
+    visitor.noting, visitor.sent = True, []
+    answer = answer_to(method, status, headers)
+    answer.url = answer.request.url = "http://a/items"
+    visitor.on_response(answer)
+    assert visitor.was_closed is closed
+
+
+def test_we_wait_for_a_form_that_sent_nothing_yet_but_only_once():
+    fields, waits = [field("password", "password")], []
+    visitor = page_with(fields=fields)
+    visitor.login, visitor.settle = ("me", "secret"), lambda: None
+
+    def wait(milliseconds, sends_after=None):
+        waits.append(milliseconds)
+        visitor.went_out = len(waits) == sends_after
+
+    def press(name="Go", **values):
+        waits.clear()
+        visitor.went_out = values.get("went_out", False)
+        visitor.page.wait_for_timeout = lambda ms: wait(ms, values.get("sends_after"))
+        silent = visitor.is_silent(visitor.this_form(), name)
+        return silent, sum(waits)
+
+    assert press(went_out=True) == (False, 0)
+    silent, waited = press(sends_after=4)
+    assert not silent and waited < 3000
+    silent, waited = press()
+    assert silent and waited == 3000
+    assert press() == (True, 0)  # the page itself refused it, and says the same again
+    assert press("Another button") == (True, 3000)
+    # Something new to fill in is the next step, and that needs no request.
+    form = visitor.this_form()
+    fields[:] = [field("code")]
+    waits.clear()
+    assert not visitor.is_silent(form, "Next") and not waits
+    # But a page without any field can be a message.
+    fields.clear()
+    assert visitor.is_silent(form, "Next") and waits
+    # A button without anything to fill in can be any button, such as an icon in the menu.
+    waits.clear()
+    assert not visitor.is_silent((visitor.page.url,), "") and not waits
+    # Only for a form to get in.
+    visitor.login = None
+    waits.clear()
+    assert not visitor.is_silent(form, "Save") and not waits
+
+
+NO_LOGIN = {"ok": False, "why": "found no login or sign-up page"}
+
+
+@pytest.mark.parametrize(
+    "doubt",
+    [
+        *({name: True} for name in ("got_error", "unclear", "saw_captcha", "tried_sign_up")),
+        {"was_closed": True},
+        {"setup_code": "a-code"},
+        {"given_logins": [("boss", "x")]},
+        {"missing": {"http://localhost:9"}},
+    ],
+)
+def test_an_app_without_a_login_leaves_no_doubt(doubt):
+    def enter(**values):
+        visitor = object.__new__(browser.Visitor)
+        visitor.setup_code, visitor.given_logins = "", []
+        visitor.missing = visitor.not_loaded = visitor.not_reached = set()
+        visitor.find_a_way_in = lambda: NO_LOGIN
+        for name, value in values.items():
+            setattr(visitor, name, value)
+        return visitor.enter()
+
+    assert enter() == NO_LOGIN | {"no_login": True}
+    assert "no_login" not in enter(**doubt)
+
+
+def test_without_time_there_is_no_proof():
+    visitor, guest = object.__new__(browser.Visitor), page_with()
+    for who in (visitor, guest):
+        who.missing = who.not_loaded = who.not_reached = set()
+        who.setup_code, who.given_logins = "", []
+    guest.context, guest.clear_the_way = SimpleNamespace(close=lambda: None), lambda: None
+    guest.open, guest.open_menus = lambda address: True, list
+    guest.visit_pages = lambda *_, **__: []  # the time was up before it opened a page
+    visitor.someone_else = lambda: guest
+    assert visitor.visit() == {"ok": True, "open": False, "page": "", "password_page": ""}
+    guest.seen_at = "/list"
+    assert visitor.visit()["open"] is True
+    # Whoever of the two came across a login, or was sent away.
+    for who, name in ((visitor, "saw_login"), (guest, "saw_login"), (guest, "was_closed")):
+        setattr(who, name, True)
+        assert visitor.visit() == {"ok": True, "open": False, "page": "", "password_page": ""}
+        setattr(who, name, False)
+
+
 def test_go_to_login_finds_a_two_step_page_and_ignores_a_newsletter():
     pages = {
         "/": ("/login", "Sign in", [field("email", "email")], [control("Next", submit=True)]),
@@ -2948,6 +3305,123 @@ def test_login_form_in_own_iframe_is_found_and_foreign_frames_are_ignored():
     assert visitor.own_frames() == []
     assert visitor.passwords() == 0
     assert visitor.form_with_password() == top.body
+
+
+class AfterLogin(browser.Visitor):
+    """What the browser sees right after it sent a login. A box can wake up the button "Open"."""
+
+    def __init__(self, fields=(), controls=(), dialog=False, status=200):
+        self.seen, self.to_press, self.dialog = fields, controls, dialog
+        self.statuses, self.login_statuses = (), (status,)
+        self.ticked, self.pressed, self.captcha = [], [], False
+        self.known = {"Sign in", "Name", "Remember me"}
+        self.page = SimpleNamespace(url="/", wait_for_timeout=lambda _: None, locator=self.locator)
+
+    def locator(self, selector):
+        assert selector == browser.DIALOGS
+        return SimpleNamespace(count=lambda: int(self.dialog), nth=lambda _: "dialog")
+
+    def look(self, page):
+        return "/", " ".join(self.pressed)
+
+    def has_captcha(self):
+        return self.captcha
+
+    def read(self, selector, script, root):
+        if self.pressed or (self.dialog and not root):
+            return []  # the page after this has nothing to press
+        if script == browser.READ_FIELDS:
+            tick = self.ticked.append
+            return [
+                (i, SimpleNamespace(evaluate=lambda _, i=i: tick(i["label"]))) for i in self.seen
+            ]
+        awake = [{**i, "visible": i["visible"] or bool(self.ticked)} for i in self.to_press]
+        return [({"hint": "", "index": n, **i}, i["label"]) for n, i in enumerate(awake)]
+
+    def click(self, control, sends=False):
+        self.pressed.append(control)
+        return True
+
+
+def box(label, kind="checkbox", checked=False, required=False, beside=""):
+    info = {"visible": True, "kind": kind, "checked": checked, "required": required, "index": 0}
+    return info | {"label": label, "name": label, "beside": beside, "search": False}
+
+
+ASLEEP = control("Open", visible=False)
+YES, NO = control("I agree", True), control("I do not agree", True)
+
+
+@pytest.mark.parametrize("dialog", [True, False])
+@pytest.mark.parametrize(
+    ("fields", "controls", "ticked", "pressed"),
+    [
+        # The button that wakes up is the right one, whatever the words are.
+        ([box("I have seen this")], [control("Stay here"), ASLEEP], ["I have seen this"], ["Open"]),
+        ([box("", beside="Gelesen")], [ASLEEP], [""], ["Open"]),
+        ([], [control("Continue")], [], ["Continue"]),
+        ([], [control("Einverstanden")], [], ["Einverstanden"]),
+        ([], [NO, YES], [], ["I agree"]),
+        ([], [control("Decline"), control("Accept")], [], ["Accept"]),
+        ([box("Already on", checked=True)], [control("Continue")], [], ["Continue"]),
+        # Here we can't tell which one goes on.
+        ([], [control("Ablehnen"), control("Akzeptieren")], [], []),
+        # A box about something that we never do stays empty, and so does one against robots.
+        ([box("Delete my old data")], [control("Continue")], [], ["Continue"]),
+        ([box("", beside="Reset everything")], [ASLEEP], [], []),
+        ([box("I am not a robot")], [control("Continue")], [], ["Continue"]),
+        # This was on the login page too, such as after a wrong password.
+        ([box("Remember me")], [control("Sign in", True)], [], []),
+        # The app itself, or a form for something else.
+        ([box("Name", "text")], [control("Continue")], [], []),
+        ([box("Search", "text")], [control("Continue")], [], []),
+        ([box("Password again", "password")], [control("Continue")], [], []),
+        ([], [control("Delete everything")], [], []),
+        ([], [control("Log out")], [], []),
+        ([], [control("Log in with another name")], [], []),
+        ([], [control("Continue with Google")], [], []),
+        ([], [control("Back"), control("Menu"), control("My profile")], [], []),
+        ([], [control("Read more", href="http://127.0.0.1:1/more")], [], []),
+    ],
+)
+def test_a_step_after_the_login(dialog, fields, controls, ticked, pressed):
+    visitor = AfterLogin(fields, controls, dialog)
+    visitor.finish_login()
+    assert (visitor.ticked, visitor.pressed) == (ticked, pressed)
+
+
+@pytest.mark.parametrize(
+    "controls",
+    [
+        [control("New note"), control("Continue")],
+        [control(name) for name in ("Rooms", "Plans", "People", "Continue")],
+    ],
+)
+def test_the_app_itself_is_no_step_after_the_login(controls):
+    visitor = AfterLogin(controls=controls)
+    visitor.finish_login()
+    assert visitor.pressed == []
+
+
+@pytest.mark.parametrize(
+    ("status", "pressed"), [(200, True), (403, True), (400, False), (500, False)]
+)
+def test_the_right_login_can_get_a_403_until_the_step_is_done(status, pressed):
+    visitor = AfterLogin([box("I have seen this")], [control("Continue")], status=status)
+    visitor.finish_login()
+    assert bool(visitor.pressed) is pressed
+
+
+def test_nothing_is_accepted_after_a_refused_login_or_with_a_captcha():
+    fields, controls = [box("I have seen this")], [control("Continue")]
+    refused = AfterLogin(fields, controls, status=401)
+    guarded = AfterLogin(fields, controls)
+    guarded.captcha = True
+    elsewhere = AfterLogin(fields, controls)
+    elsewhere.known = None  # we did not send a login
+    for visitor in (refused, guarded, elsewhere):
+        visitor.finish_login()
+        assert visitor.ticked == visitor.pressed == []
 
 
 class Input:
@@ -5302,6 +5776,7 @@ def test_every_bug_in_leaky_is_found(state_dir):
 
 @pytest.mark.docker
 def test_settings_of_the_user_do_not_change_the_result(tmp_path, monkeypatch):
+    download_packages()  # not through the proxy below
     # Docker gives this proxy to each container that `docker run` starts. It doesn't exist.
     proxies = {"httpProxy": "http://192.0.2.1:3128", "httpsProxy": "http://192.0.2.1:3128"}
     config = tmp_path / "docker"
@@ -5568,6 +6043,28 @@ def test_an_app_that_needs_a_setup_first_is_tested_completely():
 
 
 @pytest.mark.docker
+@pytest.mark.parametrize(
+    ("wait", "expected"),
+    [
+        (1000, {"ok": True, "how": "created an account and logged in"}),
+        (600_000, {"ok": False, "why": browser.NOTHING_SENT}),
+    ],
+)
+def test_a_setup_that_sends_its_form_a_moment_later(run_id, tmp_path, wait, expected):
+    shutil.copy(APPS / "setup" / "server.py", tmp_path)
+    app = tmp_path / "docker-compose.yml"
+    service = {"image": "python:3-alpine", "command": ["python3", "/server.py"]}
+    service |= {"ports": ["8000:8000"], "volumes": ["./server.py:/server.py:ro"]}
+    service["environment"] = {"WAIT": str(wait)}
+    app.write_text(json.dumps({"services": {"lists": service}}))
+    port = int(start(run_id, app, entry=("lists", 8000)).rpartition(":")[2])
+    with AutomaticBrowser(run_id, port, CANARY) as visitor:
+        assert visitor.do("enter") == expected
+        silent = [step for step in visitor.steps if step.get("silent")]
+    assert bool(silent) is not expected["ok"]
+
+
+@pytest.mark.docker
 def test_an_app_made_of_web_components_is_tested_completely():
     person = FakePerson(interactive=False)
     report = run_app(APPS / "parts" / "docker-compose.yml", person)
@@ -5828,6 +6325,34 @@ def test_an_app_that_hides_if_you_are_logged_in_is_tested_completely():
 
 
 @pytest.mark.docker
+def test_an_app_that_only_gives_errors_is_not_an_app_without_a_login():
+    with pytest.raises(SandboxError, match="every page that we opened gave an error: 400"):
+        run_app(APPS / "lobby" / "other-name.yml", FakePerson(interactive=False))
+
+
+@pytest.mark.docker
+def test_a_login_page_can_have_an_error_as_its_status():
+    person = FakePerson(interactive=False)
+    report = run_app(APPS / "lobby" / "closed.yml", person)
+    assert "admin/admin, and chose a new password" in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert report.findings == []
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("kind", ["page", "dialog"])
+def test_an_app_that_wants_something_after_the_login_is_tested_completely(kind):
+    person = FakePerson(interactive=False)
+    report = run_app(APPS / "lobby" / f"house-{kind}.yml", person)
+    assert "admin/admin, and chose a new password" in person.screen
+    assert report.canary_seen
+    assert "the old session stopped working" in report.logout
+    assert report.logins == "none of the 4 we tried works"
+    assert report.findings == []
+
+
+@pytest.mark.docker
 def test_an_app_that_only_works_on_its_own_address_is_tested_completely(state_dir):
     person = FakePerson(interactive=False)
     try:
@@ -6017,6 +6542,131 @@ def test_the_app_never_sees_how_we_hide_a_visit(run_id, tmp_path):
     assert not [e for e in sent if e.started > signed_up and e.path == "/" and not e.sent_cookies]
 
 
+# A list for everyone, without a login. OTHERS has more pages, and MORE is on every page.
+OPEN_LIST = """
+import secrets
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+
+ITEMS, MORE, OTHERS, APART = {}, "", {}, False
+ADD = "<form method=post action=/items><input name=item><button>Add</button></form>"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        who = self.headers.get("Cookie", "who=new").partition("=")[2] if APART else ""
+        status, page = OTHERS.get(self.path, (200, ""))
+        if self.path == "/list":
+            page = "".join(f"<li>{escape(item)}</li>" for item in ITEMS.get(who, []))
+        elif self.path == "/":
+            page = ADD
+        elif not page:
+            status = 404
+        links = "<a href=/>Home</a> <a href=/list>Everything</a> "
+        self.answer(status, f"<title>Things</title><h1>Things to buy</h1>{links}{MORE}{page}")
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.startswith("/import/"):
+            self.answer(400, "We can't read this file")
+            return
+        form = parse_qs(body.decode())
+        who = secrets.token_hex(8) if APART else ""
+        ITEMS.setdefault(who, []).extend(form.get("item", []))
+        self.answer(303, "", [("Location", "/list"), ("Set-Cookie", f"who={who}")])
+
+    def answer(self, status, page, headers=()):
+        self.send_response(status)
+        for name, value in [*headers, ("Content-Type", "text/html")]:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(page.encode())))
+        self.end_headers()
+        self.wfile.write(page.encode())
+
+
+ThreadingHTTPServer(("", 8000), Handler).serve_forever()
+"""
+# Every page has a field to import something, and the app never takes our files there.
+IMPORT = """<input type=file id=import accept=".docx,application/zip"><script>
+document.getElementById("import").onchange = event => {
+  const body = new FormData();
+  body.append("file", event.target.files[0]);
+  fetch("/import/" + Date.now(), {method: "POST", body});
+};
+</script>"""
+LOGIN_FORM = "<form><input name=user><input type=password name=password><button>Go</button></form>"
+LOCK = "<form><label>New password for this app <input type=password name=new></label></form>"
+ICON = "<button><i class='fa fa-user'></i></button>"
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("changes", "is_open", "password_page"),
+    [
+        ({}, True, ""),
+        ({"MORE": "<a href=/lock>Settings</a>", "OTHERS": {"/lock": (200, LOCK)}}, True, "/lock"),
+        # There is a login, but no page leads to it. What we say has to be true then too.
+        ({"OTHERS": {"/hidden-door": (200, LOGIN_FORM)}}, True, ""),
+        # Here we may not say that everyone can see everything.
+        ({"MORE": ICON}, False, ""),
+        ({"APART": True}, False, ""),
+        ({"MORE": "<a href=/safe>Safe</a>", "OTHERS": {"/safe": (403, "No")}}, False, ""),
+        ({"MORE": "<a href=/door>Door</a>", "OTHERS": {"/door": (200, LOGIN_FORM)}}, False, ""),
+        # No page leads to this login either, but we try this address ourselves.
+        ({"OTHERS": {"/login": (200, LOGIN_FORM)}}, False, ""),
+    ],
+)
+def test_an_app_without_a_login(run_id, tmp_path, changes, is_open, password_page):
+    server = OPEN_LIST
+    for name, value in changes.items():
+        server = server.replace("\n\n\nclass", f"\n{name} = {value!r}\n\n\nclass", 1)
+    (tmp_path / "server.py").write_text(server)
+    app = tmp_path / "docker-compose.yml"
+    service = {"image": "python:3-alpine", "command": ["python3", "/server.py"]}
+    service |= {"ports": ["8000:8000"], "volumes": ["./server.py:/server.py:ro"]}
+    app.write_text(json.dumps({"services": {"things": service}}))
+    port = int(start(run_id, app, entry=("things", 8000)).rpartition(":")[2])
+    with AutomaticBrowser(run_id, port, CANARY) as visitor:
+        assert visitor.do("before")["ok"]
+        answer = visitor.do("enter")
+        found_login = "/login" in changes.get("OTHERS", {})
+        why = "could not create an account or log in" if found_login else NO_LOGIN["why"]
+        assert answer["why"] == why
+        if "no_login" not in answer:  # before that, it already came across something
+            assert not is_open
+            return
+        assert visitor.do("use", seconds=90)["made"]
+        assert visitor.do("pause")["ok"]
+        answer = visitor.do("visit")
+    page = "/list" if is_open else ""
+    found = {"open": is_open, "page": page, "password_page": password_page}
+    assert answer == {"ok": True, **found}
+
+
+@pytest.mark.docker
+def test_a_field_that_is_on_every_page_and_takes_no_file(run_id, tmp_path):
+    pages = {f"/{name}": (200, f"<h2>All about {name}</h2>") for name in ("tea", "rice", "corn")}
+    links = "".join(f"<a href={page}>{page}</a> " for page in pages)
+    server = OPEN_LIST
+    for name, value in {"MORE": links + IMPORT, "OTHERS": pages}.items():
+        server = server.replace("\n\n\nclass", f"\n{name} = {value!r}\n\n\nclass", 1)
+    (tmp_path / "server.py").write_text(server)
+    app = tmp_path / "docker-compose.yml"
+    service = {"image": "python:3-alpine", "command": ["python3", "/server.py"]}
+    service |= {"ports": ["8000:8000"], "volumes": ["./server.py:/server.py:ro"]}
+    app.write_text(json.dumps({"services": {"things": service}}))
+    port = int(start(run_id, app, entry=("things", 8000)).rpartition(":")[2])
+    with AutomaticBrowser(run_id, port, CANARY) as visitor:
+        assert visitor.do("before")["ok"] and visitor.do("enter")["no_login"]
+        answer = visitor.do("use", seconds=90)
+    paths = [e.path for e in load_recording(sandbox.recording_file(run_id))]
+    assert set(pages) <= {*paths}
+    # Once, and once more after we made something.
+    assert 1 <= len([path for path in paths if path.startswith("/import/")]) <= 2
+    assert answer["failed_uploads"]
+
+
 # A page that tries to go around our proxy, by every name and address of its own container.
 AROUND = """
 import socket
@@ -6162,6 +6812,15 @@ def on_page(html, steps):
     return json.loads(done.stdout)
 
 
+@pytest.mark.docker
+def test_readonly_means_nothing_for_a_box_to_tick():
+    page = """<form><input name=a readonly><input name=b type=checkbox readonly>
+<input name=c type=radio readonly><input name=d type=checkbox disabled><input name=e>
+<textarea name=f readonly></textarea></form>"""
+    steps = 'result["usable"] = [i["name"] for i, _ in visitor.fields() if i["visible"]]'
+    assert on_page(page, steps)["usable"] == ["b", "c", "e"]
+
+
 # Web components. The words of the first two are on the page around them, and those of <x-delete>
 # are only inside.
 COMPONENTS = """<script>
@@ -6232,6 +6891,160 @@ result["said"] = visitor.label(page.locator("button"))
         "fields": ["Email"],
         "said": "Create my home",
     }
+
+
+# A page with a field for a file, and one for a text. What it sends goes to /files and /texts.
+SENDS = """<script>
+const send = (path, body) => fetch(path, {method: "POST", body}).then(() => location.reload());
+const pick = field => send("/files", field.files[0]);
+</script>"""
+LOOSE_FILE = "<input type=file onchange='pick(this)'>"
+LOOSE_TEXT = "<div><input placeholder=Title id=text><button onclick='send(`/texts`, text.value)'>"
+LOOSE_TEXT += "Save</button></div>"
+FILE_FORM = """<form onsubmit='event.preventDefault(); send("/files", file.files[0])'>
+<input type=file id=file><button>Send</button></form>"""
+TEXT_FORM = "<form action=/texts method=post><input name=title><button>Save</button></form>"
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("page", "takes", "files", "accepted"),
+    [
+        (LOOSE_FILE + LOOSE_TEXT, "after a text", 4, 2),
+        (FILE_FORM + TEXT_FORM, "after a text", 4, 2),
+        # Once more, and not again and again.
+        (LOOSE_FILE + LOOSE_TEXT, "never", 4, 0),
+        # Here is no reason to try it again.
+        (LOOSE_FILE + LOOSE_TEXT, "always", 2, 2),
+        (FILE_FORM + TEXT_FORM, "always", 2, 2),
+        (LOOSE_FILE, "after a text", 2, 0),
+        (FILE_FORM, "never", 2, 0),
+        # The text was already there when we chose the file, so that is not what the app misses.
+        (TEXT_FORM + FILE_FORM, "never", 2, 0),
+    ],
+)
+def test_a_file_is_tried_again_after_we_made_something(page, takes, files, accepted):
+    steps = """
+got = []
+
+def answer(route):
+    if route.request.method == "GET":
+        return route.fulfill(content_type="text/html", body=html)
+    got.append(route.request.url.rpartition("/")[2])
+    takes = {"always": True, "never": False, "after a text": "texts" in got}[TAKES]
+    route.fulfill(status=200 if takes or got[-1] == "texts" else 409, body="")
+
+visitor.context.route("**/*", answer)
+visitor.canary_file = lambda picture: {
+    "name": "a.png", "mimeType": "image/png", "buffer": b"picture" if picture else b"text"
+}
+visitor.create_things(page.url)
+result["files"], result["accepted"] = got.count("files"), visitor.accepted
+"""
+    found = on_page(SENDS + page, steps.replace("TAKES", repr(takes)))
+    assert found == {"files": files, "accepted": accepted}
+
+
+# A form that only sends something if CHECK is true. CHOOSE is a list that a page makes itself.
+CHECKED_FORM = """<form><input name=title placeholder=Title>FIELD<button>Save</button></form>
+<script>
+const form = document.querySelector("form");
+form.onsubmit = event => {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(form));
+  if (CHECK) fetch("/saved", {method: "POST", body: JSON.stringify(data)});
+};
+</script>"""
+CHOOSE = """<BOX role=combobox id=kind placeholder=Kind></BOX>
+<input type=hidden name=kind id=chosen><ul role=listbox id=list></ul><script>
+const kinds = KINDS;
+const open = () => {
+  const text = kind.value || "";
+  list.innerHTML = "";
+  if (text.length < LEAST) return;
+  const found = kinds.filter(name => name.toLowerCase().includes(text.toLowerCase()));
+  if (CREATES && text && !found.length) found.push(`Create "${text}"`);
+  for (const name of found) {
+    const item = document.createElement("li");
+    item.role = "option"; item.textContent = name;
+    item.onclick = () => { chosen.value = name; kind.value = name; list.innerHTML = "" };
+    list.append(item);
+  }
+};
+kind.onclick = kind.oninput = open;
+</script>"""
+
+
+def choose(box="input", kinds=("Animals", "Plants"), least=0, creates="false"):
+    if box == "button":
+        page = CHOOSE.replace("<BOX", "<button type=button").replace("</BOX>", "Kind</button>")
+    else:
+        page = CHOOSE.replace("<BOX", "<input").replace("</BOX>", "")
+    page = page.replace("KINDS", json.dumps(kinds)).replace("LEAST", str(least))
+    return page.replace("CREATES", creates)
+
+
+OURS, IS_NUMBER, HAS_KIND = {"title": CANARY}, "/^[0-9]+$/.test(data.many)", "data.kind"
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(
+    ("field", "check", "sent"),
+    [
+        # A number, because the words or the field itself ask for one.
+        ("<input name=many placeholder=Amount>", IS_NUMBER, [OURS | {"many": "1"}]),
+        ("<input name=many placeholder='Anzahl'>", IS_NUMBER, [OURS | {"many": "1"}]),
+        ("<input name=many inputmode=decimal>", IS_NUMBER, [OURS | {"many": "1"}]),
+        ("<input name=many pattern='[0-9]+'>", IS_NUMBER, [OURS | {"many": "1"}]),
+        ("<input name=many type=number min=10 max=20>", IS_NUMBER, [OURS | {"many": "10"}]),
+        ("<input name=many type=number max=0>", IS_NUMBER, [OURS | {"many": "0"}]),
+        # Something from a list.
+        (
+            "<input name=kind list=all><datalist id=all><option>Animals<option>Plants</datalist>",
+            "data.kind === 'Animals'",
+            [OURS | {"kind": "Animals"}],
+        ),
+        (choose(), HAS_KIND, [OURS | {"kind": "Animals"}]),
+        (choose("button"), HAS_KIND, [OURS | {"kind": "Animals"}]),
+        # Some lists only show something after the first letter, or can make something new.
+        (choose(least=1), HAS_KIND, [OURS | {"kind": "Animals"}]),
+        (choose(creates="true"), HAS_KIND, [OURS | {"kind": f'Create "{CANARY}"'}]),
+        (choose(kinds=["Delete all kinds", "Plants"]), HAS_KIND, [OURS | {"kind": "Plants"}]),
+        (choose(kinds=["Delete all kinds"]), HAS_KIND, []),
+        (choose(kinds=[]), HAS_KIND, []),
+        # A form that works is sent as it was, and only once.
+        ("<input name=many placeholder='Price list'>", "true", [OURS | {"many": CANARY}]),
+        (choose(), "true", [OURS | {"kind": ""}]),
+        # Something else is wrong here.
+        ("<input name=other>", "false", []),
+    ],
+)
+def test_a_form_that_needs_a_number_or_a_choice(field, check, sent):
+    page = CHECKED_FORM.replace("FIELD", field).replace("CHECK", check)
+    steps = """
+visitor.create_things(page.url)
+result["sent"] = [json.loads(body) for path, body in sent if path == "saved"]
+"""
+    assert on_page(page, steps)["sent"] == sent
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize(("status", "times"), [(422, 2), (200, 1), (500, 1)])
+def test_a_form_that_the_app_refuses_is_sent_once_more(status, times):
+    page = CHECKED_FORM.replace("FIELD", "<input name=many placeholder=Amount>")
+    steps = """
+def answer(route):
+    if route.request.method == "GET":
+        return route.fulfill(content_type="text/html", body=html)
+    sent.append(json.loads(route.request.post_data)["many"])
+    route.fulfill(status=STATUS, body="")
+
+visitor.context.route("**/*", answer)
+visitor.create_things(page.url)
+result["sent"] = sent
+"""
+    found = on_page(page.replace("CHECK", "true"), steps.replace("STATUS", str(status)))
+    assert found["sent"] == [CANARY, "1"][:times]
 
 
 @pytest.mark.docker

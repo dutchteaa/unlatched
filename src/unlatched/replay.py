@@ -36,6 +36,7 @@ from unlatched.classify import (
     classify,
     contains,
     is_listing,
+    is_media,
     is_secret,
     only_repeats,
     same_page,
@@ -683,6 +684,7 @@ def check_logged_out(
     *,
     canary: str,
     started: float,
+    opened: float | None = None,
     setup_code: str = "",
     passwords: Iterable[str] = (),
     names: Iterable[str] = (),
@@ -690,14 +692,17 @@ def check_logged_out(
     """Request every page that was opened while logged in once more, with and without a login.
 
     A stranger doesn't know the setup code or the passwords, so those count as credentials. But the
-    `names` of our account in the app are no secret.
+    `names` of our account in the app are no secret. `opened` is when someone used the app first.
     """
     before = before_login(recorded)
     public = {e.path for e in _opened(before)}
     for_visitors = {e.path.partition("?")[0] for e in before}
     report = LoggedOutCheck(canary=canary, visitor_paths=for_visitors)
-    opened = [e.path for group in recorded.values() for e in _opened(group)]
-    addresses = {*opened, *(path.partition("?")[0] for path in opened)}
+    paths = [e.path for group in recorded.values() for e in _opened(group)]
+    addresses = {*paths, *(path.partition("?")[0] for path in paths)}
+    if not any(_is_our_picture(e) for phase, es in recorded.items() if phase.account for e in es):
+        # If the pictures of the app are open, those of a user can be too, and we did not see that.
+        opened = None
 
     with replayer.limit.keep_results():
         pages = _KnownPages(replayer, before)
@@ -766,6 +771,7 @@ def check_logged_out(
                     public_before=exchange.path in public,
                     known_pages=known or [],
                     echoes=echoes,
+                    opened=opened,
                 )
                 if (
                     result.verdict == Verdict.REVIEW
@@ -1379,14 +1385,21 @@ def check_listings(
     return check
 
 
+def _is_our_picture(exchange: Exchange) -> bool:
+    """Tell if the app gave back a picture that we uploaded. A drawing can only have our name."""
+    headers = {name.lower(): value.strip().lower() for name, value in exchange.response_headers}
+    kind = headers.get("content-type", "")
+    is_picture = kind.startswith("image/") and "svg" not in kind
+    return is_picture and exchange.canary_received and exchange.method == "GET"
+
+
 def _is_picture(answer: Answer) -> bool:
     return answer.header("Content-Type").strip().lower().startswith("image/")
 
 
 def _is_one_file(answer: Answer) -> bool:
-    kind = answer.header("Content-Type").strip().lower()
     is_download = answer.header("Content-Disposition").strip().lower().startswith("attachment")
-    return is_download or kind.startswith(("image/", "audio/", "video/"))
+    return is_download or is_media(answer)
 
 
 def _folders_above(path: str) -> list[str]:
@@ -1409,6 +1422,7 @@ class LogoutCheck:
     token_expires: float | None = None
     credential: str = "Cookie"  # the header that keeps the user logged in
     needs: tuple[tuple[str, str], ...] = ()  # the other headers, for the first one in `still_open`
+    more_cookies: bool = False  # that one got more than one cookie, and we don't know which counts
 
 
 def check_after_logout(
@@ -1468,6 +1482,8 @@ def check_after_logout(
                 )
 
             check.needs = headers_for_command(check.credential, sent, opens)
+            cookies = sum(len(_cookies(v)) for name, v in sent if name.lower() == "cookie")
+            check.more_cookies = check.credential == "Cookie" and cookies > 1
     check.unanswered = len(first.private) - check.tested
     if not check.tested:
         check.not_tested = replayer.limit.why(why)

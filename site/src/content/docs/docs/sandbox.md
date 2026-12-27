@@ -67,6 +67,8 @@ Some apps can't work with these limits. unlatched then shows the last messages o
 
 **The app needs power over your computer**, such as `docker.sock`. unlatched never gives that to an app.
 
+**The app uses the network of your computer** (`network_mode: host`). The sandbox removes that. Then an app that only listens on `127.0.0.1` can only be reached from inside its own container, so it runs but never answers. If the app has a setting for the address where it listens, try `0.0.0.0` there, in a copy of your compose file. Use that copy only for this test: in your real app, it can let others in.
+
 **Docker refuses a volume or a file.** That happens if the app has a file in a place where the sandbox puts an empty folder, for example because the file in your compose file doesn't exist on this computer. unlatched names the one that caused it. Make a copy of your compose file without that line, and test the copy. If Docker refuses something else, you see what it said.
 
 **The app needs files of yours.** Folders are empty in the sandbox. Small config files next to the compose file are copied, but not the ones that are often private. Is your compose file in your home folder? Then no hidden files are copied. Put the app in a folder of its own.

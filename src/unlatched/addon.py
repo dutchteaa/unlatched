@@ -197,17 +197,20 @@ class Unlatched:
             raise ValueError("without a secret, every request would look like ours")
         # While the automatic browser does the work, nobody else belongs here.
         self.only_browser = bool(os.environ.get("UNLATCHED_ONLY_BROWSER"))
-        self.canary = os.environ["UNLATCHED_CANARY"]
-        self.files = {
-            "/__unlatched__/canary.txt": ("text/plain; charset=utf-8", self.canary.encode()),
-            "/__unlatched__/canary.png": ("image/png", canary_png(self.canary)),
-        }
+        self.use_canary(os.environ["UNLATCHED_CANARY"])
         # Per container: "http", "https", or missing when not known yet.
         self.schemes: dict[tuple[str, int], str] = {}
         self._locks: dict[tuple[str, int], asyncio.Lock] = {}
         # Open it now: if we can't record, the proxy must stop instead of losing requests.
         self.recording = open(os.environ["UNLATCHED_RECORDING"], "a", buffering=1)  # noqa: SIM115
         self.recorded = 0  # bytes
+
+    def use_canary(self, canary: str):
+        self.canary = canary
+        self.files = {
+            "/__unlatched__/canary.txt": ("text/plain; charset=utf-8", canary.encode()),
+            "/__unlatched__/canary.png": ("image/png", canary_png(canary)),
+        }
 
     def running(self):
         from mitmproxy import ctx  # only exists inside the proxy container
@@ -395,10 +398,12 @@ class Unlatched:
         if flow.metadata["refused"]:
             flow.response = http.Response.make(403, flow.metadata["refused"])
             return
-        path = flow.request.path.partition("?")[0]
+        path, _, canary = flow.request.path.partition("?")
         # Not with a GET, because an app can choose where our replays go.
         if path == OPEN_PATH and flow.metadata["replay"] and flow.request.method == "POST":
             self.only_browser = False
+            if canary:
+                self.use_canary(canary)
             flow.response = http.Response.make(200, "everyone on this computer can come in now")
             return
         if path not in self.files:

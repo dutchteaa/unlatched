@@ -294,6 +294,8 @@ def test_run_passes_keep_to_the_report(monkeypatch):
             more_contacted=False,
             pages_left=False,
             uploads_failed=False,
+            used="",
+            open_app=None,
             not_loaded=set(),
             not_reached=set(),
             own=None,
@@ -472,6 +474,28 @@ def test_a_command_has_all_headers_that_the_page_needs(write):
     assert "a request that has all these headers" in " ".join(text.split())
 
 
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_command_says_it_if_there_is_more_than_one_cookie_to_copy(write):
+    logout = LogoutCheck(tested=1, still_open=["/me"], more_cookies=True)
+    text = " ".join(write(report([], logout=logout)).split())
+    assert f"curl {URL}/me -H 'Cookie: <your-session-cookie>'" in text
+    assert "more than one cookie" in text and "before you log out" in text
+    # With other headers, there is one explanation for all of them.
+    logout = replace(logout, needs=(("X-Csrf-Token", COPY_THIS),))
+    text = " ".join(write(report([], logout=logout)).split())
+    assert text.count("before you log out") == 1 and "all these headers" in text
+
+
+@pytest.mark.parametrize("write", [to_markdown, to_json])
+def test_what_the_browser_did_is_in_the_saved_report(write):
+    used = "opened 3 pages, sent 1 form, uploaded 0 files"
+    assert used in write(report([FINE], used=used))
+    # On the screen, it is there already.
+    assert used not in to_text(report([FINE], used=used))
+    # With --manual, we don't know this.
+    assert "In the app:" not in to_markdown(report([FINE]))
+
+
 def test_the_headers_of_a_command_do_not_split_a_finding():
     # Only the first address of a finding is in its command, so only that one has them.
     needs = (("X-Csrf-Token", COPY_THIS),)
@@ -509,6 +533,36 @@ def test_a_page_that_is_the_same_for_everyone_is_not_a_private_page(write):
     assert "small part" not in enough
     assert "19 protected (16 the same for everyone)" in enough
     assert "3 protected" in text(FINE, FINE, FINE) and "for everyone" not in text(FINE, FINE, FINE)
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown, to_json])
+def test_only_pages_that_are_the_same_for_everyone_is_not_a_clean_result(write):
+    frame = replace(FINE, for_everyone=True)
+    public = result("/login", Verdict.PUBLIC)
+    built = report([frame] * 16 + [public])
+    assert built.incomplete and not built.found
+    text = " ".join(write(built).split())
+    assert "Nothing private was tested" in text
+    assert "the same with and without a login" in text
+    assert "Nothing found" not in text
+    # One page that changes with a login is enough.
+    for private in (FINE, CHECK, LEAK):
+        assert not report([frame] * 16 + [private]).incomplete
+    assert "Nothing private" not in write(report([frame, FINE]))
+    # Without such a page, everything stays as it was.
+    assert not report([FINE]).incomplete
+
+
+def test_a_finding_is_not_hidden_if_nothing_private_was_tested():
+    well_known = WellKnownCheck(asked=13, results=[result("/metrics", Verdict.REVIEW)])
+    built = report([replace(FINE, for_everyone=True)], well_known=well_known)
+    assert built.found
+    text = " ".join(to_text(built).split())
+    assert "0 confirmed findings and 1 to review" in text
+    assert "Careful: every protected page is the same with and without a login" in text
+    assert "--manual" in text
+    manual = report([replace(FINE, for_everyone=True)], opened_by="you, in your own browser")
+    assert "--manual" not in to_text(manual)
 
 
 def test_the_json_says_how_many_pages_are_the_same_for_everyone():

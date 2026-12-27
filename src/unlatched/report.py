@@ -101,6 +101,11 @@ FILL_IN = {
     f"{COPY_HEADERS}",
 }
 FILL_IN[Check.SHARING] = FILL_IN[Check.OTHER_ACCOUNT]
+ALL_COOKIES = (
+    "The browser sent more than one cookie, and the app can need them all. To fill in this "
+    "command, before you log out: press F12 in your browser, open Network and look for a request "
+    "with a Cookie header. Copy the whole value."
+)
 
 KNOWN_LOGIN = (
     "Anyone can log in with a well-known name and password",
@@ -125,6 +130,15 @@ OPEN_SIGN_UP = (
     "Not only the first visitor can make an account, but everyone who finds the app. That is fine "
     "if it is meant for others. If it is only for you, look for a setting that turns this off.",
 )
+WITHOUT_LOGIN = "we found no login"
+OPEN_APP = (
+    "Anyone can use this app without logging in",
+    "We found no login. A visitor saved something, and another visitor could see it. Many apps are "
+    "made for use at home, and work this way on purpose. But then everyone who can reach the app "
+    "can see what is saved in it without a login. So before you open it to others, put a login in "
+    "front of it.",
+)
+TURN_ON = " One page has a field for a password. Maybe you can turn a login on there."
 OTHER_ACCOUNT = (
     "Other accounts can open your private pages",
     "The app checks if someone is logged in, but not who that is. Everyone with an account can "
@@ -208,6 +222,7 @@ class Finding:
     steps: str = ""  # what to do in a browser, for what one curl command can't show
     own: str = ""  # the address that the app needs, if it doesn't work on every address
     redirected: bool = False  # it is behind a redirect
+    more_cookies: bool = False  # someone can copy the wrong one
 
     @property
     def curl(self) -> str:
@@ -224,7 +239,17 @@ class Finding:
     @property
     def fill_in(self) -> str:
         """Where to find the values that we left out of the command, if one is not a session."""
-        return FILL_IN[self.check] if COPY_THIS in self.login else ""
+        if COPY_THIS in self.login:
+            return FILL_IN[self.check]
+        return ALL_COOKIES if self.more_cookies else ""
+
+
+@dataclass(frozen=True)
+class OpenApp:
+    """An app where a visitor saved our test text, and another visitor saw it on `page`."""
+
+    page: str
+    password_page: str = ""  # has a field for a password, but is no login
 
 
 @dataclass
@@ -259,6 +284,7 @@ class Report:
     closed: set[Check] = field(default_factory=set)  # checks of the whole app that found nothing
     images: list[dict[str, str]] = field(default_factory=list)  # which version of the app this was
     comparison: Comparison | None = None  # with an earlier report
+    used: str = ""  # what the automatic browser did in the app
     kept: bool = False  # --keep was passed, so don't tell the user to pass it
     same_for_everyone: int = 0  # protected pages that don't change with a login
 
@@ -277,18 +303,35 @@ class Report:
         )
 
     @property
+    def private_pages(self) -> int:
+        """Count the pages that change with a login. Not the empty frame of an app."""
+        private = (Verdict.PROTECTED, Verdict.REVIEW, Verdict.CONFIRMED)
+        return sum(self.verdicts[verdict] for verdict in private) - self.same_for_everyone
+
+    @property
+    def nothing_private(self) -> bool:
+        """Tell if a login changed nothing on all protected pages. Then we never saw their data."""
+        return bool(self.same_for_everyone and not self.private_pages)
+
+    @property
     def incomplete(self) -> bool:
         """Tell if a script may not take this for a clean result."""
-        return bool(self.too_little or self.crashed or self.not_loaded or self.not_complete)
+        nothing = self.too_little or self.nothing_private
+        return bool(nothing or self.crashed or self.not_loaded or self.not_complete)
 
     @property
     def confirmed(self) -> bool:
         return any(f.verdict == Verdict.CONFIRMED for f in self.findings)
 
+    @property
+    def without_login(self) -> bool:
+        return any(f.check == Check.OPEN_APP for f in self.findings)
+
 
 # Findings that anyone can use from outside come before those that need an account or session.
 FINDING_ORDER = {
     Check.LOGGED_OUT: 0,
+    Check.OPEN_APP: 0,  # never together with the one above
     Check.WELL_KNOWN: 1,
     Check.LOGIN: 2,
     Check.LOGIN_HEADER: 3,
@@ -329,6 +372,8 @@ def build_report(
     own: str = "",
     setup_code: str = "",
     passwords: Iterable[str] = (),
+    used: str = "",
+    open_app: OpenApp | None = None,
     kept: bool = False,
 ) -> Report:
     # `passwords` already passed `private_passwords` with recorded addresses. An app chooses its own
@@ -364,8 +409,25 @@ def build_report(
         login = f"-H '{logout.credential}: <your-{secret}>'"
         login = " ".join([*_as_options(hidden(logout).needs), login])
         old_session = (*OLD_SESSION, reason, logout.still_open, Check.LOGOUT, url, login)
-        findings.append(Finding(Verdict.CONFIRMED, *old_session))
+        more = logout.more_cookies
+        findings.append(Finding(Verdict.CONFIRMED, *old_session, more_cookies=more))
     findings += _as_a_stranger(stranger, url, own, https)
+    if open_app:
+        # Never confirmed: many apps are meant to work that way, and there can be a login after all.
+        page, password_page = (
+            _hide(without_credentials(address, secrets=set()), codes, field="path")
+            for address in (open_app.page, open_app.password_page)
+        )
+        title, about = OPEN_APP
+        reason = "a second visitor saw our test text on this page"
+        if password_page:
+            about += TURN_ON
+            reason += f", and the field for a password is on {password_page}"
+        steps = f"{_place(page, url, own, https)} in a private window"
+        if logged_out.canary:
+            steps += f" and look for {logged_out.canary}"
+        found = (title, about, reason, [page], Check.OPEN_APP, url)
+        findings.append(Finding(Verdict.REVIEW, *found, steps=steps))
     if login_headers.user:
         headers = [(name, _hide(value, codes)) for name, value in login_headers.user.headers]
         user = replace(login_headers.user, headers=headers)
@@ -431,6 +493,7 @@ def build_report(
             crashed=crashed,
         ),
         images=images,
+        used=used,
         kept=kept,
         same_for_everyone=sum(r.for_everyone for r in logged_out.results),
     )
@@ -549,6 +612,10 @@ def _closed(
         # Only with our own name. That can be the only one that works.
         Check.LOGIN_HEADER: asked_all and not headers.user and not headers.only_admin,
         Check.LOCAL_HEADER: asked_all and not headers.place,
+        # Only if our test text was behind a login, and nothing with it was open.
+        Check.OPEN_APP: (headers.tried or others.tested)
+        and running
+        and not any(r.verdict == Verdict.CONFIRMED for r in logged_out.results),
     }
     return {check for check, is_closed in closed.items() if is_closed}
 
@@ -556,30 +623,33 @@ def _closed(
 START_YOURSELF = "start the app yourself"
 
 
+def _place(page: str, url: str, own: str, https: Iterable[str]) -> str:
+    """Say how to open this page, for the steps of a finding."""
+    part, path = split_address(page)
+    if not part and not own:
+        return f"open {url}{path}"
+    # In the user's own browser, the sandbox can't be on the address of the app itself.
+    scheme = "https" if (part or own) in https else "http"
+    return f"{START_YOURSELF}, open {scheme}://{part or own}{path}"
+
+
 def _as_a_stranger(
     stranger: StrangerCheck, url: str, own: str, https: Iterable[str]
 ) -> list[Finding]:
     """A form can't be sent with one curl command, so these say what to do in a browser."""
-
-    def place(page: str) -> str:
-        part, path = split_address(page)
-        if not part and not own:
-            return f"open {url}{path}"
-        # In the user's own browser, the sandbox can't be on the address of the app itself.
-        scheme = "https" if (part or own) in https else "http"
-        return f"{START_YOURSELF}, open {scheme}://{part or own}{path}"
-
     findings = []
     if stranger.login:
         page = without_credentials(stranger.login_page, secrets=set())
-        steps = f"{place(page)} in a private window and log in with {stranger.login}"
+        place = _place(page, url, own, https)
+        steps = f"{place} in a private window and log in with {stranger.login}"
         reason = f"{stranger.login} works"
         known_login = (*KNOWN_LOGIN, reason, [page], Check.LOGIN, url)
         findings.append(Finding(Verdict.CONFIRMED, *known_login, steps=steps))
     if stranger.sign_up:
         # Never confirmed: it is how many apps are meant to work, and only the user can tell.
         page = without_credentials(stranger.sign_up_page, secrets=set())
-        steps = f"{place(page)} in a private window and make up a name and password"
+        place = _place(page, url, own, https)
+        steps = f"{place} in a private window and make up a name and password"
         sign_up = (*OPEN_SIGN_UP, stranger.sign_up, [page], Check.SIGN_UP, url)
         findings.append(Finding(Verdict.REVIEW, *sign_up, steps=steps))
     return findings
@@ -693,10 +763,21 @@ def _conclusion(report: Report) -> str:
         return "A part of the app stopped with an error, so this says nothing about the app."
     if report.too_little and not report.findings:
         return "Too little was tested, so this says nothing about the app."
+    if report.nothing_private and not report.findings:
+        return (
+            "Nothing private was tested, because every protected page is the same with and without "
+            "a login. So this says nothing about the app."
+        )
     if report.findings:
         confirmed = sum(f.verdict == Verdict.CONFIRMED for f in report.findings)
         review = len(report.findings) - confirmed
         word = "finding" if confirmed == 1 else "findings"
+        if report.without_login:
+            return (
+                f"{confirmed} confirmed {word} and {review} to review. We found no login, so no "
+                "private pages were tested. If this app does have a login, use --user and "
+                "--password, or --manual."
+            )
         asked = "1 request" if report.tested == 1 else f"{report.tested} requests"
         return (
             f"{confirmed} confirmed {word} and {review} to review "
@@ -740,6 +821,8 @@ def _details(report: Report) -> list[str]:
         same = f"{protected} ({report.same_for_everyone} the same for everyone)"
         tested = tested.replace(protected, same)
     skipped = ", ".join(f"{count} {why}" for why, count in report.skipped.items())
+    if report.without_login:
+        tested = f"{WITHOUT_LOGIN}, so there was nothing to compare with"
     lines = [
         f"Opened by: {report.opened_by}",
         f"Tested without a login: {tested or 'nothing'}",
@@ -817,29 +900,31 @@ def _details(report: Report) -> list[str]:
         lines.append(
             "Careful: the session ended during the test, so some pages may not be tested well"
         )
-    private = sum(
-        report.verdicts[verdict]
-        for verdict in (Verdict.PROTECTED, Verdict.REVIEW, Verdict.CONFIRMED)
-    )
-    private -= report.same_for_everyone
     if report.skipped[CHANGES] + report.skipped[LIVE] > report.tested:
         lines.append(
             "Careful: this app mostly uses live connections or requests that can change something, "
             "and we don't repeat those. So this run only tested a small part of the app"
         )
     # The number of live requests only tells how long the run took, so it doesn't count here.
-    elif report.skipped[LIVE] and private <= 2:
+    elif report.skipped[LIVE] and report.private_pages <= 2:
         lines.append(
             "Careful: this app uses live connections, which we don't test, and we found at most 2 "
             "private pages. So maybe this run only tested a small part of the app"
         )
-    if report.too_little:
+    # Without a login, the result says this already.
+    if (report.too_little or report.nothing_private) and not report.without_login:
         advice = (
             " With --manual, you can open more pages yourself"
             if report.opened_by == "the automatic browser"
             else ""
         )
-        lines.append(f"Careful: nothing behind the start page of the app was tested.{advice}")
+        why = "nothing behind the start page of the app was tested"
+        if not report.too_little:
+            why = (
+                "every protected page is the same with and without a login, so nothing private was "
+                "tested"
+            )
+        lines.append(f"Careful: {why}.{advice}")
     if not report.canary_seen:
         advice = (
             " With --manual, you can save it yourself"
@@ -947,14 +1032,7 @@ NOTHING_FOUND_WHY = (
 
 def _nothing_found(report: Report) -> bool:
     """Tell if the report has a clean 'Nothing found' result that needs a short reminder."""
-    return (
-        not report.findings
-        and report.tested > 0
-        and not report.crashed
-        and not report.too_little
-        and not report.not_loaded
-        and not report.not_complete
-    )
+    return not report.findings and report.tested > 0 and not report.incomplete
 
 
 def _uses_sandbox(findings: Iterable[Finding]) -> bool:
@@ -1088,7 +1166,10 @@ def to_markdown(report: Report) -> str:
                 lines += [finding.fill_in, ""]
         else:
             lines += ["", f"Try it: {_code(finding.steps)}", ""]
-    lines += ["## Details", "", *(f"- {_plain(line)}" for line in _details(report)), ""]
+    opened_by, *details = _details(report)
+    used = [f"In the app: {report.used}"] if report.used else []  # the screen has this already
+    details = [opened_by, *used, *details]
+    lines += ["## Details", "", *(f"- {_plain(line)}" for line in details), ""]
     lines += [f"## {CONTACTED}", "", *(f"- {_plain(line)}" for line in _contacted(report)), ""]
     lines += [CONTACTED_WHY, ""]
     if report.confirmed:
@@ -1120,6 +1201,7 @@ def to_json(report: Report) -> str:
             "app": report.app,
             "created": report.created,
             "opened_by": report.opened_by,
+            "used": report.used,
             "conclusion": _conclusion(report),
             "tested": report.tested,
             "verdicts": {verdict.value: count for verdict, count in report.verdicts.items()},

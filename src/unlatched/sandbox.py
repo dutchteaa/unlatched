@@ -141,6 +141,10 @@ class SandboxError(Exception):
     """Docker can't do what we need. The message is shown to the user."""
 
 
+class NoAnswer(SandboxError):
+    """The app runs, but nothing ever answered on its port."""
+
+
 class DownloadError(SandboxError):
     def __init__(self, image: str, hint: str):
         super().__init__(f"Could not download the image {image}.{hint}")
@@ -919,7 +923,7 @@ def wait_until_ready(
     headers = {REPLAY_HEADER: request_value(ours), **({"Host": host} if host else {})}
     waiting: dict[str, float] = {}  # why the app is not ready yet, and since when
     told = False
-    last_answered = False
+    last_answered = ever_answered = False
     while time.monotonic() < deadline:
         with contextlib.suppress(httpx.TransportError):
             # trust_env=False: never send this through a proxy from the user's settings. And only
@@ -930,6 +934,7 @@ def wait_until_ready(
                 last_answered = False
                 status, server = response.status_code, response.headers.get("Server", "")
                 if response.headers.get(ANSWER_HEADER) == ours:
+                    ever_answered = True  # also a 503: then it does listen
                     why = None
                     if status == 500:
                         why = "The app answered with an error (500). "
@@ -974,7 +979,8 @@ def wait_until_ready(
         return
     again = _restarts(run_id, service)
     stops = f", and service `{service}` stopped and started again" if again else ""
-    raise SandboxError(f"The app did not answer within {timeout:.0f} seconds{stops}.")
+    error = SandboxError if again or ever_answered else NoAnswer
+    raise error(f"The app did not answer within {timeout:.0f} seconds{stops}.")
 
 
 def stop_restarts(run_id: str, timeout: float = 45) -> bool:
@@ -1009,15 +1015,16 @@ def proxy_runs(run_id: str) -> bool:
     return _states(run_id, PROXY_SERVICE) == ["running"]
 
 
-def let_people_in(run_id: str, port: int) -> bool:
+def let_people_in(run_id: str, port: int, canary: str = "") -> bool:
     """Let everyone on this computer use the app from now on, and tell if that worked.
 
-    Until then the proxy only answers the automatic browser and us.
+    Until then the proxy only answers the automatic browser and us. With `canary`, it looks for that
+    text from now on, and no longer for the old one.
     """
     ours = secret(run_id)
     headers = {REPLAY_HEADER: request_value(ours)}
     with contextlib.suppress(httpx.HTTPError):  # the proxy can just have stopped
-        url = f"http://127.0.0.1:{port}{OPEN_PATH}"
+        url = f"http://127.0.0.1:{port}{OPEN_PATH}" + (f"?{canary}" if canary else "")
         answer = httpx.post(url, headers=headers, timeout=5, trust_env=False)
         return answer.headers.get(ANSWER_HEADER) == ours
     return False
@@ -1226,6 +1233,13 @@ def refused_mount(error: str, changes: list[Change], refused_by: Container[str])
     return next((c for c in mounts if c.service in refused_by), None)
 
 
+# A program that is not in the image. With a path, it can be a script in a folder of the user.
+NO_PROGRAM = re.compile(
+    r"executable file not found|command not found|\bsh: (?:(?:line )?\d+: )?[^\s:/]+: not found",
+    re.IGNORECASE,
+)
+
+
 def causes_in_log(logs: str, changes: list[Change]) -> list[Change]:
     """List the removed settings that fit with an error in the log, the best guess first."""
     host_power = [c for c in changes if c.host_power]
@@ -1237,7 +1251,7 @@ def causes_in_log(logs: str, changes: list[Change]) -> list[Change]:
         guesses.append(by_key.get("secrets"))
     if re.search(r"permission denied|not permitted", logs, re.IGNORECASE):
         guesses += host_power
-    if re.search(r"no such file|not found|is a directory", logs, re.IGNORECASE):
+    if re.search(r"no such file|not found|is a directory", NO_PROGRAM.sub("", logs), re.I):
         guesses += [c for c in warnings if c.key == "volumes"] + [by_key.get("configs")]
     if re.search(r"not set|required|missing|undefined", logs, re.IGNORECASE):
         guesses.append(by_key.get("env_file"))

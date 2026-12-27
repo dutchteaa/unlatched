@@ -94,9 +94,9 @@ def test_an_error_that_is_gone_a_moment_later_is_nothing(web, answer):
 
 
 @pytest.mark.parametrize("answer", BROKEN)
-def test_an_error_that_stays_is_asked_twice_and_still_shown(web, answer):
+def test_an_error_that_stays_is_asked_twice_and_not_tested(web, answer):
     web.pages["/notes/1"] = page("mine", stranger=answer)
-    assert verdicts(first_check(web, "/notes/1")[1]) == {"/notes/1": Verdict.REVIEW}
+    assert verdicts(first_check(web, "/notes/1")[1]) == {"/notes/1": Verdict.SKIPPED}
     asked = [headers for headers in web.headers_for("/notes/1") if "cookie" not in headers]
     assert len(asked) == 2
 

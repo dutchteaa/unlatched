@@ -63,13 +63,15 @@ def classify(
     public_before: bool,
     known_pages: list[list[Answer]],
     echoes: list[Answer] | None,
+    opened: float | None = None,
 ) -> Classified:
     """Compare the answer with a login (`control`) and without one. The first match wins.
 
     `known_pages` holds samples of the login page and of pages that don't exist, each requested
     twice. `echoes` holds answers for the same address with a made-up name instead of the canary.
     It is None if we needed those and did not get them: then the canary in this answer can be just
-    the address again, so it proves nothing. `started` is when the run began.
+    the address again, so it proves nothing. `started` is when the run began. `opened` is when
+    someone used the app first, or None if we don't know what happens to a picture of a user.
     """
     if control is None or control.status >= 400:
         return Classified(Verdict.SKIPPED, "did not work with your login either")
@@ -80,8 +82,10 @@ def classify(
     if contains(anonymous, canary) and echoes is not None:
         if not (echoes and only_repeats(anonymous, echoes, canary, control)):
             return Classified(Verdict.CONFIRMED, f"the answer contains {canary}")
-    refused = anonymous.status in REFUSALS or anonymous.status in REDIRECTS
     not_sure = echoes is None and contains(anonymous, canary)
+    if says_nothing(anonymous) and not not_sure:
+        return Classified(Verdict.SKIPPED, "gave an error without a login")
+    refused = anonymous.status in REFUSALS or anonymous.status in REDIRECTS
     if refused and not not_sure:
         return Classified(Verdict.PROTECTED)
     # Some apps show their login page on every address, also before login. So look at this before
@@ -99,6 +103,10 @@ def classify(
         return Classified(Verdict.PUBLIC)
     if anonymous.ok and came_with_the_app(anonymous, started):
         return Classified(Verdict.SHIPPED)
+    # Some apps copy their own pictures to an empty volume when they start.
+    if opened and is_media(anonymous) and is_older(anonymous, opened) and not anonymous.cut:
+        if anonymous.ok and anonymous.body == control.body:
+            return Classified(Verdict.SHIPPED)
     if not anonymous.ok:
         return Classified(Verdict.REVIEW, f"answers with status {anonymous.status}")
     if anonymous.body == control.body:
@@ -192,10 +200,20 @@ def came_with_the_app(answer: Answer, started: float) -> bool:
         return True
     if kind.endswith("javascript") or kind.startswith("font/"):
         return True
+    return is_older(answer, started)
+
+
+def is_media(answer: Answer) -> bool:
+    kind = answer.header("Content-Type").strip().lower()
+    return kind.startswith(("image/", "audio/", "video/"))
+
+
+def is_older(answer: Answer, moment: float) -> bool:
+    """Tell if the app says that this file is from before this moment."""
     try:
         modified = parsedate_to_datetime(answer.header("Last-Modified"))
         # Some apps send 1970 or 1980 for live pages, so such a date proves nothing.
-        return modified.year > 1980 and modified.timestamp() < started - 1
+        return modified.year > 1980 and modified.timestamp() < moment - 1
     except (ValueError, TypeError, OverflowError, OSError):
         return False
 

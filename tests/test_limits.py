@@ -515,6 +515,24 @@ def test_a_run_in_which_nothing_breaks_is_complete(whole_run):
     assert browser.asked == ["pause", "second", "leave", "stranger"]
 
 
+def test_what_the_app_made_itself_is_from_before_anyone_opened_it(whole_run, monkeypatch):
+    moments, browser = {}, run.ByBrowser
+
+    def opens(*args):
+        moments["used"] = time.time()
+        return browser(*args)
+
+    def checked(*args, opened, **values):
+        moments["until"] = opened
+        return check_logged_out(*args, opened=opened, **values)
+
+    monkeypatch.setattr(run, "ByBrowser", opens)
+    monkeypatch.setattr(run, "check_logged_out", checked)
+    started = time.time()
+    whole_run()
+    assert started <= moments["until"] <= moments["used"]
+
+
 def test_an_open_file_is_in_the_report_as_a_file_and_not_as_a_list(web, whole_run):  # noqa: F811
     # Only the full address asks for a login, so check 1 alone does not find it.
     path = f"/files/7/{CANARY}.txt"

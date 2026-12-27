@@ -57,7 +57,7 @@ unlatched docker-compose.yml --keep
 
 Then run the `curl` command from the report, or open the address in a private window. For a login or a sign-up page, the report says what to fill in.
 
-Is there `<your-session-cookie>` or `<copy-from-your-browser>` in the command? Those are secrets, so unlatched leaves them out. Copy them from your own browser: press F12, open **Network** and look for a request that has all the headers of the command. Some apps want more than a cookie, and the command then has all the headers that the page needs.
+Is there `<your-session-cookie>` or `<copy-from-your-browser>` in the command? Those are secrets, so unlatched leaves them out. Copy them from your own browser: press F12, open **Network** and look for a request that has all the headers of the command. Some apps want more than a cookie, and the command then has all the headers that the page needs. If the app uses more than one cookie, copy the whole `Cookie` header, because it can need them all.
 
 Does the command have something like `Host: localhost:3000` in it? Then only use the command. That app has an address of its own, and it can send your browser to your real app instead of the test. If the command also has a header such as `Next-Url`, keep it: without it, the app doesn't show what we saw. If the report says "after a redirect", that command only shows the first step, and not the page behind it.
 
@@ -74,6 +74,14 @@ Change the password in the app before you open it to others. Is it in your compo
 ### Strangers can create an account
 
 That is normal for an app that is meant for others, such as a forum. If the app is only for you or your family, look in its settings for something like "allow registration" and turn it off after you made the accounts you need. unlatched tests a copy with the settings from your compose file, so a switch that you changed inside your real app doesn't show up.
+
+### Anyone can use this app without logging in
+
+unlatched found no login. It saved something as one visitor, and a second visitor could see it. Many apps for use at home work this way on purpose. But everyone who can reach the app can see what is saved in it without a login, so put one in front of it before you open it to others, for example in your reverse proxy. If the report says that a page has a field for a password, look there first: maybe you can turn a login on.
+
+Does the app have a login after all? Then unlatched missed it, and the private pages were not tested. Run it again with [`--user` and `--password`, or with `--manual`](../options/#getting-in).
+
+Without a login, unlatched can only look for open folder listings and the 13 well-known addresses. The report says "not tested" for the rest.
 
 ### Every account can see what the others make
 
@@ -128,6 +136,10 @@ Does it say **the automatic browser stopped clicking around**? It ran out of tim
 Does it say **gave only a part of a page that is the same for everyone**? Some apps send a page in parts, and a visitor gets those parts too. Such a part without the test text can be an empty frame, or it can have something private in it. unlatched can't tell, so it skips them and doesn't call them protected. If the test text is in one, it is still a finding.
 
 Does it say **protected (13 the same for everyone)**? Then a login changed nothing on 13 of those pages. Often that is the frame of the app, and a script gets everything on it. The frame is open, but there is nothing private in it. So these pages say nothing about your data, and they don't count as private pages.
+
+Does it say **Nothing private was tested**? Then that was true for every protected page. unlatched only saw the frame of the app, and never your data. So this is no clean result, and the exit code is `2` unless something was found. Use the app yourself with [`--manual`](../options/#--manual), or log in with an account that can see more.
+
+Does it say **gave an error without a login**? The app broke on that request, also when unlatched asked once more. That doesn't mean that the page is closed, and it doesn't show anything private either. So unlatched skips it.
 
 Does it say **led to the same address again**? The app sent the visitor back to the same page, and a login alone didn't open it either. So unlatched can't tell if the login is what protects it.
 

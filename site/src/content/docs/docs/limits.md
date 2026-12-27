@@ -29,6 +29,10 @@ unlatched makes a second account, and tests if that one can open the private pag
 
 It can only recognise pages with the test text in them. It also doesn't test if a second account can change or delete something.
 
+## Apps without a login
+
+unlatched can never be sure that an app has no login. It only says that it found none, and only if a second visitor can see what the first one saved. Otherwise it stops and says that it could not get in. With `--compare`, a second run on such an app still ends with exit code `2` if there is nothing new, because there can be private pages that it didn't find.
+
 ## Pages it didn't open
 
 The browser clicks around, but it can miss a page. It opens at most four pages that only differ in a number or a code, and about 60 pages in total. In a big app, it starts with the main parts, so it can miss a page with settings. It also never clicks on anything that looks like delete. But a few apps hide the words of a button from every program, and then unlatched can't see what it does. That button is still in the sandbox, so it can't delete anything of yours. If an important part of the app is missing, use the app yourself with [`--manual`](../options/#--manual).
