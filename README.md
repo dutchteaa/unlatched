@@ -152,6 +152,11 @@ git clone https://github.com/dutchteaa/unlatched
 unlatched unlatched/tests/apps/leaky/docker-compose.yml
 ```
 
+<p align="center">
+  <img src="docs/images/leaky-run.gif" alt="Recording of a run on leaky: unlatched asks if it may start, tries the app step by step, and shows 6 confirmed findings and 4 to review, such as notes that anyone can read and a login with admin / admin that works" width="720"><br>
+  <sub>This whole run on leaky is real. Only the speed is different: the waiting is shorter, and the report scrolls slower.</sub>
+</p>
+
 > [!IMPORTANT]
 > Run it in a virtual machine if you don't trust the app. The sandbox is strict, but containers share the kernel of your computer, so they are not a perfect wall.
 

@@ -450,7 +450,7 @@ When the automatic browser can't get into an app (`CannotEnter`), save `unlatche
 ## Website and releases
 
 - The README, `docs/pypi.md`, the docs in `site/` and this file must fit what the program does. A new option needs a row in the README and a heading in `options.md`.
-- The example on the website and the picture in the README come from one real run on `leaky`. The tests of `--compare` use a report from such a run too, `tests/data/leaky-report.json`. If that app gets a new bug, make all three again. Never type or change a report by hand.
+- The example on the website, and the picture and the recording in the README, come from real runs on `leaky`. The tests of `--compare` use a report from such a run too, `tests/data/leaky-report.json`. If that app gets a new bug, make all four again. Never type or change a report by hand. In the recording, only the time may be changed.
 - Merging to `main` publishes the website at once, also for things that aren't on PyPI yet. So don't wait long with the release.
 - Change the version only in `pyproject.toml`, and then run `uv lock`. `--version` reads it from the installed package.
 - Release builds use locked build tools from the `build` group in `pyproject.toml` (`uv build --build-constraints ... --require-hashes`) in a `build` job of its own (no `uv sync` or `uv run`), while `test` runs in another job and `publish` waits for both and downloads the artifact from `build` by `artifact-id` (`needs.build.outputs.artifact-id`) instead of by name. `release.yml` stops if the tag is not on `main`.
