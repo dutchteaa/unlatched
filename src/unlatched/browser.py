@@ -816,6 +816,8 @@ class Visitor:
     accepted = 0  # files that the app took
     chosen = 0  # files that we chose on this page, and that the app didn't take yet
     file = b""  # the last one of those
+    set_aside = 0  # files that count as nothing, unless the page still sends them
+    saw_file = False  # True: the page sent a file, so our text alone says nothing anymore
     add_places = frozenset()  # each kind of page, with the places of its buttons to add something
     menu_links = ()  # links in the menus that those opened
     asked_out = False  # True: the page sent a request to log out
@@ -878,8 +880,13 @@ class Visitor:
     def on_frame(self, payload):
         self.wrote = True  # some apps save everything through such a connection
         body = payload.encode() if type(payload) is str else payload
-        if self.chosen and (self.has_file(body) or self.has_our_text(body)):
+        if not (self.chosen or self.set_aside):
+            return
+        if self.has_file(body):
             self.forget_files()  # we never see the answer
+            self.set_aside = 0
+        elif not self.saw_file and self.has_our_text(body):
+            self.forget_files()
 
     def on_request(self, request):
         self.wrote |= request.method not in ("GET", "HEAD", "OPTIONS")
@@ -907,14 +914,21 @@ class Visitor:
             self.on_file(shape(response.url), response)
         if self.noting and wrote:
             self.sent.append((response.url, response.status))
-        if self.chosen and wrote and response.status < 400:
+        if wrote and (self.chosen or self.set_aside):
             if self.sends_file(request):
-                # In a body that we can read, we only know this of the last file that we chose.
-                sent = self.chosen if request.post_data_buffer is None else 1
-                self.accepted += sent
-                self.chosen -= sent
-            elif self.has_our_text(request.post_data_buffer or b""):
-                self.forget_files()
+                self.saw_file = True
+                # Some apps save the text first, and send the file after it.
+                self.uploads += self.set_aside
+                self.chosen += self.set_aside
+                self.set_aside = 0
+                if response.status < 400:
+                    # In a body that we can read, we only know this of the last file that we chose.
+                    sent = self.chosen if request.post_data_buffer is None else 1
+                    self.accepted += sent
+                    self.chosen -= sent
+            elif response.status < 400 and not self.saw_file:
+                if self.has_our_text(request.post_data_buffer or b""):
+                    self.forget_files()
         is_login = bool(self.login) and has_login(request, *self.login)
         if is_login:
             self.login_statuses = (*self.login_statuses, response.status)
@@ -1110,7 +1124,7 @@ class Visitor:
     def open(self, address: str, page=None) -> bool:
         page = page or self.page
         if page == self.page:
-            self.chosen = 0  # a file that was not sent yet is lost now
+            self.start_files()  # a file that was not sent yet is lost now
         answer, error, failed_before = None, "", (self.app_failed, self.too_many)
         try:
             address = urljoin(self.base, address)
@@ -2701,6 +2715,9 @@ class Visitor:
             # Editors often save by themselves after a moment.
             if "editor" in kinds:
                 self.page.wait_for_timeout(1500)
+            # Another form with an empty field for files looks the same as one with our file.
+            if self.saw_file or self.set_aside:
+                self.start_files()
             if self.page.url != address and not opened_by:
                 self.open(address)
 
@@ -2715,8 +2732,13 @@ class Visitor:
         mime = "image/png" if picture else "text/plain"
         return {"name": f"{self.canary}.{kind}", "mimeType": mime, "buffer": content}
 
+    def start_files(self):
+        """Whatever the page sends from now on has nothing to do with the files from before."""
+        self.chosen = self.set_aside = 0
+        self.saw_file = False
+
     def set_files(self, root, picture: bool):
-        self.chosen = 0
+        self.start_files()
         for info, field in self.fields(root):
             if info["kind"] == "file":
                 only_pictures = "image" in info["accept"] or "png" in info["accept"]
@@ -2761,8 +2783,12 @@ class Visitor:
         return bool(re.search(rb"%s(?!\.(txt|png)\b)" % re.escape(self.canary.encode()), body))
 
     def forget_files(self):
-        """Count the files that we just chose as nothing: no upload that worked, and no failure."""
+        """Count the files that we just chose as nothing: no upload that worked, and no failure.
+
+        Set them aside, because the page can still send them after our text.
+        """
         self.uploads -= self.chosen
+        self.set_aside += self.chosen
         self.chosen = 0
 
     def sends_file(self, request) -> bool:

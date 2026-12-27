@@ -1848,6 +1848,77 @@ def test_a_file_that_is_sent_as_text(monkeypatch, body, status, counts):
     assert (answer["uploads"], answer["failed_uploads"]) == counts
 
 
+TEXT_FIRST = f'{{"title":"{CANARY}"}}'.encode()
+
+
+@pytest.mark.parametrize(
+    ("answers", "counts"),
+    [
+        # Some apps save the text first, and send the picture after it.
+        ([(TEXT_FIRST, 201), (None, 200)], (1, 0)),
+        ([(TEXT_FIRST, 201), (b"a.png" + FILE, 200)], (1, 0)),
+        ([(TEXT_FIRST, 201), (TEXT_FIRST, 200), (None, 200)], (1, 0)),
+        ([(TEXT_FIRST, 201), (None, 400)], (0, 1)),
+        # The app refused the file, and text after that doesn't change it.
+        ([(TEXT_FIRST, 201), (None, 400), (TEXT_FIRST, 200)], (0, 1)),
+        ([(None, 400), (TEXT_FIRST, 201)], (0, 1)),
+        ([(TEXT_FIRST, 201), (None, 400), (None, 200)], (1, 0)),
+        # Only the text, so we can't tell. What else the page sends doesn't change that.
+        ([(TEXT_FIRST, 201), (b"--x name=title", 200)], (0, 0)),
+        ([(TEXT_FIRST, 201), (b"--x name=title", 400)], (0, 0)),
+    ],
+)
+def test_a_file_can_come_after_our_text(monkeypatch, answers, counts):
+    visitor = uploading(monkeypatch, works=True)
+    monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, picture: {"buffer": FILE})
+    visitor.set_files(None, picture=True)
+    for body, status in answers:
+        send_body(visitor, body, status)
+    assert (visitor.accepted, visitor.uploads - visitor.accepted) == counts
+
+
+def send_body(visitor, body, status):
+    answer = answer_to("POST", status)
+    answer.request.headers = {"content-type": FORM_DATA}
+    answer.request.post_data_buffer = body
+    visitor.on_response(answer)
+
+
+@pytest.mark.parametrize("step", ["another page", "another file", "after the form", "refused"])
+def test_a_later_form_is_not_the_upload_of_an_earlier_one(monkeypatch, step):
+    # The browser tool shows no body for an empty file field either, so it looks like our file.
+    visitor = uploading(monkeypatch, works=True)
+    monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, picture: {"buffer": FILE})
+    if step in ("after the form", "refused"):
+        form = SimpleNamespace(count=lambda: 1, nth=lambda index: "form")
+        nothing = SimpleNamespace(count=lambda: 0)
+        find = {"form": form}
+        visitor.page = SimpleNamespace(
+            url="http://127.0.0.1:1/", locator=lambda name: find.get(name, nothing)
+        )
+        visitor.tried, visitor.made, visitor.deadline = set(), 0, float("inf")
+        choose = SimpleNamespace(set_input_files=lambda file: None)
+        info = {"kind": "file", "accept": "image/*", "name": "f", "visible": True, "search": False}
+        visitor.fields = lambda root: [(info, choose)]
+        visitor.fill = lambda *_: True
+        first = (None, 400) if step == "refused" else (TEXT_FIRST, 201)
+        visitor.send = lambda root: send_body(visitor, *first)
+        visitor.open = lambda address: False  # so only the first file
+        visitor.use_forms(visitor.page.url)
+    else:
+        visitor.set_files(None, picture=True)
+        send_body(visitor, TEXT_FIRST, 201)
+        if step == "another page":
+            visitor.page = None
+            with contextlib.suppress(AttributeError):  # there is no real page to open
+                visitor.open("/")
+        else:
+            visitor.fields = lambda root: []
+            visitor.set_files(None, picture=True)
+    send_body(visitor, None, 200)
+    assert (visitor.uploads, visitor.accepted) == (int(step == "refused"), 0)
+
+
 def test_a_file_over_a_live_connection_is_not_a_failure(monkeypatch):
     # We don't see the answer, so we can't tell.
     visitor = uploading(monkeypatch, works=True)
@@ -1856,6 +1927,8 @@ def test_a_file_over_a_live_connection_is_not_a_failure(monkeypatch):
     visitor.on_frame("still here")
     assert visitor.uploads == 1
     visitor.on_frame('{"icon":"data:;base64,YSBwaWN0dXJl"}')
+    assert (visitor.uploads, visitor.accepted, visitor.failed_uploads) == (0, 0, 0)
+    send_body(visitor, None, 200)  # it already went over that connection, so this is something else
     assert (visitor.uploads, visitor.accepted, visitor.failed_uploads) == (0, 0, 0)
 
 
@@ -6328,3 +6401,37 @@ def test_ctrl_c_while_the_browser_works_cleans_up(state_dir):
     finally:
         process.kill()
         sandbox.cleanup(run)
+
+
+UPLOAD_LATER = """<form onsubmit="save(event)"><input name=title><input name=f type=file>
+<button>Save</button></form><script>
+const send = (address, body) => fetch(address, {method: "POST", body});
+async function save(event) {
+  event.preventDefault();
+  const form = new FormData(document.forms[0]), file = form.get("f");
+  await send("/text", JSON.stringify({title: form.get("title"), text: await file.text()}));
+  if (SENDS) {
+    form.delete("title");
+    await send("/file", form);
+  }
+}
+</script>"""
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("sends", [True, False])
+def test_a_picture_that_the_page_sends_after_our_text_is_an_upload(sends):
+    steps = """
+content = {True: b"\\x89PNG a picture", False: visitor.canary.encode()}
+visitor.canary_file = lambda picture: {
+    "name": "a.png", "mimeType": "image/png", "buffer": content[picture]
+}
+visitor.use_forms(page.url)
+result["sent"] = [address for address, _ in sent]
+result["counts"] = [visitor.uploads, visitor.accepted, visitor.failed_uploads]
+"""
+    found = on_page(UPLOAD_LATER.replace("SENDS", str(sends).lower()), steps)
+    # First the text file, and then the picture. Here we can read what was sent, and then the text
+    # file proves nothing: it has only our text in it.
+    once = ["text", "file"] if sends else ["text"]
+    assert found == {"sent": [*once, *once], "counts": [1, 1, 0] if sends else [0, 0, 0]}
