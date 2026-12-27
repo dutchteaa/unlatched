@@ -36,6 +36,7 @@ from unlatched.classify import (
     classify,
     contains,
     is_listing,
+    is_secret,
     only_repeats,
     same_page,
     says_nothing,
@@ -1599,8 +1600,15 @@ def check_other_account(
         why = replayer.limit.why("could not use the session of the second account")
         return OtherAccountCheck(not_tested=why)
 
+    def shows(page: Protected, headers: list, answer: Answer | None, control: Answer):
+        asked = replayer, page.path, headers, answer, canary
+        if _only_asks_for_login(*asked, first.visitor_paths):
+            return False
+        return _shows_canary(*asked, first.login_pages, control=control)
+
     shared = any(e.canary_received for e in second)
-    check, silent, opened = OtherAccountCheck(), False, []
+    check, silent = OtherAccountCheck(), False
+    in_commands = {}  # the first page of each finding, because only that one gets a command
     with replayer.limit.keep_results():
         for page in replayer.limit.each(first.protected):
             control = replayer.get(page.exchange.path, page.session.headers(page.exchange))
@@ -1615,9 +1623,7 @@ def check_other_account(
             answer = replayer.get(page.path, headers)
             if answer:
                 session.learn(answer.headers)
-            asked = replayer, page.path, headers, answer, canary
-            closed = _only_asks_for_login(*asked, first.visitor_paths)
-            shown = False if closed else _shows_canary(*asked, first.login_pages, control=control)
+            shown = shows(page, headers, answer, control)
             if shown is None:
                 silent = True
                 continue
@@ -1634,17 +1640,24 @@ def check_other_account(
                 verdict, reason = Verdict.CONFIRMED, f"the second account can read {canary}"
             found = Result(page.path, verdict, reason, page.account)
             check.results.append(replace(found, picture=_is_picture(answer)))
-            opened.append(page)
+            number = len(check.results) - 1
+            # The report has another finding for addresses that nobody can guess.
+            kind = not shared and is_secret(page.path)
+            in_commands.setdefault(kind, (number, page, answer, control))
     if session.authorization:
         check.credential = "Authorization"
     # Only now, because an app can end the session if a header is not there.
     with replayer.limit.keep_results():
-        for number, page in enumerate(opened):
+        for number, page, seen, control in replayer.limit.each(in_commands.values()):
 
-            def opens(names: set[str], page=page) -> bool:
+            def opens(names: set[str], page=page, seen=seen, control=control) -> bool:
                 sent = as_someone_else(page, second, session)
-                answer = replayer.get(page.path, [h for h in sent if h[0].lower() in names])
-                if answer is None or not contains(answer, canary):
+                sent = [header for header in sent if header[0].lower() in names]
+                answer = replayer.get(page.path, sent)
+                # An error can have our text too, if that is in the address.
+                if answer is None or answer.status != seen.status or not contains(answer, canary):
+                    return False
+                if not same_page(answer, [seen]) and not shows(page, sent, answer, control):
                     return False
                 session.learn(answer.headers)
                 return True

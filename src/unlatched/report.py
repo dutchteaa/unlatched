@@ -14,7 +14,7 @@ from pathlib import Path
 
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED, UNCLEAR
-from unlatched.classify import Result, Verdict
+from unlatched.classify import Result, Verdict, is_secret
 from unlatched.compare import FORMAT, Check, Comparison, Page
 from unlatched.compose import NOT_A_WEBSITE, Change, one_line, only_docker_knows
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
@@ -638,20 +638,22 @@ def _group(
     saved: bool = False,  # our test text is somewhere in the app
 ) -> list[Finding]:
     """Put pages with the same problem together, so ten pages don't look like ten problems."""
-    groups: dict[tuple[Verdict, tuple, str, bool, str], list[Result]] = {}
+    groups: dict[tuple[Verdict, tuple, str, bool, tuple], list[Result]] = {}
     for result in results:
         if result.verdict == Verdict.CONFIRMED:
             with_link = WITH_LINK.get(confirmed)
-            text = with_link if with_link and _is_secret(result.path) else confirmed
+            text = with_link if with_link and is_secret(result.path) else confirmed
         elif result.verdict == Verdict.REVIEW:
             text = review
         else:
             continue
-        needed = " ".join(filter(None, [*_as_options(result.needs), login]))
-        group = (result.verdict, text, result.reason, result.redirected, needed)
+        # With a `login`, only the first page of a finding has them, see `check_other_account`.
+        needs = () if login else result.needs
+        group = (result.verdict, text, result.reason, result.redirected, needs)
         groups.setdefault(group, []).append(result)
     findings = []
-    for (verdict, text, reason, redirected, needed), pages in groups.items():
+    for (verdict, text, reason, redirected, _), pages in groups.items():
+        needed = " ".join(filter(None, [*_as_options(pages[0].needs), login]))
         text = _that_fits(text, pages, saved)
         paths = list(dict.fromkeys(page.path for page in pages))
         findings.append(
@@ -671,17 +673,6 @@ def _that_fits(text: tuple, pages: list[Result], saved: bool) -> tuple:
     if text == OPEN_PAGE and saved and all(page.without_text for page in pages):
         return WITHOUT_TEXT
     return text
-
-
-def _is_secret(path: str) -> bool:
-    """Tell if an address has a part that nobody can guess: a long random code or a UUID."""
-    if re.search(r"[0-9a-f]{20,}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", path, re.I):
-        return True
-    # Small letters, capitals and digits together. A long title in an address doesn't have those.
-    return any(
-        re.search(r"[a-z]", word) and re.search(r"[A-Z]", word) and re.search(r"\d", word)
-        for word in re.findall(r"[A-Za-z0-9]{20,}", path)
-    )
 
 
 def _expiry(expires: float) -> str:

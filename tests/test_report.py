@@ -472,6 +472,21 @@ def test_a_command_has_all_headers_that_the_page_needs(write):
     assert "a request that has all these headers" in " ".join(text.split())
 
 
+def test_the_headers_of_a_command_do_not_split_a_finding():
+    # Only the first address of a finding is in its command, so only that one has them.
+    needs = (("X-Csrf-Token", COPY_THIS),)
+    first = replace(result("/notes/7", Verdict.CONFIRMED, "it can"), needs=needs)
+    code = "0123456789abcdef0123456789abcdef"
+    pages = [first, *(replace(first, path=p, needs=()) for p in ("/notes/8", f"/share/{code}"))]
+    guessed, secret = report([], others=OtherAccountCheck(results=pages, tested=3)).findings
+    assert guessed.paths == ["/notes/7", "/notes/8"]
+    assert COPY_THIS in guessed.curl
+    assert secret.paths == [f"/share/{code}"]
+    assert COPY_THIS not in secret.curl
+    # Without a login, pages that need another header are another finding, as before.
+    assert len(report([replace(page, reason="open") for page in pages[:2]]).findings) == 2
+
+
 @pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_a_command_without_other_headers_needs_no_explanation(write):
     text = write(report([], logout=LogoutCheck(tested=1, still_open=["/me"])))

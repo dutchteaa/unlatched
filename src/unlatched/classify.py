@@ -235,3 +235,14 @@ class Result:
     picture: bool = False
     without_text: bool = False  # True: we looked, and our test text was not in the answer
     for_everyone: bool = False  # protected, but the page is the same with a login as without one
+
+
+def is_secret(path: str) -> bool:
+    """Tell if an address has a part that nobody can guess: a long random code or a UUID."""
+    if re.search(r"[0-9a-f]{20,}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", path, re.I):
+        return True
+    # Small letters, capitals and digits together. A long title in an address doesn't have those.
+    return any(
+        re.search(r"[a-z]", word) and re.search(r"[A-Z]", word) and re.search(r"\d", word)
+        for word in re.findall(r"[A-Za-z0-9]{20,}", path)
+    )
