@@ -70,7 +70,10 @@ SIGN_UP_ANSWER = {"sign_up": str, "no_sign_up": str, "sign_up_page": str}
 # What must be in the answer to these commands if they worked.
 ANSWERS = {
     "before": {"title": str, "setup": bool},
-    "use": {"pages": int, "made": int, "uploads": int, "failed_uploads": int, "pages_left": bool},
+    "use": {
+        **{"pages": int, "made": int, "uploads": int, "failed_uploads": int},
+        **{"dropped_upload": bool, "pages_left": bool},
+    },
     "second": SIGN_UP_ANSWER,
     "stranger": {"login": str, "no_login": str, "tried": int, "login_page": str},
 }

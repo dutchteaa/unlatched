@@ -1163,7 +1163,8 @@ def test_browser_summary_uses_singular_for_one(counts, expected):
 
         def do(self, command, **values):
             if command == "use":
-                return {"ok": True, "failed_uploads": 0, "pages_left": False, **counts}
+                none = {"failed_uploads": 0, "dropped_upload": False, "pages_left": False}
+                return {"ok": True, **none, **counts}
             return {"ok": True}
 
     person = FakePerson()

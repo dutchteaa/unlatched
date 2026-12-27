@@ -818,6 +818,8 @@ class Visitor:
     file = b""  # the last one of those
     set_aside = 0  # files that count as nothing, unless the page still sends them
     saw_file = False  # True: the page sent a file, so our text alone says nothing anymore
+    sending = ()  # requests with our file that have no answer yet
+    dropped = False  # True: the page was gone before the app answered one of those
     add_places = frozenset()  # each kind of page, with the places of its buttons to add something
     menu_links = ()  # links in the menus that those opened
     asked_out = False  # True: the page sent a request to log out
@@ -896,6 +898,8 @@ class Visitor:
         if request.method == "DELETE":  # the same idea as in replay.py
             ends = ends or re.search(r"session|login|token|auth(?!or)", path, re.I)
         self.asked_out |= bool(ends)
+        if (self.chosen or self.set_aside) and self.sends_file(request):
+            self.sending = (*self.sending, request)
         self.remember_part(request.url)
         if shape(request.url) not in self.endless:
             self.waiting.add(request)
@@ -909,6 +913,7 @@ class Visitor:
                 if self.is_container(urlsplit(blocked).hostname):
                     self.remember_server(blocked)
         request = response.request
+        self.sending = tuple(other for other in self.sending if other is not request)
         wrote = request.method not in ("GET", "HEAD", "OPTIONS")
         if not wrote and self.is_ours(response.url) and not request.is_navigation_request():
             self.on_file(shape(response.url), response)
@@ -1030,6 +1035,10 @@ class Visitor:
 
     def on_failure(self, request):
         self.on_answer(request)
+        if any(other is request for other in self.sending) and "ABORTED" in (request.failure or ""):
+            # Some apps open another page right away. Then they can have our file, or not.
+            self.dropped = True
+            self.forget_files()
         # "csp" means that the app itself doesn't allow this, so no browser would send it.
         if "csp" not in (request.failure or "").lower():
             self.remember_server(request.url)
@@ -2381,6 +2390,7 @@ class Visitor:
         self.visit_pages([self.start, *seen], create=False, limit=60)
         refused = self.uploads - self.accepted  # or never sent
         counts = {"uploads": self.accepted, "failed_uploads": self.failed_uploads + refused}
+        counts["dropped_upload"] = self.dropped
         counts["pages_left"] = self.pages_left or self.more_pages
         return {"ok": True, "pages": len(seen), "made": self.made, **counts}
 

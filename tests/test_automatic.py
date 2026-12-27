@@ -1471,7 +1471,7 @@ class LateBrowser:
         if command == "enter":
             self.asked.add("localhost:8000")
         return {"ok": ok, "why": "no login", "how": "", "setup": False} | dict.fromkeys(
-            ("pages", "made", "uploads", "failed_uploads", "pages_left"), 1
+            ("pages", "made", "uploads", "failed_uploads", "dropped_upload", "pages_left"), 1
         )
 
 
@@ -1919,6 +1919,65 @@ def test_a_later_form_is_not_the_upload_of_an_earlier_one(monkeypatch, step):
     assert (visitor.uploads, visitor.accepted) == (int(step == "refused"), 0)
 
 
+def drop_body(visitor, body, status=None, why="net::ERR_ABORTED"):
+    """Send this, and leave the page before its answer, or after it if there is a `status`."""
+    answer = answer_to("PUT", status)
+    answer.request.headers = {"content-type": FORM_DATA}
+    answer.request.post_data_buffer = body
+    answer.request.url, answer.request.failure = "http://127.0.0.1:1/image", why
+    visitor.on_request(answer.request)
+    if status:
+        visitor.on_response(answer)
+    visitor.on_failure(answer.request)
+
+
+@pytest.mark.parametrize(
+    ("steps", "counts"),
+    [
+        ([lambda v: drop_body(v, None)], (0, 0, True)),
+        ([lambda v: send_body(v, TEXT_FIRST, 201), lambda v: drop_body(v, None)], (0, 0, True)),
+        # The page sends it once more.
+        ([lambda v: drop_body(v, None), lambda v: send_body(v, None, 200)], (1, 0, True)),
+        # The answer was there already.
+        ([lambda v: drop_body(v, None, 400)], (0, 1, False)),
+        ([lambda v: drop_body(v, None, 200)], (1, 0, False)),
+        # Our file is not in it.
+        ([lambda v: drop_body(v, b"--x name=title")], (0, 1, False)),
+        ([lambda v: drop_body(v, TEXT_FIRST)], (0, 1, False)),
+        # It never got to the app.
+        ([lambda v: drop_body(v, None, why="csp")], (0, 1, False)),
+        ([lambda v: drop_body(v, None, why="net::ERR_NAME_NOT_RESOLVED")], (0, 1, False)),
+    ],
+)
+def test_a_file_can_be_sent_without_an_answer(monkeypatch, steps, counts):
+    visitor = with_a_picture(monkeypatch)
+    for step in steps:
+        step(visitor)
+    assert (visitor.accepted, visitor.uploads - visitor.accepted, visitor.dropped) == counts
+
+
+def test_a_slow_upload_that_we_leave_is_dropped_too(monkeypatch):
+    visitor = with_a_picture(monkeypatch)
+    request = SimpleNamespace(method="PUT", url="http://127.0.0.1:1/image", failure="")
+    request.headers, request.post_data_buffer = {"content-type": FORM_DATA}, None
+    visitor.on_request(request)
+    visitor.start_files()  # as `open()` does, just before the browser leaves the page
+    request.failure = "net::ERR_ABORTED"
+    visitor.on_failure(request)
+    assert visitor.dropped
+
+
+def with_a_picture(monkeypatch):
+    visitor = uploading(monkeypatch, works=True)
+    monkeypatch.setattr(browser.Visitor, "canary_file", lambda self, picture: {"buffer": FILE})
+    visitor.remember_part = lambda address: None
+    visitor.remember_server = lambda address: None
+    visitor.waiting, visitor.endless = MagicMock(), set()
+    visitor.on_answer = lambda request: None
+    visitor.set_files(None, picture=True)
+    return visitor
+
+
 def test_a_file_over_a_live_connection_is_not_a_failure(monkeypatch):
     # We don't see the answer, so we can't tell.
     visitor = uploading(monkeypatch, works=True)
@@ -1933,12 +1992,23 @@ def test_a_file_over_a_live_connection_is_not_a_failure(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("uploads", "failed", "expected"), [(0, 0, False), (0, 2, True), (1, 2, False), (3, 0, False)]
+    ("uploads", "failed", "dropped", "expected"),
+    [
+        (0, 0, False, False),
+        (0, 2, False, True),
+        (1, 2, False, False),
+        (3, 0, False, False),
+        # We don't know what happened to that one, so we can't say that every upload failed.
+        (0, 0, True, False),
+        (0, 1, True, False),
+        (1, 0, True, False),
+    ],
 )
-def test_only_an_app_where_every_upload_failed_gets_a_warning(uploads, failed, expected):
+def test_only_an_app_where_every_upload_failed_gets_a_warning(uploads, failed, dropped, expected):
     counts = {
         "uploads": uploads,
         "failed_uploads": failed,
+        "dropped_upload": dropped,
         "pages_left": False,
         "pages": 1,
         "made": 1,
@@ -1947,10 +2017,13 @@ def test_only_an_app_where_every_upload_failed_gets_a_warning(uploads, failed, e
     inside = SimpleNamespace(do=lambda *_, **__: answers, asked=set())
     parts = SimpleNamespace(own=None, wait_for=lambda _: [], https=lambda: [], run_id="r")
     recording = SimpleNamespace(start=lambda *_: None)
-    visitor = ByBrowser(FakePerson(), recording, inside, parts)
+    person = FakePerson()
+    visitor = ByBrowser(person, recording, inside, parts)
     visitor.look_for_setup_code = lambda: None
     visitor.use_the_app()
     assert visitor.uploads_failed == expected
+    assert f"uploaded {uploads} file" in person.screen
+    assert ("sent a file, but the app did not show if it took it" in person.screen) == dropped
 
 
 def test_our_file_never_comes_through_a_proxy_of_the_user(web, monkeypatch):

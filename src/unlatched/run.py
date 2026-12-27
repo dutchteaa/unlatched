@@ -836,11 +836,13 @@ class ByBrowser:
         self.person.show("Saving test data and clicking around. This can take a few minutes...")
         self.recording.start(LOGGED_IN, "account 1")
         done = self.do("use")
-        self.uploads_failed = bool(done["failed_uploads"] and not done["uploads"])
+        unknown = done["dropped_upload"]
+        self.uploads_failed = bool(done["failed_uploads"] and not done["uploads"] and not unknown)
         self.pages_left = done["pages_left"]
         self.person.show(
             f"  opened {_count(done['pages'], 'page')}, sent {_count(done['made'], 'form')}, "
             f"uploaded {_count(done['uploads'], 'file')}"
+            + ("\n  also sent a file, but the app did not show if it took it" if unknown else "")
         )
 
     def follow_the_pages(self) -> bool:
