@@ -5,6 +5,7 @@ JSON. It has never seen the app before, so everything here is a guess based on w
 most apps share. It only ever talks to the sandbox.
 """
 
+import base64
 import ipaddress
 import json
 import re
@@ -13,11 +14,17 @@ import socket
 import sys
 import threading
 import time
+from collections import Counter
 from contextlib import suppress
-from urllib.parse import unquote, urljoin, urlsplit
+from email.utils import parsedate_to_datetime
+from functools import cache
+from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urljoin, urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 MAX_PLACES = 300  # that we remember of each kind, because a page can ask for endless ones
+STARTED = time.time()
+MAX_KEPT = 50 * 1024 * 1024  # bytes of files that we don't ask for on each page
+LONG_WAITS = 120  # seconds for all visitors together, only if the app itself says how long to wait
 
 
 def words(text: str) -> str:
@@ -68,6 +75,8 @@ MENU = re.compile(
     r"|configuraci[óo]n|ajustes|usuario)\W*$",
     re.I,
 )
+# A button for the menu of the whole app.
+MAIN_MENU = re.compile(r"\b(menu|hamburger|navigation|drawer|bars)\b|\bmen[üú]\b", re.I)
 # Losing the account or the test data would end the test. These words surely remove something.
 # Watch words that mean something else in another language: no "leer" (Spanish: read), no "mull"
 # (English), no "wissen" (German: knowledge) and no "Entfernung" (German: distance).
@@ -178,6 +187,13 @@ SETUP = re.compile(
     r"|premi[èe]re (utilisation|connexion)|configuraci[óo]n inicial)\b",
     re.I,
 )
+# A setup can also put back what another copy of the app had. Then the logins of that one count.
+RESTORES = re.compile(
+    r"restor|recover|migrat|\b(import|upload)\b"
+    r"|terugzetten|importe(er|ren)|wiederherstell|importier|restaur(er|ar|aci)|r[ée]cup[ée]r|importar|"
+    + words(r"herstel(len)?|importer|migrer|migrar"),
+    re.I,
+)
 GO_AWAY = re.compile(
     r"^\W*(skip(?! to\b)|ignore|got it|not now|maybe later|later|no thanks|dismiss"
     r"|close(?!.{0,15}\b(account|sessions?)\b)"
@@ -264,7 +280,9 @@ TERMS = re.compile(
     re.I,
 )
 WEB_ADDRESS = re.compile(
-    r"\burl\b|website|link|webseite|" + words(r"site web|sitio web|enlace"), re.I
+    # Some fields only have an example as their name.
+    r"\burl\b|website|link|webseite|https?://|" + words(r"site web|sitio web|enlace"),
+    re.I,
 )
 USER_NAME = re.compile(
     r"user|login|nick|gebruiker|benutzer|utilisateur|usuario|" + words(r"identifiant|pseudo"), re.I
@@ -284,10 +302,12 @@ FIELDS = "input, textarea, select, [contenteditable=true], [contenteditable='']"
 
 REFUSED = "could not create a second account"
 APP_FAILED = "not tested: the app answered with an error"
+TOO_MANY = "not tested: the app said that there were too many requests"
 UNCLEAR = "the app did not show if"  # and then what we tried
 VERIFY_EMAIL = "the app wants to verify your email address, and no email can arrive in the sandbox"
 CAPTCHA = "the sign-up page has a captcha"
 ONLY_ERRORS = "the app only answered with errors"
+TOO_MANY_REQUESTS = "the app said that there were too many requests"
 
 VERIFY_EMAIL_TEXT = re.compile(
     r"\bverif(y|ied|ication)\b.{0,30}\b(e-?mail|inbox|address|link|account)\b"
@@ -319,10 +339,55 @@ CAPTCHA_FIELD = re.compile(
     re.I,
 )
 
+# Many apps are made of web components: parts of a page with a small page of their own inside, the
+# shadow root. A button in there can show words from outside it, and `innerText` has neither those
+# nor what is inside. So put the words of such parts together in the way a person sees them.
+TEXT_OF = """
+const roots = [document];
+for (const root of roots)  // this list grows on the way
+  for (const e of root.querySelectorAll('*')) if (e.shadowRoot) roots.push(e.shadowRoot);
+const deep = selector => roots.flatMap(root => [...root.querySelectorAll(selector)]);
+const outer = e => e.parentElement || e.getRootNode().host;
+// Everything that has such a part in it, or words from outside.
+const mixed = new Set();
+const mix = e => {
+  for (; e && !mixed.has(e); e = e.assignedSlot || outer(e)) mixed.add(e);
+};
+for (const root of roots.slice(1)) {
+  mix(root.host);
+  for (const slot of root.querySelectorAll('slot')) if (slot.assignedNodes().length) mix(slot);
+}
+const shown = e => e.shadowRoot ? [...e.shadowRoot.childNodes]
+  : e.localName === 'slot' && e.assignedNodes().length ? e.assignedNodes() : [...e.childNodes];
+const join = e => !mixed.has(e) ? e.innerText || '' : shown(e).map(part => {
+  if (part.nodeType === Node.TEXT_NODE)
+    return getComputedStyle(e).visibility === 'visible' ? part.data.replace(/\\s+/g, ' ') : '';
+  const display = part.nodeType === Node.ELEMENT_NODE ? getComputedStyle(part).display : 'none';
+  if (display === 'none') return '';
+  return /^(inline|contents)/.test(display) ? join(part) : `\\n${join(part)}\\n`;
+}).join('');
+const textOf = e => !mixed.has(e) ? e.innerText || ''
+  : join(e).replace(/\\s*\\n\\s*/g, '\\n').trim();
+const below = e => !mixed.has(e) ? [...e.querySelectorAll('*')]
+  : shown(e).filter(part => part.nodeType === Node.ELEMENT_NODE).flatMap(e => [e, ...below(e)]);
+// Such a part often has its name on the outside, as in <x-button label="Delete">.
+const outside = (e, ...names) => names.map(name => e.getRootNode().host?.getAttribute(name))
+  .filter(Boolean).join(' ');
+"""
+READ_TEXT = "e => {" + TEXT_OF + "return textOf(e); }"
+READ_LABEL = (
+    "e => {"
+    + TEXT_OF
+    + """
+  return (e.getAttribute('aria-label') || textOf(e) || e.value || e.title
+    || outside(e, 'aria-label', 'label', 'title')).trim();
+}"""
+)
 # Which form an element is in: null for none, and -1 for one that is hidden in a part of the page.
 FORM_OF = """
 const formOf = e => {
-  const form = e.form || e.closest('form');
+  let form = e.form;
+  for (let at = e; at && !form; at = at.getRootNode().host) form = at.closest('form');
   return form ? [...document.forms].indexOf(form) : null;
 };
 """
@@ -336,7 +401,7 @@ const visible = e => {
 # Links with the full address of an app that speaks HTTPS. Our proxy does that, and we use http.
 USE_HTTP = """
 for (const [name, elements] of [["href", "a[href]"], ["action", "form[action]:not([action=''])"]]) {
-  for (const e of document.querySelectorAll(elements)) {
+  for (const e of deep(elements)) {
     const address = URL.parse(e.getAttribute(name), document.baseURI);
     if (address && address.protocol === "https:" && hosts.includes(address.host)) {
       e.setAttribute(name, address.href.replace("https:", "http:"));
@@ -346,6 +411,7 @@ for (const [name, elements] of [["href", "a[href]"], ["action", "form[action]:no
 """
 READ_CONTROLS = (
     "(els, hosts) => {"
+    + TEXT_OF
     + USE_HTTP
     + FORM_OF
     + VISIBLE
@@ -353,35 +419,69 @@ READ_CONTROLS = (
   const iconNames = n => (n.getAttribute('class') || '').split(/\\s+/)
     .map(c => c.match(/^(?:fa|fas|far|fal|fab|bi|mdi|ti|ri|lucide|feather|heroicon|icon)[-_](.+)/i))
     .filter(Boolean).map(m => m[1]);
+  // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
+  const nameOf = (e, text) => [...new Set([e.getAttribute('aria-label'), e.title,
+    text.replace(/^([a-z_]{3,})(?=[A-Z])/, '$1 ')])].filter(Boolean).join(' ').trim().slice(0, 200);
+  // Some menus are around their own links. When they are open, those words are not of the menu.
+  const ownText = e => {
+    const inside = new Set(below(e));
+    return els.filter(other => inside.has(other))
+      .reduce((text, other) => text.replace(textOf(other), ''), textOf(e));
+  };
+  // Where it is in the page, without the numbers that an app makes up.
+  const placeOf = e => e && e !== document.body
+    ? `${e.tagName}#${/\\d/.test(e.id) ? '' : e.id}<${placeOf(outer(e))}` : '';
   return els.map((e, index) => {
-    const use = e.querySelector('use');
+    const parts = below(e), first = selector => parts.find(part => part.matches(selector));
+    const use = first('use');
     const useHref = use ? (use.getAttribute('href') || use.getAttribute('xlink:href') || '') : '';
     const formAction = e.type === 'submit' && e.form
       ? (URL.parse(e.form.getAttribute('action') || '', document.baseURI)?.pathname || '')
       : '';
-    const icons = [e, ...e.querySelectorAll('i, svg, span')].flatMap(iconNames);
+    const icons = [e, ...parts.filter(part => part.matches('i, svg, span'))]
+      .flatMap(iconNames);
+    // An icon can be such a part itself: <x-icon name="trash">.
+    const own = parts.filter(part => part.localName.includes('-'))
+      .flatMap(part => [part.getAttribute('icon'), part.getAttribute('name')]);
     const hint = [
-      e.querySelector('svg title')?.textContent,
-      e.querySelector('img[alt]')?.alt,
+      first('svg title')?.textContent,
+      first('img[alt]')?.alt,
       e.id, e.name, e.getAttribute('data-action'), e.getAttribute('data-testid'),
-      useHref.replace(/^#/, ''), ...icons, formAction,
+      useHref.replace(/^#/, ''), ...icons, ...own, outside(e, 'id', 'icon'), formAction,
     ].filter(Boolean).join(' ').replace(/[-_]+/g, ' ').trim().slice(0, 200);
+    const label = nameOf(e, textOf(e) || e.value || '')
+      || outside(e, 'aria-label', 'label', 'title').trim().slice(0, 200);
+    const menu = e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]');
     return {
       index, visible: visible(e) && !e.disabled, href: e.tagName === 'A' ? e.href : null,
       submit: e.type === 'submit',
       form: formOf(e),
-      menu: e.matches('summary, [aria-haspopup], [data-bs-toggle], [data-toggle]'),
-      // The name comes first. In the text, an icon can be a word: "note_addNew" is "note_add New".
-      label: [...new Set([e.getAttribute('aria-label'), e.title,
-        (e.innerText || e.value || '').replace(/^([a-z_]{3,})(?=[A-Z])/, '$1 ')])]
-        .filter(Boolean).join(' ').trim().slice(0, 200),
-      hint,
+      menu, label, own: menu ? nameOf(e, ownText(e)) : label,
+      hint, place: placeOf(e),
     };
   });
 }"""
 )
+# What is around a field in a shadow root, the closest first, as places in the list of all elements.
+# XPath can't look out of such a part. The form or dialog that it is in, if there is one, is `form`.
+AROUND = (
+    "(all, field) => {"
+    + TEXT_OF
+    + """
+  // A part with only this field in it is the field itself, such as <x-input>.
+  let at = field;
+  for (let root; (root = at.getRootNode()).host; at = root.host)
+    if (roots.filter(other => root === other || root.contains(other.host)).flatMap(
+      other => [...other.querySelectorAll('button, input, textarea, select, a')]).length > 1) break;
+  const near = [];
+  while ((at = outer(at)) && !at.matches('body, main')) near.push(at);
+  const form = near.find(e => e.matches('form, dialog, [role=dialog]'));
+  return {near: near.slice(0, 6).map(e => all.indexOf(e)), form: all.indexOf(form)};
+}"""
+)
 READ_FIELDS = (
     "(els, hosts) => {"
+    + TEXT_OF
     + USE_HTTP
     + FORM_OF
     + VISIBLE
@@ -397,11 +497,14 @@ READ_FIELDS = (
     search: e.type === 'search' || e.getAttribute('role') === 'searchbox' || e.name === 'q'
       || /"""
     + SEARCH
-    + """/i.test(e.placeholder || ''),
+    + """/i.test(e.placeholder || e.getAttribute('aria-placeholder')
+        || outside(e, 'placeholder')),
     name: [e.name, e.id, e.placeholder, e.autocomplete, e.getAttribute('aria-label'),
-      e.labels && e.labels[0] && e.labels[0].innerText].filter(Boolean).join(' '),
-    label: ((e.labels && e.labels[0] && e.labels[0].innerText) || e.getAttribute('aria-label')
-      || e.placeholder || e.name || '').trim(),
+      e.getAttribute('aria-placeholder'),
+      e.labels && e.labels[0] && textOf(e.labels[0]),
+      outside(e, 'name', 'id', 'label', 'aria-label', 'placeholder')].filter(Boolean).join(' '),
+    label: ((e.labels && e.labels[0] && textOf(e.labels[0])) || e.getAttribute('aria-label')
+      || e.placeholder || outside(e, 'label', 'aria-label', 'placeholder') || e.name || '').trim(),
     options: e.tagName === 'SELECT' ? [...e.options].map(o => o.value) : [],
   }));
 }"""
@@ -412,18 +515,26 @@ READ_FIELDS = (
 # re-rendered form has empty required fields too, and those would hide the real message.
 READ_ERRORS = (
     "(sent) => {"
+    + TEXT_OF
     + VISIBLE
     + """
-  const named = [...document.querySelectorAll(
-    "[role=alert], [aria-live=assertive], [class*=error i], [class*=invalid i], [class*=alert i]")];
+  const named = deep(
+    "[role=alert], [aria-live=assertive], [class*=error i], [class*=invalid i], [class*=alert i]");
   // Only the innermost ones, because a whole page can have such a name too.
   const texts = named.filter(e => visible(e) && !named.some(o => e !== o && e.contains(o)))
-    .map(e => e.innerText);
-  const wrong = sent ? [] : [...document.querySelectorAll("input, textarea, select")]
+    .map(textOf);
+  const wrong = sent ? [] : deep("input, textarea, select")
     .filter(e => visible(e) && !e.checkValidity()).map(e => e.validationMessage);
   return [...new Set([...texts, ...wrong].map(text => (text || '').trim()).filter(Boolean))];
 }"""
 )
+
+# Also a field in a web component. The page around it only knows the component.
+LEAVE_FIELD = """() => {
+  let at = document.activeElement;
+  while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+  at?.blur();
+}"""
 
 # Tell if a page has `upgrade-insecure-requests` in it. In a header, our proxy takes that out.
 READ_POLICY = """() => [
@@ -433,6 +544,7 @@ READ_POLICY = """() => [
 # Visible captcha widget on a sign-up page. We never try to solve one.
 HAS_CAPTCHA = (
     "() => {"
+    + TEXT_OF
     + VISIBLE
     + """
   const sel = [
@@ -440,7 +552,7 @@ HAS_CAPTCHA = (
     "iframe[src*=captcha i]", "iframe[src*=turnstile i]",
     "img[src*=captcha i]", "img[alt*=captcha i]",
   ].join(", ");
-  return [...document.querySelectorAll(sel)].some(e => visible(e));
+  return deep(sel).some(e => visible(e));
 }"""
 )
 
@@ -456,11 +568,63 @@ ARGUMENTS = [
 ]
 
 
+def told_to_wait(headers: dict) -> int:
+    """Return how long an app that is too busy wants us to wait, or 0 if it doesn't say."""
+    after = headers.get("retry-after") or headers.get("ratelimit-reset", "")
+    return max(int(after), 1) if after.isdecimal() else 0
+
+
+def only_takes_email(info: dict) -> bool:
+    """Tell if this field is for an email address, and not for a name either."""
+    name = re.sub("login", "", info["name"], flags=re.I)
+    return info["kind"] == "email" or ("mail" in name.lower() and not USER_NAME.search(name))
+
+
+def values_in(request) -> list[str]:
+    """Return every value in a request: in its address, or sent as a form, JSON or a header."""
+    values = [value for _, value in parse_qsl(urlsplit(request.url).query)]
+    kind, _, login = request.headers.get("authorization", "").partition(" ")
+    if kind.lower() == "basic":
+        with suppress(ValueError):
+            values += base64.b64decode(login).decode().split(":", 1)
+    body = (request.post_data_buffer or b"")[:100_000].decode(errors="replace")
+    try:
+        parts = [json.loads(body)]
+    except (ValueError, RecursionError):
+        # Without a name before it, each value is on its own line, as in a form with files.
+        return [*values, *(value for _, value in parse_qsl(body)), *body.splitlines()]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, str):
+            values.append(part)
+        elif isinstance(part, dict | list):
+            parts += part.values() if isinstance(part, dict) else part
+    return values
+
+
+def has_login(request, user: str | None, password: str) -> bool:
+    """Tell if this name and password are in here. Without a name, only look for the password."""
+    values = values_in(request)
+    # With `admin` / `admin`, one of them can be something else, such as a role.
+    return not Counter(filter(None, [user, password])) - Counter(values)
+
+
+def for_everyone(answer) -> bool:
+    """Tell if this file came with the app, and the app says that it is the same for everyone."""
+    life = answer.headers.get("cache-control", "").lower()
+    if answer.status != 200 or "public" not in life or re.search(r"private|no-(store|cache)", life):
+        return False
+    with suppress(TypeError, ValueError):  # no date, or a strange one
+        return parsedate_to_datetime(answer.headers.get("last-modified")).timestamp() < STARTED
+    return False
+
+
 def on_http(address: str) -> str:
     """Return the same address without HTTPS."""
     return re.sub(r"^(http|ws)s:", r"\1:", address, flags=re.I)
 
 
+@cache  # we ask this for every link on every page
 def shape(address: str) -> str:
     """Return the same text for pages that only differ in a number or a search word."""
     url = urlsplit(address)
@@ -472,6 +636,31 @@ def shape(address: str) -> str:
         f"{url.path}#{url.fragment}",
     )
     return f"{url.netloc}{page}?{'&'.join(names)}"
+
+
+@cache
+def page_of(address: str, names: bool = True) -> str:
+    """Return the same text for addresses that show the same page of the app.
+
+    Without `names`, also if one of them has more settings for that page, such as `&size=20`.
+
+    Some apps have all their pages on one address, such as `/?page=users`. So there, a plain word is
+    another page. A number, a code or a search word is not.
+    """
+    # The names of what only shows the same page in another way: a search, an order or a language.
+    same = (
+        # And what does something with it, such as `&action=ban`: better not open all of those.
+        r"^(action|do|op|cmd|task|q|s|by|dir|direction|asc|desc|lang|language|locale|theme|next|return|redirect|from|ref)$"
+        r"|query|search|zoek|suche|recherche|buscar|term|keyword|filter|sort|order|token|nonce|csrf"
+    )
+    words = []
+    for part in urlsplit(address).query.split("&"):
+        name, _, value = part.partition("=")
+        is_word = re.fullmatch(r"[a-z]+([._/-][a-z]+)*", unquote_plus(value), re.I)
+        if is_word and not re.search(same, name, re.I):
+            words.append(part)
+    page = shape(address)
+    return "&".join([page if names else page.partition("?")[0], *sorted(words)])
 
 
 def name_of(info: dict) -> str:
@@ -490,6 +679,16 @@ def is_loose(info: dict) -> bool:
     )
 
 
+def opens_menu(info: dict) -> bool:
+    """Tell if this button only opens a menu, so that we may press it to see what is in there."""
+    label = info["label"]
+    if not info["visible"] or info["href"] or (info["submit"] and info.get("form") is not None):
+        return False
+    says_menu = MAIN_MENU.search(label) if label else icon_says(MAIN_MENU, info)
+    other = DANGER.search(name_of(info)) or LOG_OUT.search(name_of(info)) or says_other(info)
+    return bool(info["menu"] or says_menu) and not (other or adds_something(info))
+
+
 def is_dangerous(info: dict) -> bool:
     """Tell if we may not press the button of a form that we filled in, or open a link.
 
@@ -497,6 +696,14 @@ def is_dangerous(info: dict) -> bool:
     place where the form saves something, and then a leak would stay hidden.
     """
     return bool(UNSAFE.search(info["label"]) or REMOVES.search(name_of(info)))
+
+
+def adds_something(info: dict) -> bool:
+    """Tell if this is a button to make something, and one that we may press."""
+    label, name = info["label"], name_of(info)
+    # Only click an icon-only button when a safe clue says it adds or creates something.
+    is_add = ADD.search(label) if label else icon_says(ICON_ADD, info)
+    return bool(info["visible"] and is_add) and not (DANGER.search(name) or LOG_OUT.search(name))
 
 
 def says_other(info: dict) -> bool:
@@ -551,6 +758,10 @@ def forward_all(address: str, places: list[str], proxy: tuple[str, int]) -> None
             forward(other, proxy)
 
 
+def why_failed(guest) -> str:
+    return TOO_MANY if guest.too_many else APP_FAILED
+
+
 class Visitor:
     def __init__(self, browser, config: dict):
         self.browser = browser
@@ -570,6 +781,7 @@ class Visitor:
         self.common_logins = config["common_logins"]
         self.only_given = config["only_given"]
         self.patience = 60  # seconds in the whole run to wait for an app that is busy or restarts
+        self.told = [LONG_WAITS]  # what is left of that
         self.waiting = set()  # requests without an answer yet
         self.endless = set()  # addresses that never finish, such as live updates
         self.contacted = set()  # other servers that the pages load something from
@@ -583,23 +795,51 @@ class Visitor:
         self.page = self.context.new_page()
         self.old_labels = set()  # buttons that were there before we opened a dialog
         self.names = []  # account names that we may have signed up with
-        self.uploads = self.failed_uploads = 0
+        self.sent = []  # the addresses that got the last form, and their status
+        self.uploads = self.failed_uploads = 0  # files that we chose, and that we could not choose
         self.made = 0
         self.tried = set()
-        self.deadline = 0.0
 
+    deadline = 0.0
+    places = frozenset()
+    told = (0,)
+    # A page that is there can still miss its files, because the app allows only so many requests or
+    # still starts. These are the shapes of their addresses.
+    refused: dict[str, tuple[int, int]] = {}  # on this page: the status, and how long to wait
+    refusals: dict[str, int] = {}  # how many times in a row
+    works = frozenset()  # what we got before
+    broken = frozenset()  # what never works, so don't wait for that anymore
+    kept = None  # the files for everyone that this visitor has, if the app counts each request
     # The port inside the container for each published port, but not for the one that we open.
     container_ports: dict[str, int] = {}
-    sent = ()  # the addresses that got the last form, and their status
     wrote = False  # True: the page sent something, and not only a question
+    accepted = 0  # files that the app took
+    chosen = 0  # files that we chose on this page, and that the app didn't take yet
+    file = b""  # the last one of those
+    set_aside = 0  # files that count as nothing, unless the page still sends them
+    saw_file = False  # True: the page sent a file, so our text alone says nothing anymore
+    sending = ()  # requests with our file that have no answer yet
+    dropped = False  # True: the page was gone before the app answered one of those
+    add_places = frozenset()  # each kind of page, with the places of its buttons to add something
+    menu_links = ()  # links in the menus that those opened
+    asked_out = False  # True: the page sent a request to log out
     status = 200  # of the last answer to `open`, and 0 if there was none
     app_failed = False  # True: it gave an error instead of a page, or for something that we sent
+    too_many = False  # True: that error was "too many requests"
+    busy = 0  # seconds to wait before we may send the last form again
+    judged = False  # True: the app really looked at the last login
+    password = ""  # of our own account
+    login = None  # the name and password that we are sending now
+    login_statuses = ()  # the answers to the requests with those in it
+    statuses = ()  # the status of everything that the page sent since the last form
+    other_failure = 0  # the status of something else that failed, while we were sending a login
     got_error = False  # True: at least one open() got 0, 429 or 5xx
     got_page = False  # True: at least one open() got a real answer (< 500 and != 429)
     wants_email_verification = False  # True: after submitting, it asked to verify an email
     saw_captcha = False  # True: the sign-up page had a captcha (never solved)
     unclear = False  # True: after a login or a sign-up, we could not tell if it worked
     pages_left = False  # True: there was no time to open every page
+    more_pages = False  # True: the last time that we looked around, there were too many pages
     noting = False  # tell each step, for the file that people can share when we can't get in
     https_port = None  # the one of those where the pages send us with https://
     https = ()  # the addresses of the app, such as `localhost:8443`, where it speaks HTTPS itself
@@ -639,11 +879,27 @@ class Visitor:
         self.remember_server(socket.url)
         socket.on("framesent", self.on_frame)
 
-    def on_frame(self, _):
+    def on_frame(self, payload):
         self.wrote = True  # some apps save everything through such a connection
+        body = payload.encode() if type(payload) is str else payload
+        if not (self.chosen or self.set_aside):
+            return
+        if self.has_file(body):
+            self.forget_files()  # we never see the answer
+            self.set_aside = 0
+        elif not self.saw_file and self.has_our_text(body):
+            self.forget_files()
 
     def on_request(self, request):
         self.wrote |= request.method not in ("GET", "HEAD", "OPTIONS")
+        # Not a picture of a logout button.
+        path = unquote(request.url.partition("//")[2].partition("/")[2])
+        ends = LOG_OUT.search(path) and not self.is_file(request.url)
+        if request.method == "DELETE":  # the same idea as in replay.py
+            ends = ends or re.search(r"session|login|token|auth(?!or)", path, re.I)
+        self.asked_out |= bool(ends)
+        if (self.chosen or self.set_aside) and self.sends_file(request):
+            self.sending = (*self.sending, request)
         self.remember_part(request.url)
         if shape(request.url) not in self.endless:
             self.waiting.add(request)
@@ -657,17 +913,132 @@ class Visitor:
                 if self.is_container(urlsplit(blocked).hostname):
                     self.remember_server(blocked)
         request = response.request
+        self.sending = tuple(other for other in self.sending if other is not request)
         wrote = request.method not in ("GET", "HEAD", "OPTIONS")
+        if not wrote and self.is_ours(response.url) and not request.is_navigation_request():
+            self.on_file(shape(response.url), response)
         if self.noting and wrote:
             self.sent.append((response.url, response.status))
+        if wrote and (self.chosen or self.set_aside):
+            if self.sends_file(request):
+                self.saw_file = True
+                # Some apps save the text first, and send the file after it.
+                self.uploads += self.set_aside
+                self.chosen += self.set_aside
+                self.set_aside = 0
+                if response.status < 400:
+                    # In a body that we can read, we only know this of the last file that we chose.
+                    sent = self.chosen if request.post_data_buffer is None else 1
+                    self.accepted += sent
+                    self.chosen -= sent
+            elif response.status < 400 and not self.saw_file:
+                if self.has_our_text(request.post_data_buffer or b""):
+                    self.forget_files()
+        is_login = bool(self.login) and has_login(request, *self.login)
+        if is_login:
+            self.login_statuses = (*self.login_statuses, response.status)
+        if wrote:
+            self.statuses = (*self.statuses, response.status)
+            if response.status == 429:
+                self.busy = told_to_wait(response.headers) or 1
         if response.status == 429 or response.status >= 500:
-            self.app_failed |= wrote or request.is_navigation_request()
+            if is_login or request.is_navigation_request() or (wrote and not self.login):
+                self.app_failed, self.too_many = True, response.status == 429
+            elif wrote:
+                self.other_failure = response.status
         # Live updates stay open for as long as the page does, so don't wait for the end.
         if "event-stream" in response.headers.get("content-type", ""):
             self.on_answer(request)
 
+    def on_file(self, place: str, response):
+        """Remember if the app gives this part of a page, or first wants us to wait."""
+        if response.status in (429, 502, 503):
+            wait = response.status, told_to_wait(response.headers)
+            self.refused = {**self.refused, place: wait}
+            if response.status == 429 and place in self.works:
+                self.keep_files()
+            return
+        if place in self.refusals or place in self.refused:
+            # Some pages ask once more themselves.
+            self.refused = {other: wait for other, wait in self.refused.items() if other != place}
+            self.refusals = {**self.refusals, place: 0}
+            self.broken -= {place}
+        if response.status < 400 and len(self.works) < MAX_PLACES:
+            self.works |= {place}
+        counts = any(name.endswith("ratelimit-remaining") for name in response.headers)
+        if counts and for_everyone(response):
+            self.keep_files()
+
+    def keep_files(self):
+        """Don't ask for the same files on each page, because this app allows only so many requests.
+
+        Only what the app calls public, as with a file that a browser may keep for a day. And only
+        for this visitor: whoever is new has to load it, or it is not in the recording.
+        """
+        if self.kept is None:
+            self.kept = {}
+            self.context.route("**/*", self.use_kept_file)
+
+    def keep_file(self, request):
+        if request.method != "GET" or request.is_navigation_request():
+            return
+        with suppress(Exception):  # the page can be gone by now
+            answer, size = request.response(), sum(len(f["body"]) for f in self.kept.values())
+            # Not from a visit that is not in the recording.
+            ours = request.frame.page.context == self.context
+            if ours and for_everyone(answer) and size < MAX_KEPT:
+                lost = ("content-encoding", "content-length", "set-cookie")
+                headers = {name: text for name, text in answer.headers.items() if name not in lost}
+                self.kept[request.url] = {"headers": headers, "body": answer.body()}
+
+    def give_kept_file(self, route) -> bool:
+        file = self.kept and route.request.method == "GET" and self.kept.get(route.request.url)
+        if file:
+            with suppress(Exception):  # the page can be closed by now
+                route.fulfill(**file)
+        return bool(file)
+
+    def use_kept_file(self, route):
+        if not self.give_kept_file(route):
+            with suppress(Exception):
+                route.continue_()
+
+    def to_wait_for(self) -> list[int]:
+        """Return how long each part that this page misses wants us to wait.
+
+        A part that never works says nothing about the page. It can be turned off, or ask another
+        server. But if it worked before and there are too many requests now, the page is not whole.
+        """
+        left = []
+        for place, (status, seconds) in self.refused.items():
+            if place in self.broken:
+                continue
+            self.refusals = {**self.refusals, place: self.refusals.get(place, 0) + 1}
+            most = 9 if status != 429 else float("inf") if place in self.works else 1
+            if self.refusals[place] > most:
+                self.broken |= {place}
+            else:
+                left.append(seconds)
+        return left
+
+    def wait(self, seconds: int, page) -> bool:
+        """Wait as long as the app wants. Without `seconds`, it only said that it is too busy."""
+        if (seconds or 1) <= self.patience:
+            self.patience -= seconds or 1
+        elif 0 < seconds <= self.told[0]:
+            self.told[0] -= seconds
+        else:
+            return False
+        page.wait_for_timeout((seconds or 1) * 1000)
+        self.deadline += seconds or 1  # this is not our own time
+        return True
+
     def on_failure(self, request):
         self.on_answer(request)
+        if any(other is request for other in self.sending) and "ABORTED" in (request.failure or ""):
+            # Some apps open another page right away. Then they can have our file, or not.
+            self.dropped = True
+            self.forget_files()
         # "csp" means that the app itself doesn't allow this, so no browser would send it.
         if "csp" not in (request.failure or "").lower():
             self.remember_server(request.url)
@@ -727,6 +1098,8 @@ class Visitor:
         return url.scheme in ("http", "ws") and f"http://{host}" in self.places
 
     def on_answer(self, request):
+        if self.kept is not None:
+            self.keep_file(request)
         if request in self.waiting:
             self.waiting.discard(request)
             self.last_change = time.monotonic()
@@ -759,27 +1132,35 @@ class Visitor:
 
     def open(self, address: str, page=None) -> bool:
         page = page or self.page
-        answer, error, failed_before = None, "", self.app_failed
+        if page == self.page:
+            self.start_files()  # a file that was not sent yet is lost now
+        answer, error, failed_before = None, "", (self.app_failed, self.too_many)
         try:
             address = urljoin(self.base, address)
-            answer = page.goto(address, wait_until="domcontentloaded")
             # Some apps restart after their setup. The proxy answers 502 until they are back. And
             # some allow only so many requests per minute, and can say how long to wait.
-            while answer and answer.status in (429, 502, 503):
-                after = answer.headers.get("retry-after", "")
-                seconds = max(int(after), 1) if after.isdecimal() else 1
-                if seconds > self.patience:
-                    break
-                self.patience -= seconds
-                page.wait_for_timeout(seconds * 1000)
+            while True:
+                self.refused = {}
                 answer = page.goto(address, wait_until="domcontentloaded")
-            self.settle(page)
+                if answer and answer.status in (429, 502, 503):
+                    waits = [told_to_wait(answer.headers)]
+                else:
+                    self.settle(page)
+                    waits = self.to_wait_for()
+                if not waits or not self.wait(max(waits), page):
+                    break
+            if answer and answer.status in (429, 502, 503):
+                self.settle(page)
         except Exception as problem:
             error = re.search(r"net::\w+|$", str(problem))[0] or "it did not load"
         # Without an error or an answer, this page was already open.
         self.status = 0 if error else answer.status if answer else 200
+        # What such a page shows is an error, and it can look very different from the real one.
+        lost = {place for place, (status, _) in self.refused.items() if status == 429}
+        if self.status < 400 and lost & self.works - self.broken:
+            self.status, self.app_failed, self.too_many = 429, True, True
         if not self.is_down():
-            self.app_failed = failed_before  # it only failed for a moment
+            self.app_failed, self.too_many = failed_before  # it only failed for a moment
         if page == self.page:
             if self.is_down():
                 self.got_error = True
@@ -806,7 +1187,7 @@ class Visitor:
 
     def lines(self) -> list[str]:
         with suppress(Exception):
-            return self.page.locator("body").inner_text(timeout=1000).splitlines()
+            return self.page.locator("body").evaluate(READ_TEXT, timeout=1000).splitlines()
         return []
 
     def note_answer(self, pressed: str, before: list[str], **step):
@@ -814,16 +1195,17 @@ class Visitor:
         texts = []
         with suppress(Exception):
             texts = self.page.evaluate(READ_ERRORS, bool(self.sent))
-        # Without anything that looks like an error, it can be in whatever is new on the page.
-        texts = texts or [line for line in self.lines() if line.strip() and line not in before]
+        # Some pages call every field that is still empty "invalid", and then its label looks like
+        # an error. So what is new goes first, also if it doesn't look like one.
+        new = [line for line in self.lines() if line.strip() and line not in before]
+        known = {line.strip() for line in before}
+        errors = [t for t in texts if {line.strip() for line in t.splitlines()} - known - {""}]
+        texts = errors or new or texts
         self.note(pressed=pressed, sent=self.sent, says=[t[:200] for t in texts[:3]], **step)
 
     def label(self, control) -> str:
         with suppress(Exception):
-            script = (
-                "e => (e.getAttribute('aria-label') || e.innerText || e.value || e.title).trim()"
-            )
-            return control.evaluate(script, timeout=1000)[:200]
+            return control.evaluate(READ_LABEL, timeout=1000)[:200]
         return ""
 
     def controls(self, root=None):
@@ -851,12 +1233,14 @@ class Visitor:
                 href = info["href"] or self.base
                 if not href.startswith("javascript:") and not self.is_ours(href):
                     continue  # another website, and the sandbox can't reach that
-                text = f"{info['label']} {unquote(urlsplit(href).path)}"
+                path = unquote(urlsplit(href).path)
+                text = f"{info['label']} {path}"
+                own = f"{info.get('own', info['label'])} {path}"
                 if by_icon:
-                    text = info.get("hint", "")
+                    text = own = info.get("hint", "")
                     if info["label"] or says_other(info):
                         continue
-                if (info["visible"] or not visible) and pattern.search(text):
+                if (info["visible"] or not visible) and pattern.search(own):
                     if not (avoid and avoid.search(text)):
                         yield info, control
 
@@ -945,7 +1329,8 @@ class Visitor:
                         field.select_option(choices[0])
                         done[info["index"]] = "chosen"
                 elif kind == "editor":
-                    if info["empty"]:
+                    # Not with our name: that is for a sign-up, and this is already the app itself.
+                    if info["empty"] and text != self.full_name:
                         field.click()
                         self.page.keyboard.type(text)
                         done[info["index"]] = "a text"
@@ -966,7 +1351,7 @@ class Visitor:
                             self.last_field = info, field
         # Some apps only check a field, or enable their button, after you leave it.
         with suppress(Exception):
-            self.page.evaluate("document.activeElement && document.activeElement.blur()")
+            self.page.evaluate(LEAVE_FIELD)
             self.page.wait_for_timeout(100)
         self.note_fields([info for info, _ in fields], done)
         return filled
@@ -1067,24 +1452,41 @@ class Visitor:
 
     def around(self, field):
         """Return the form or the dialog around a field, or otherwise what is right around it."""
+        if places := self.out_of_part(field):
+            every = self.page.locator("*")
+            return every.nth(places["form"] if places["form"] >= 0 else places["near"][0])
         near = "ancestor::*[self::form or self::dialog or @role='dialog'][1]"
         found = field.locator(f"xpath={near}")
         return found if found.count() else field.locator("xpath=..")
 
+    def out_of_part(self, field) -> dict | None:
+        """Tell what is around a field that is in a web component, or None for all other fields."""
+        with suppress(Exception):
+            if field.evaluate("e => !!e.getRootNode().host", timeout=1000) is True:
+                element = field.element_handle(timeout=1000)
+                places = self.page.locator("*").evaluate_all(AROUND, element)
+                return places if places["near"] else None
+        return None
+
     def send_button(self, root, outside: bool = False, sign_up: bool = False, clear: bool = False):
         """Find the best button. With `outside`, it is not in the form, so be more careful.
 
-        `clear`: its words have to say that it sends something, because "Menu" doesn't.
+        `clear`: its words have to say that it sends something, because "Menu" doesn't. The same for
+        "Add" if that opens a menu.
         """
-        options = []
+        options, setup = [], self.in_setup()
+        # The button of a form that we filled in can say more, but here is nothing to fill in.
+        empty = setup and not self.count_fields()
         for info, control in self.controls(root):
             label = info["label"]
+            # In a setup, "Get started" goes on too.
+            goes_on = NEXT.search(label) or (setup and SIGN_UP.search(label))
             if not info["visible"] or is_dangerous(info) or OTHER_LOGIN.search(label):
                 continue
             # "Save and log out" can be the button of our form, but not one outside of it.
             if (outside or not label) and LOG_OUT.search(name_of(info)):
                 continue
-            if outside and not info["submit"] and DANGER.search(label):
+            if (empty or (outside and not info["submit"])) and DANGER.search(label):
                 continue
             if NOT_SEND.search(label) or (info["href"] and not NEXT.search(label)):
                 continue
@@ -1092,14 +1494,16 @@ class Visitor:
                 continue  # this shows the password
             if outside and (LOG_IN.search(label) or label in self.old_labels):
                 continue
-            if clear and not (SEND.search(label) or NEXT.search(label)):
+            if clear and (info["menu"] or not (SEND.search(label) or goes_on)):
                 continue
-            if info["submit"] or SEND.search(label) or NEXT.search(label):
+            if info["submit"] or SEND.search(label) or goes_on:
                 # A link such as "Next step" is only used if there is no real button.
                 old = label in self.old_labels
                 # In a setup, other buttons add something optional and only "Next" moves on.
-                other = self.in_setup() and not NEXT.search(label)
-                rank = (bool(info["href"]), old, other, not info["submit"], not SEND.search(label))
+                other = setup and not NEXT.search(label)
+                last = setup and bool(RESTORES.search(label))
+                rank = (bool(info["href"]), old, last, other, not info["submit"])
+                rank = (*rank, not SEND.search(label))
                 # One form can have a button to log in and another one to sign up.
                 login = sign_up and bool(LOG_IN.search(label))
                 options.append((login, *rank, info["index"], control))
@@ -1150,7 +1554,7 @@ class Visitor:
             self.base = f"http://{address}"
         self.setup_code = setup_code
         self.https = https
-        self.context = self.new_context()
+        self.context, self.kept = self.new_context(), None
         self.page = self.context.new_page()
         self.waiting.clear()
         return {"ok": True}
@@ -1170,7 +1574,11 @@ class Visitor:
                 public += self.links()
                 self.open(start)
         # Whatever these pages link to is public too, such as "About" or "Help".
-        self.visit_pages(public, create=False, limit=15)
+        seen = self.visit_pages(public, create=False, limit=15)
+        # And what is in a closed menu. That comes last, so it takes no time from the others.
+        if self.time_left() and self.open(start):
+            hidden = [*self.open_menus(), *self.menu_links]
+            self.visit_pages([x for x in hidden if x not in seen], False, limit=15, skip=seen)
         return {"ok": True, "title": title, "setup": setup}
 
     def before_again(self) -> dict:
@@ -1424,6 +1832,8 @@ class Visitor:
         Only our proxy may see the header, or the app could hide its own requests with it. A
         redirect takes it along, but the proxy blocks each one that leads somewhere else.
         """
+        if self.give_kept_file(route):
+            return
         ours = {"X-Unlatched-Replay": self.config["not_recorded"]}
         changes = {}
         if self.is_ours(route.request.url):
@@ -1433,7 +1843,7 @@ class Visitor:
 
     def look(self, page) -> tuple[str, str]:
         with suppress(Exception):
-            text = re.sub(r"[\d\s]+", " ", page.locator("body").inner_text())
+            text = re.sub(r"[\d\s]+", " ", page.locator("body").evaluate(READ_TEXT))
             return urlsplit(page.url).path, text
         return "", ""
 
@@ -1509,9 +1919,11 @@ class Visitor:
                 return {"ok": True, "how": f"logged in as {user}"}
         if self.only_given:
             if self.got_error and not self.got_page:
-                return {"ok": False, "why": ONLY_ERRORS}
+                return {"ok": False, "why": TOO_MANY_REQUESTS if self.too_many else ONLY_ERRORS}
             if self.wants_email_verification:
                 return {"ok": False, "why": VERIFY_EMAIL}
+            if self.too_many:
+                return {"ok": False, "why": TOO_MANY_REQUESTS}
             why = "the app did not accept this --user and --password"
             if self.unclear or self.app_failed:
                 why = f"{UNCLEAR} this --user and --password works"
@@ -1529,11 +1941,13 @@ class Visitor:
         if self.logged_in():
             return {"ok": True, "how": "got in"}
         if self.got_error and not self.got_page:
-            return {"ok": False, "why": ONLY_ERRORS}
+            return {"ok": False, "why": TOO_MANY_REQUESTS if self.too_many else ONLY_ERRORS}
         if self.wants_email_verification:
             return {"ok": False, "why": VERIFY_EMAIL}
         if self.saw_captcha:
             return {"ok": False, "why": CAPTCHA}
+        if self.too_many:
+            return {"ok": False, "why": TOO_MANY_REQUESTS}
         if self.asks_for_code() and not self.find(LOG_IN):
             why = "found no login page, but a field for a secret or code that we don't have"
             return {
@@ -1589,7 +2003,43 @@ class Visitor:
         """Return the names that our account can have in the app, the most likely one first."""
         return [name for name in dict.fromkeys([self.account, *self.names]) if name]
 
-    def log_in(self, user: str, password: str) -> bool:
+    def send_login(self, root, user: str | None, password: str, sign_up: bool = False):
+        """Send a login or a sign-up, and remember what the app says about that request.
+
+        The page can send other things at the same time, such as statistics. Those say nothing about
+        our login, but we can't always see which request is which: some pages hide the password.
+        """
+        self.wrote, self.busy, self.other_failure = False, 0, 0
+        self.statuses = self.login_statuses = ()
+        self.login = user, password
+        try:
+            self.fill_and_send(root) if sign_up else self.send(root)
+        finally:
+            self.login = None
+        if self.login_statuses:
+            if self.login_statuses[-1] != 429:
+                self.busy = 0
+        elif self.other_failure:
+            self.app_failed, self.too_many = True, self.other_failure == 429
+
+    def may_send_again(self) -> bool:
+        """Wait if the app was too busy to look at the form that we just sent, and said so."""
+        seconds, self.busy = self.busy, 0
+        return bool(seconds) and self.wait(seconds, self.page)
+
+    def was_judged(self, names: list[dict], user: str) -> bool:
+        """Tell if the app compared this login with its accounts, by what happened to the form."""
+        answers = {*(self.login_statuses[-1:] or self.statuses)}
+        if not answers and not self.wrote:
+            return False  # the page did not even send it
+        if {400, 422} & answers:
+            return False  # some apps say this for a wrong password too, but we can't tell
+        if answers and answers <= {401, 403}:
+            return True
+        return "@" in user or not any(only_takes_email(info) for info in names)
+
+    def log_in(self, user: str, password: str, again: bool = False) -> bool:
+        failed_before, self.judged = (self.app_failed, self.too_many), False
         if not self.go_to_login():
             return False
         self.login_page = self.here()
@@ -1598,8 +2048,11 @@ class Visitor:
             # Some apps ask for the name first and the password on the next page.
             before_url, before_lines = self.page.url, self.lines()
             self.fill(root, user, user=user)
-            self.send(root)
+            self.send_login(root, None, user)
             self.wait_for_password()
+            if not self.passwords() and not again and self.may_send_again():
+                self.app_failed, self.too_many = failed_before
+                return self.log_in(user, password, again=True)
             if not self.passwords():
                 self.check_verify_email(before_url, before_lines, login=True)
                 before, self.account = self.account, user
@@ -1610,18 +2063,28 @@ class Visitor:
             root = self.form_with_password()
         asked = self.asks_new_password()
         before_url, before_lines = self.page.url, self.lines()
+        names = [i for i, _ in self.fields(root) if i["visible"] and i["kind"] in ("text", "email")]
         self.fill(root, user, user=user, password=password)
-        self.send(root)
+        self.send_login(root, user, password)
+        # Without JavaScript, a form can also send with GET.
+        self.wrote |= self.page.url != before_url
+        self.judged = not self.app_failed and self.was_judged(names, user)
         # Check before got_in() navigates back to "/".
         self.check_verify_email(before_url, before_lines, login=True)
         # With our own password, this account doesn't need a new one.
         if self.asks_new_password() and not asked and password != self.password:
             return self.change_password(user, password)
         before, self.account = self.account, user  # a menu can have this name
-        if not self.got_in():
-            self.account = before
-            return False
-        return True
+        # Whoever is in can't log in again, so look at that first. Then a login that works is never
+        # lost, also if something else on the page was too busy.
+        busy = self.busy
+        if self.got_in():
+            return True
+        self.account, self.busy = before, busy
+        if not again and self.may_send_again():
+            self.app_failed, self.too_many = failed_before
+            return self.log_in(user, password, again=True)
+        return False
 
     def wait_for_password(self):
         """Some pages take a moment to show this field, for example because it slides in."""
@@ -1761,6 +2224,7 @@ class Visitor:
         return True
 
     tried_sign_up = False
+    answered = frozenset()  # sign-up forms that didn't let us in, and would say the same again
 
     def sign_up(self) -> bool:
         if not self.go_to_sign_up():
@@ -1768,7 +2232,18 @@ class Visitor:
         self.tried_sign_up = True
         self.sign_up_page = self.here()
         secret = False  # True: the app wanted a password from us, or the code for its setup
+        waited, failed_before = False, (self.app_failed, self.too_many)
+        if self.this_form() in self.answered:
+            return False  # it would only say the same again
+        sent, answered = set(), set()
         for _ in range(8):  # some apps have a setup with several pages
+            form = self.this_form()
+            # The page can say something else now, but we would only send the same once more.
+            if form in sent and self.passwords():
+                break
+            if form in sent and not self.wrote and self.is_filled_in():
+                answered.add(form)  # only the page itself looked at it, such as "Not a valid name"
+                break
             secret = secret or bool(self.passwords()) or self.asks_for_our_code()
             if self.has_captcha():
                 # Never solve a captcha, and leave its field empty. Still send the form, because
@@ -1777,21 +2252,36 @@ class Visitor:
             before = self.look(self.page), self.page.url
             before_lines = self.lines()
             root = self.form_with_password() if self.passwords() else self.page.locator("body")
-            self.fill_and_send(root)
+            self.send_login(root, None, self.password, sign_up=True)
+            busy = self.busy
+            if busy and not self.login_statuses and self.got_in():
+                break
+            self.busy = busy
+            if not waited and self.may_send_again():
+                waited, (self.app_failed, self.too_many) = True, failed_before
+                if self.go_to_sign_up():
+                    continue
+                break
+            sent.add(form)
+            if any(status < 500 and status != 429 for status in self.login_statuses[-1:]):
+                answered.add(form)
             self.check_verify_email(before[1], before_lines)
             now = self.look(self.page), self.page.url
             if now == before or not self.time_left():
                 break
-            if self.passwords() == 1 and not self.is_sign_up():
+            if self.passwords() == 1 and not (self.is_sign_up() or self.starts_setup()):
                 break  # we have an account, and now the app wants us to log in
             more = self.find(SEND, avoid=NOT_SEND, icons=False)
             more = more or self.find(NEXT, avoid=NOT_SEND, icons=False)
             # In a setup, the button can be off until you choose something.
-            if not self.passwords() and not more and not self.is_sign_up():
+            if not (self.passwords() or more or self.is_sign_up() or self.starts_setup()):
                 break
             if self.find(LOG_OUT, visible=False):
                 break
-        return self.let_in(with_password=secret, new_account=True)
+        got_in = self.let_in(with_password=secret, new_account=True)
+        if not got_in:
+            self.answered |= answered
+        return got_in
 
     def fill_and_send(self, root):
         self.fill(root, self.full_name)
@@ -1808,13 +2298,34 @@ class Visitor:
     def in_setup(self) -> bool:
         if self.asks_for_our_code():
             return True
-        return bool(SETUP.search(f"{self.page.title()} {urlsplit(self.page.url).path}"))
+        url = urlsplit(self.page.url)
+        # In some apps, the address of a page is after the `#`. Otherwise that is a place on it.
+        page = url.fragment if url.fragment.startswith(("/", "!")) else ""
+        return bool(SETUP.search(f"{self.page.title()} {url.path} {page}"))
+
+    def this_form(self) -> tuple:
+        """Return the same for a form that we already saw, also if the text around it changed."""
+        fields = [info for info, _ in self.fields() if info["visible"] and not info["search"]]
+        return self.page.url, *((info["kind"], info["name"]) for info in fields)
+
+    def is_filled_in(self) -> bool:
+        """Tell if there are text fields here, and each of them has something in it."""
+        kinds = ("text", "email", "tel", "url", "number", "textarea")
+        fields = [i for i, _ in self.fields() if i["visible"] and i["kind"] in kinds]
+        return bool(fields) and not any(info["empty"] for info in fields)
 
     def finish_setup(self):
         """Go through the setup that some apps show after the first login."""
+        sent = set()
         for _ in range(8):
             if not self.in_setup():
                 return
+            # A step can have no fields. But a form that comes back is no setup, such as the one for
+            # a comment below a page about it.
+            form = self.this_form()
+            if form in sent and len(form) > 1:
+                return
+            sent.add(form)
             before = self.look(self.page), self.page.url
             root = self.form_with_password() if self.passwords() else self.page.locator("body")
             self.fill_and_send(root)
@@ -1823,7 +2334,7 @@ class Visitor:
 
     def go_to_sign_up(self) -> bool:
         self.open("/")
-        if self.is_sign_up():
+        if self.is_sign_up() or self.starts_setup():
             return True
         found = self.find(SIGN_UP, avoid=OTHER_LOGIN)
         if found and self.click(found[1]) and any(i["visible"] for i, _ in self.fields()):
@@ -1834,14 +2345,29 @@ class Visitor:
                 return True
         return any(self.open(path) and self.is_sign_up() for path in SIGNUP_PATHS)
 
+    def starts_setup(self) -> bool:
+        """Tell if this is a page of a setup with only a button that goes on, such as "Get started".
+
+        Only for the page where the app itself sends every visitor. If we choose an address such as
+        /setup, many apps show their normal page there.
+        """
+        if not self.in_setup() or self.find(LOG_IN) or LOG_IN.search(self.look(self.page)[1]):
+            return False
+        button = self.send_button(self.page.locator("body"), outside=True, clear=True)
+        return bool(button) and not RESTORES.search(self.label(button))
+
     def is_sign_up(self) -> bool:
         if self.passwords() > 1 or self.asks_for_our_code():
             return True
         # The first page of a setup often only asks for a language, or to choose something first.
-        if self.in_setup():
-            return any(info["submit"] and info["visible"] for info, _ in self.controls()) or any(
-                info["kind"] == "radio" and info["visible"] for info, _ in self.fields()
-            )
+        # But an app can also have "setup" in its name, and then this is on its login page too.
+        login = self.passwords() == 1 and self.find(LOG_IN, self.form_with_password())
+        if self.in_setup() and (not login or login[0]["href"]):
+            sends = [i["label"] for i, _ in self.controls() if i["submit"] and i["visible"]]
+            if not self.count_fields():
+                return any(not DANGER.search(label) for label in sends)
+            kinds = {info["kind"] for info, _ in self.fields() if info["visible"]}
+            return bool(sends) or "radio" in kinds
         words = self.look(self.page)[1]
         # A button outside the form can switch from logging in to signing up.
         button = self.find(SIGN_UP, self.form_with_password())
@@ -1859,11 +2385,13 @@ class Visitor:
         self.open(self.home)
         self.clear_the_way()
         self.start = self.page.url
-        seen = self.visit_pages([self.start], create=True, limit=25)
+        seen = self.visit_pages([self.start, *self.open_menus()], create=True, limit=25)
         # Once more, because the lists now show what we made.
         self.visit_pages([self.start, *seen], create=False, limit=60)
-        counts = {"uploads": self.uploads, "failed_uploads": self.failed_uploads}
-        counts["pages_left"] = self.pages_left
+        refused = self.uploads - self.accepted  # or never sent
+        counts = {"uploads": self.accepted, "failed_uploads": self.failed_uploads + refused}
+        counts["dropped_upload"] = self.dropped
+        counts["pages_left"] = self.pages_left or self.more_pages
         return {"ok": True, "pages": len(seen), "made": self.made, **counts}
 
     def clear_the_way(self):
@@ -1874,28 +2402,100 @@ class Visitor:
             if not found or not self.click(found[1]):
                 return
 
-    def visit_pages(self, queue: list[str], create: bool, limit: int) -> list[str]:
-        seen, shapes = [], {}
-        while queue and len(seen) < limit and self.time_left():
-            # Pages with the canary first: those are ours, so they matter most.
-            queue.sort(key=lambda link: self.canary not in unquote(link))
-            address = queue.pop(0)
+    def close_tour(self):
+        """Close a dialog with only something to read, such as an introduction to this page.
+
+        Everything below only looks in an open dialog, so the page itself would stay unused. Only
+        a button in the dialog counts, because "Close" on the page can be for what it shows. Some
+        apps show a whole page in a dialog, so one with something to add or to fill in stays open.
+        """
+        dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
+        if not dialogs.count():
+            return
+        if any(info["visible"] or info["kind"] == "file" for info, _ in self.fields(dialogs.last)):
+            return
+        if any(adds_something(info) for info, _ in self.controls(dialogs.last)):
+            return
+        if found := self.find(GO_AWAY, dialogs.last, avoid=NOT_AWAY, icons=False):
+            self.click(found[1])
+
+    def open_menus(self) -> list[str]:
+        """Return the links to the main parts that are only in the page after we open a menu.
+
+        The ones about settings and the account are for later, with the links in small menus.
+        """
+        start, before, main, places = self.page.url, self.links(), {}, {}
+        for info, _ in self.controls():
+            if opens_menu(info):
+                places.setdefault(info.get("place"), info)  # not the menu of every line in a list
+        # The one that says "menu" goes first, because there can be a lot of others.
+        openers = sorted(places.values(), key=lambda i: not MAIN_MENU.search(name_of(i)))
+        for info in openers[:8]:
+            button = self.same_button(info, self.controls())
+            if not button or not self.time_left():
+                continue
+            if not self.click(button):
+                # Often a welcome message is on top of the whole page, and not all of those close.
+                with suppress(Exception):
+                    button.evaluate("e => e.click()")
+                    self.settle()
+            links = self.links()
+            if set(before) - set(links) and self.page.url == start:
+                self.click(button)  # it was open already
+                continue
+            names = {i["href"]: name_of(i) for i, _ in self.controls() if i["href"]}
+            for link in links:
+                if link not in before:
+                    words = f"{names.get(link, '')} {unquote(link.removeprefix(self.base))}"
+                    main.setdefault(link, not MENU.search(words))
+            if self.page.url != start:
+                self.open(start)
+            else:
+                with suppress(Exception):
+                    self.page.keyboard.press("Escape")  # this menu can cover the next one
+        self.menu_links = [*self.menu_links, *(link for link in main if not main[link])]
+        return [link for link in main if main[link]]
+
+    def visit_pages(self, queue: list[str], create: bool, limit: int, skip=()) -> list[str]:
+        seen, alike, opened = [], Counter(), Counter()
+
+        def turn(link: str) -> tuple:
+            # Pages with the canary first: those are ours, so they matter most. Then one of each
+            # kind. After that they take turns, because there can be a lot of one kind: a list in
+            # many ways, or a page for each tag.
+            before = opened[page_of(link, names=False)]
+            return self.canary not in unquote(link), before or alike[shape(link)] // 4, before
+
+        left = dict.fromkeys(queue)  # every address once, in the order that we found them
+        while left and len(seen) < limit and self.time_left():
+            address = min(left, key=turn)
+            del left[address]
             # A calendar or a long list has endless pages that are all alike.
-            kind = shape(address)
-            if address in seen or shapes.get(kind, 0) >= 4:
+            kind = page_of(address)
+            if opened[kind] >= 4:
+                left = {link: None for link in left if opened[page_of(link)] < 4}
+                continue
+            # Later, we still have to open everything once more to see what we made.
+            if create and alike[shape(address)] >= 4 and self.deadline - time.monotonic() < 90:
                 continue
             seen.append(address)
-            shapes[kind] = shapes.get(kind, 0) + 1
+            alike[shape(address)] += not opened[kind]  # only other pages, and not this one again
+            opened.update({kind, page_of(address, names=False)})
             if self.is_file(address):
                 self.fetch(address)
                 continue
             if not self.open(address):
                 continue
+            links = self.links()
             if create:
                 self.create_things(address)
-            queue += [link for link in self.links() if link not in seen]
-        if not self.time_left() and any(link not in seen for link in queue):
+                # Some links are only there while there is nothing yet, and others only after that.
+                links += self.links()
+            links += self.menu_links
+            left |= {link: None for link in links if link not in seen and link not in skip}
+        if left and not self.time_left():
             self.pages_left = True
+        self.more_pages = any(not opened[page_of(link)] for link in left)
         return seen
 
     def links(self) -> list[str]:
@@ -1932,49 +2532,149 @@ class Visitor:
 
     def create_things(self, address: str):
         """Fill in the forms on this page, and the ones behind buttons such as "New note"."""
+        self.close_tour()
         self.use_forms(address)
         self.use_loose_files(address)
+        self.use_loose_texts(address)
         self.use_loose_fields(address)
-        for info, _ in self.controls():
-            label, hint = info["label"], info.get("hint", "")
-            # Only click an icon-only button when a safe clue says it adds or creates something.
-            is_add = ADD.search(label) if label else icon_says(ICON_ADD, info)
-            name = name_of(info)
-            key = (name.lower(), "button")
-            if not info["visible"] or not is_add or DANGER.search(name) or LOG_OUT.search(name):
+        kind = page_of(address)
+        buttons = [info for info, _ in self.controls() if adds_something(info)]
+        self.add_places |= {(None, kind), *((self.place(info), kind) for info in buttons)}
+        # Another page can have another button with the same words. It comes after the one in the
+        # menu that is on every page, so take that one last.
+        for info in sorted(buttons, key=self.is_everywhere):
+            name, place = name_of(info), self.place(info)
+            if ("page", name.lower(), kind) in self.tried or self.made > 12 or not self.time_left():
+                continue
+            pressed = Counter(key[1] for key in self.tried if key[0] == "button")
+            if pressed[place] >= (1 if self.is_everywhere(info) else 4):
+                continue
+            # Each button once, but only a few of them again, whatever their words are.
+            again = sum(count - 1 for other, count in pressed.items() if other[1] == place[1])
+            if pressed[place] and again >= 8:
+                continue
+            self.tried |= {("page", name.lower(), kind), ("button", place, kind)}
+            if self.press_add(info):
+                # Making something can take a while without any request, and leaving stops it.
+                self.wait_for_content(self.page)
+                if items := self.menu_items():
+                    self.use_menu(address, info, items)
+                else:
+                    self.use_forms(self.page.url, opened_by=name, page=kind)
+            self.old_labels = set()
+            if self.page.url != address or self.page.locator("[role=dialog]").count():
+                self.open(address)
+                self.wait_for_content(self.page)
+
+    def place(self, info: dict) -> tuple:
+        """Return the same for a button that is on more than one page."""
+        return name_of(info).lower(), info.get("place", ""), info["href"] and page_of(info["href"])
+
+    def is_everywhere(self, info: dict) -> bool:
+        """Tell if this button is on every page that we saw, such as in a menu."""
+        pages = {kind for _, kind in self.add_places}
+        place = self.place(info)
+        return len(pages) > 1 and pages == {kind for p, kind in self.add_places if p == place}
+
+    def same_button(self, info: dict, controls: list):
+        same = (c for i, c in controls if i["visible"] and self.place(i) == self.place(info))
+        return next(same, None)
+
+    def press_add(self, info: dict) -> bool:
+        """Press this button. The page may have changed since we read it, so look it up again."""
+        controls = self.controls()
+        button = self.same_button(info, controls)
+        if button is None and info["label"]:
+            found = self.find(re.compile(rf"^\W*{re.escape(info['label'])}\W*", re.I))
+            button = found and found[1]
+        self.old_labels = {i["label"] for i, _ in controls if i["visible"]}
+        self.old_fields = self.count_fields()
+        return button is not None and self.click(button)
+
+    old_fields = 0  # that we could fill in before we pressed a button
+
+    def count_fields(self) -> int:
+        return sum(info["visible"] and not info["search"] for info, _ in self.fields())
+
+    def menu_items(self) -> list[dict]:
+        """Return the buttons to add something in the small menu that we just opened, if it is one.
+
+        Its links are for later, like all other links.
+        """
+        dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
+        if dialogs.count() or self.count_fields() > self.old_fields:
+            return []
+        new = [i for i, _ in self.controls() if i["visible"] and i["label"] not in self.old_labels]
+        if new:
+            self.menu_links = list(dict.fromkeys([*self.menu_links, *self.links()]))
+        here = self.page.url.partition("#")[0]
+        # The menu itself can have new words now too: those of what is in it.
+        items = [i for i in new if adds_something(i) and not i["menu"]]
+        return [i for i in items if (i["href"] or here).partition("#")[0] == here]
+
+    def use_menu(self, address: str, opener: dict, items: list[dict]):
+        for number, item in enumerate(items[:3]):
+            if self.made > 12 or not self.time_left():
+                return
+            if number and not (self.open(address) and self.press_add(opener)):
+                return
+            if self.press_add(item):
+                self.use_forms(self.page.url, opened_by=name_of(item))
+
+    def use_loose_files(self, address: str):
+        """Use a file field that is not in a form. Those often upload as soon as you choose."""
+        if self.page.locator("form").count() or ("files", page_of(address)) in self.tried:
+            return
+        if any(info["kind"] == "file" for info, _ in self.fields()):
+            self.tried.add(("files", page_of(address)))
+            for picture in (False, True):
+                self.set_files(self.page.locator("body"), picture)
+                self.open(address)
+
+    def use_loose_texts(self, address: str):
+        """Use the big text fields that are not in a form, such as the one for a new note.
+
+        Each of them once: it can also be a chat or a comment, and that is on more than one page.
+        """
+        if self.page.locator("[role=dialog]:visible, dialog[open]").count():
+            return
+        for info, field in self.fields():
+            big = info["kind"] in ("textarea", "editor") and info["form"] is None
+            key = "text", info["name"] or page_of(address)
+            if not (big and info["visible"] and info["empty"]) or info["search"]:
                 continue
             if key in self.tried or self.made > 12 or not self.time_left():
                 continue
             self.tried.add(key)
-            # The page may have changed since we read it, so look the button up again.
-            if label:
-                found = self.find(re.compile(rf"^\W*{re.escape(label)}\W*", re.I))
+            self.wrote, before = False, self.page.url
+            with suppress(Exception):
+                if info["kind"] == "editor":
+                    field.click()
+                    self.page.keyboard.type(self.canary)
+                else:
+                    field.fill(self.canary, timeout=1000)
+            self.page.wait_for_timeout(300)  # the button can be off until there is a text
+            if near := self.with_button(field):
+                self.fill(near, self.canary, loose=True)  # such as a title
+                self.click(self.send_button(near, outside=True, clear=True), sends=True)
             else:
-                found = next(
-                    (
-                        (i, c)
-                        for i, c in self.controls()
-                        if i["visible"] and not i["label"] and i.get("hint", "") == hint
-                    ),
-                    None,
-                )
-            self.old_labels = {info["label"] for info, _ in self.controls() if info["visible"]}
-            if found and self.click(found[1]):
-                self.use_forms(self.page.url, opened_by=name)
-            self.old_labels = set()
-            if found:
-                if self.page.url != address or self.page.locator("[role=dialog]").count():
-                    self.open(address)
+                self.page.wait_for_timeout(1500)  # some save by themselves after a moment
+            self.made += self.wrote or self.page.url != before
+            self.open(address)
 
-    def use_loose_files(self, address: str):
-        """Use a file field that is not in a form. Those often upload as soon as you choose."""
-        if self.page.locator("form").count() or ("files", shape(address)) in self.tried:
-            return
-        if any(info["kind"] == "file" for info, _ in self.fields()):
-            self.tried.add(("files", shape(address)))
-            for picture in (False, True):
-                self.set_files(self.page.locator("body"), picture)
-                self.open(address)
+    def with_button(self, field):
+        """Return the smallest part of the page with this field and a button to save it."""
+        if places := self.out_of_part(field):
+            around = [self.page.locator("*").nth(place) for place in places["near"]]
+        else:
+            up = "xpath=ancestor::*[not(self::body or self::main)]"
+            around = [field.locator(f"{up}[{step}]") for step in range(1, 7)]
+        for near in around:
+            if not near.count():
+                return None
+            if self.send_button(near, outside=True, clear=True):
+                return near
+        return None
 
     def use_loose_fields(self, address: str):
         """Use text fields that are not in a form. In many lists, JavaScript waits for Enter."""
@@ -1995,7 +2695,7 @@ class Visitor:
             self.made += self.wrote or self.page.url != before
         self.open(address)
 
-    def use_forms(self, address: str, opened_by: str = ""):
+    def use_forms(self, address: str, opened_by: str = "", page: str = ""):
         dialogs = self.page.locator("[role=dialog]:visible, dialog[open]")
         roots = [dialogs.last] if dialogs.count() else []
         forms = self.page.locator("form")
@@ -2009,7 +2709,7 @@ class Visitor:
             kinds = {i["kind"] for i in usable}
             if "password" in kinds or not (files or kinds & {"text", "textarea", "editor"}):
                 continue
-            key = (tuple(sorted(i["name"] for i in usable + files)), opened_by)
+            key = (tuple(sorted(i["name"] for i in usable + files)), opened_by, page)
             if key in self.tried or not self.time_left():
                 continue
             self.tried.add(key)
@@ -2025,6 +2725,9 @@ class Visitor:
             # Editors often save by themselves after a moment.
             if "editor" in kinds:
                 self.page.wait_for_timeout(1500)
+            # Another form with an empty field for files looks the same as one with our file.
+            if self.saw_file or self.set_aside:
+                self.start_files()
             if self.page.url != address and not opened_by:
                 self.open(address)
 
@@ -2039,7 +2742,13 @@ class Visitor:
         mime = "image/png" if picture else "text/plain"
         return {"name": f"{self.canary}.{kind}", "mimeType": mime, "buffer": content}
 
+    def start_files(self):
+        """Whatever the page sends from now on has nothing to do with the files from before."""
+        self.chosen = self.set_aside = 0
+        self.saw_file = False
+
     def set_files(self, root, picture: bool):
+        self.start_files()
         for info, field in self.fields(root):
             if info["kind"] == "file":
                 only_pictures = "image" in info["accept"] or "png" in info["accept"]
@@ -2055,13 +2764,51 @@ class Visitor:
 
     def upload(self, choose, picture: bool) -> bool:
         """Choose our file. Count what fails, because without any upload a leak can stay hidden."""
+        self.chosen += 1  # before we choose it, because many pages send it right away
+        self.uploads += 1
         try:
-            choose(self.canary_file(picture))
+            file = self.canary_file(picture)
+            self.file = file.get("buffer", b"")
+            choose(file)
         except Exception:
+            self.chosen = max(self.chosen - 1, 0)
+            self.uploads -= 1
             self.failed_uploads += 1
             return False
-        self.uploads += 1
         return True
+
+    def has_file(self, body: bytes) -> bool:
+        """Tell if this is our file, or has it in it, as it is or as base64."""
+        encoded = base64.b64encode(self.file)
+        if body == self.file or encoded in body or quote(encoded, safe="").encode() in body:
+            return True
+        # The text file has only our text in it, and we type that everywhere.
+        return self.file in body and self.file != self.canary.encode()
+
+    def has_our_text(self, body: bytes) -> bool:
+        """Tell if our text is in here, but not only as the name of our file.
+
+        Some pages read a text file and send what is in it. But we also type that text everywhere.
+        """
+        return bool(re.search(rb"%s(?!\.(txt|png)\b)" % re.escape(self.canary.encode()), body))
+
+    def forget_files(self):
+        """Count the files that we just chose as nothing: no upload that worked, and no failure.
+
+        Set them aside, because the page can still send them after our text.
+        """
+        self.uploads -= self.chosen
+        self.set_aside += self.chosen
+        self.chosen = 0
+
+    def sends_file(self, request) -> bool:
+        """Tell if our file is in this request, and not only its name."""
+        body = request.post_data_buffer
+        if body is not None:
+            return self.has_file(body)
+        # Playwright shows no body if there is a file in it, and then there is a type.
+        kind = request.headers.get("content-type", "")
+        return bool(kind) and not re.search(r"json|urlencoded", kind)
 
     # --- Getting out --------------------------------------------------------
 
@@ -2094,22 +2841,31 @@ class Visitor:
 
     def leave(self) -> dict:
         self.deadline = time.monotonic() + 60
-        self.open(getattr(self, "start", "/"))
+        start, still_in = getattr(self, "start", "/"), True
+        self.open(start)
         self.clear_the_way()
+        self.asked_out = False
         found = self.find_log_out(nameless=True)
         if found:
             self.click(found[1])
             confirm = self.find(LOG_OUT, self.page.locator("[role=dialog], dialog[open]"))
             if confirm:
                 self.click(confirm[1])
-        else:
-            hidden = self.find(LOG_OUT, visible=False)
-            if not hidden or not hidden[0]["href"]:
+            still_in = self.logged_in()
+        if still_in is not False and not self.asked_out:
+            # A click can miss, or the button is in a menu that we can't open. Then use its link.
+            if found:
+                self.open(start)
+            links = [info["href"] for info, _ in self.find_all(LOG_OUT, visible=False)]
+            if link := next(filter(None, links), None):
+                self.open(link)
+                still_in = self.logged_in()
+            elif not found:
                 return {"ok": False, "why": "found no logout button"}
-            self.open(hidden[0]["href"])
-        still_in = self.logged_in()
         if still_in is None:
             why = "the app gave no normal page after the logout button"
+        elif still_in and not self.asked_out:
+            why = "we could not log out"
         elif still_in:
             why = "the app still showed private pages after the logout button"
         else:
@@ -2127,6 +2883,7 @@ class Visitor:
         other.password = f"Unlatched-{secrets.token_hex(6)}-8"
         other.taken = {self.user, self.email, self.full_name, *self.names}
         other.endless, other.contacted = self.endless, self.contacted
+        other.told, other.works, other.broken = self.told, self.works, self.broken
         other.https, other.not_loaded = self.https, self.not_loaded
         other.not_reached = self.not_reached
         other.other_login, other.login_in_frame = self.other_login, self.login_in_frame
@@ -2155,7 +2912,7 @@ class Visitor:
             guest.look_around()
         elif guest.sign_up_page:
             # An app that fails did not refuse anything, and "can't tell" is not a "no".
-            answer["no_sign_up"] = APP_FAILED if guest.app_failed else REFUSED
+            answer["no_sign_up"] = why_failed(guest) if guest.app_failed else REFUSED
             if guest.saw_captcha:
                 answer["no_sign_up"] = f"not tested: {CAPTCHA}"
             elif guest.unclear:
@@ -2173,7 +2930,8 @@ class Visitor:
         self.finish_setup()  # some apps show nothing until this is done
         self.open(self.home)
         self.clear_the_way()
-        self.visit_pages([self.page.url], create=False, limit=20)
+        # The same parts as the first account, or what the app shares there looks like a leak.
+        self.visit_pages([self.page.url, *self.open_menus()], create=False, limit=20)
 
     def stranger(self) -> dict:
         """Try to get in with a login that many apps start with."""
@@ -2193,12 +2951,15 @@ class Visitor:
                 if guest.unclear:
                     unclear = unclear or f"not tested: {UNCLEAR} {user} / {password} works"
                 else:
-                    answer["tried"] += not guest.app_failed
+                    answer["tried"] += guest.judged and not guest.app_failed
             if unclear and not answer["login"]:
                 answer["no_login"] = unclear
             elif not answer["tried"]:
-                late = "not tested: it took too long"
-                answer["no_login"] = APP_FAILED if guest.app_failed else late
+                answer["no_login"] = "not tested: it took too long"
+                if guest.app_failed:
+                    answer["no_login"] = why_failed(guest)
+                elif guest.time_left():
+                    answer["no_login"] = f"not tested: {UNCLEAR} a well-known login works"
         answer["login_page"] = guest.login_page or "/"
         guest.context.close()
 

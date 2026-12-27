@@ -92,6 +92,15 @@ def test_a_long_refresh_header_is_not_slow(value):
     assert sandbox._is_reloading_page("", "5" + " " * 100 + "; url=/")
 
 
+@pytest.mark.parametrize("piece", ["<", "<!--", "< on", "<x on" + "a" * 50, "<meta ", " on ="])
+def test_a_start_page_that_is_made_to_be_slow_is_not_slow(piece):
+    size = sandbox.START_PAGE_LIMIT
+    started = time.process_time()
+    sandbox._has_something_to_do((piece * size)[:size])
+    sandbox._has_something_to_do("<x" + (piece.strip("<") * size)[:size])
+    assert time.process_time() - started < 1
+
+
 def test_an_address_with_thousands_of_values_is_not_slow():
     path = "/x?" + "&".join(f"a=value{number}" for number in range(20_000))
     text = "<p>hello</p>" * 10_000
@@ -504,6 +513,20 @@ def test_a_run_in_which_nothing_breaks_is_complete(whole_run):
     report, browser, _ = whole_run()
     assert report.confirmed and not report.not_complete
     assert browser.asked == ["pause", "second", "leave", "stranger"]
+
+
+def test_an_open_file_is_in_the_report_as_a_file_and_not_as_a_list(web, whole_run):  # noqa: F811
+    # Only the full address asks for a login, so check 1 alone does not find it.
+    path = f"/files/7/{CANARY}.txt"
+    web.pages[path] = web.pages["/me"]
+    headers = {"Content-Disposition": f"inline; filename={CANARY}.txt"}
+    web.pages["/files/7/"] = 200, headers, CANARY
+    recorded = whole_run.recording.split()
+    recorded[ALICE].append(get(path, COOKIE, canary_received=True))
+    whole_run.recording.split = lambda: recorded
+    found = [(f.check, f.paths) for f in whole_run()[0].findings]
+    assert (Check.LOGGED_OUT, ["/note", "/files/7/"]) in found
+    assert not [check for check, _ in found if check == Check.LISTING]
 
 
 @pytest.mark.parametrize("command", ["pause", "second", "leave", "stranger"])

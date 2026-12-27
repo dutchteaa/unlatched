@@ -68,6 +68,13 @@ def test_every_header_about_the_place_is_found_by_itself(web, header):
     assert result.user is None
 
 
+def test_a_file_that_opens_under_every_name_is_found(web):
+    file = private(f"my notes {CANARY}", sent("Remote-User", "owner"))
+    web.default = lambda request: file(request) if "/12/" in request.path else (404, {}, "gone")
+    path = f"/files/12/{CANARY}.txt"
+    assert run(web, path).user.paths == [path]
+
+
 def test_an_app_that_wants_an_email_address_as_the_name(web):
     web.pages["/notes/1"] = private(NOTE, sent("Remote-User", "owner@example.com"))
     assert run(web, "/notes/1").user.headers == [("Remote-User", "owner@example.com")]
@@ -139,6 +146,19 @@ def test_a_page_that_only_repeats_the_address_is_nothing(web):
 
     web.default = search
     assert run(web, path).user is None
+
+
+def test_an_error_page_with_the_name_from_the_address_is_nothing(web):
+    path = f"/me/{CANARY}/settings"
+
+    def settings(request):
+        if "Remote-User" in request.headers:
+            return 404, {}, f"<h1>me / {CANARY}</h1> not found"
+        return private(NOTE)(request)
+
+    web.pages[path] = settings
+    result = run(web, path)
+    assert (result.user, result.place, result.tried) == (None, None, 1)
 
 
 def test_a_redirect_that_only_repeats_the_address_is_a_closed_page(web):

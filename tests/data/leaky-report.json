@@ -1,7 +1,7 @@
 {
   "format": 2,
   "app": "docker-compose.yml",
-  "created": "2026-12-25 15:25 UTC",
+  "created": "2026-12-27 09:38 UTC",
   "opened_by": "the automatic browser",
   "conclusion": "6 confirmed findings and 4 to review (from 19 requests we tested, plus whole-app checks).",
   "tested": 19,
@@ -21,12 +21,14 @@
   "sign_up": "a second visitor could create an account",
   "other_accounts": "could open 2 of the 3 private pages with our test text",
   "well_known_addresses": "2 of the 13 are open",
+  "same_for_everyone": 1,
   "session_ended": false,
   "canary_seen": true,
   "contacted": {
     "services": {},
     "pages": []
   },
+  "more_contacted": false,
   "images": [
     {
       "service": "notes",
@@ -52,12 +54,12 @@
     },
     {
       "check": "without a login",
-      "path": "/static/app.js",
+      "path": "/static/logo.svg",
       "result": "came with the app"
     },
     {
       "check": "without a login",
-      "path": "/static/logo.svg",
+      "path": "/static/app.js",
       "result": "came with the app"
     },
     {
@@ -97,27 +99,27 @@
     },
     {
       "check": "without a login",
+      "path": "/files/0cbfae279af9.txt",
+      "result": "confirmed"
+    },
+    {
+      "check": "without a login",
+      "path": "/files/c994d0278bff.png",
+      "result": "confirmed"
+    },
+    {
+      "check": "without a login",
       "path": "/notes/2",
       "result": "protected"
     },
     {
       "check": "without a login",
-      "path": "/files/d88fddf7f259.txt",
+      "path": "/files/1e1aad6f0662.txt",
       "result": "confirmed"
     },
     {
       "check": "without a login",
-      "path": "/files/a764e2c6f1bd.png",
-      "result": "confirmed"
-    },
-    {
-      "check": "without a login",
-      "path": "/files/83559c9b7119.txt",
-      "result": "confirmed"
-    },
-    {
-      "check": "without a login",
-      "path": "/files/7f03a4792efd.png",
+      "path": "/files/5f458725c36d.png",
       "result": "confirmed"
     },
     {
@@ -227,15 +229,15 @@
       "check": "without a login",
       "title": "Anyone can read this without logging in",
       "why": "The answer contains the text we saved in the app while logged in, so other private data is probably readable too. Some apps make new things public unless you choose otherwise. Is that what you want? Then you can ignore this.",
-      "reason": "the answer contains unlatched-186be2aa",
+      "reason": "the answer contains unlatched-7eb57c2d",
       "paths": [
         "/api/notes",
-        "/files/d88fddf7f259.txt",
-        "/files/a764e2c6f1bd.png",
-        "/files/83559c9b7119.txt",
-        "/files/7f03a4792efd.png"
+        "/files/0cbfae279af9.txt",
+        "/files/c994d0278bff.png",
+        "/files/1e1aad6f0662.txt",
+        "/files/5f458725c36d.png"
       ],
-      "curl": "curl http://127.0.0.1:33885/api/notes",
+      "curl": "curl http://127.0.0.1:45389/api/notes",
       "steps": ""
     },
     {
@@ -247,7 +249,7 @@
       "paths": [
         "/.git/config"
       ],
-      "curl": "curl http://127.0.0.1:33885/.git/config",
+      "curl": "curl http://127.0.0.1:45389/.git/config",
       "steps": ""
     },
     {
@@ -260,18 +262,18 @@
         "/"
       ],
       "curl": "",
-      "steps": "open http://127.0.0.1:33885/ in a private window and log in with admin / admin"
+      "steps": "open http://127.0.0.1:45389/ in a private window and log in with admin / admin"
     },
     {
       "verdict": "confirmed",
       "check": "folder listing",
       "title": "Anyone can list the uploaded files",
       "why": "The app shows a list of files in this folder, including the one we uploaded. That makes private files easy to find.",
-      "reason": "the list of files contains d88fddf7f259.txt",
+      "reason": "the list of files contains 0cbfae279af9.txt",
       "paths": [
         "/files/"
       ],
-      "curl": "curl http://127.0.0.1:33885/files/",
+      "curl": "curl http://127.0.0.1:45389/files/",
       "steps": ""
     },
     {
@@ -279,12 +281,12 @@
       "check": "other account",
       "title": "Other accounts can open your private pages",
       "why": "The app checks if someone is logged in, but not who that is. Everyone with an account can read this by trying addresses, also when the app doesn't show them a link.",
-      "reason": "the second account can read unlatched-186be2aa",
+      "reason": "the second account can read unlatched-7eb57c2d",
       "paths": [
         "/notes/1",
         "/notes/2"
       ],
-      "curl": "curl http://127.0.0.1:33885/notes/1 -H 'Cookie: <session-cookie-of-another-account>'",
+      "curl": "curl http://127.0.0.1:45389/notes/1 -H 'Cookie: <session-cookie-of-another-account>'",
       "steps": ""
     },
     {
@@ -301,19 +303,19 @@
         "/notes/1",
         "/notes/2"
       ],
-      "curl": "curl http://127.0.0.1:33885/setup -H 'Cookie: <your-session-cookie>'",
+      "curl": "curl http://127.0.0.1:45389/setup -H 'Cookie: <your-session-cookie>'",
       "steps": ""
     },
     {
       "verdict": "review",
       "check": "without a login",
       "title": "Answers without a login",
-      "why": "This may be meant for everyone, such as a logo. Open it in a private window and decide whether everyone may see it.",
+      "why": "Our test text was not in this, so it may be meant for everyone. But it can still have something private in it. Open it in a private window and decide whether everyone may see it.",
       "reason": "gives the same answer as with your login",
       "paths": [
         "/api/settings"
       ],
-      "curl": "curl http://127.0.0.1:33885/api/settings",
+      "curl": "curl http://127.0.0.1:45389/api/settings",
       "steps": ""
     },
     {
@@ -325,7 +327,7 @@
       "paths": [
         "/metrics"
       ],
-      "curl": "curl http://127.0.0.1:33885/metrics",
+      "curl": "curl http://127.0.0.1:45389/metrics",
       "steps": ""
     },
     {
@@ -337,7 +339,7 @@
       "paths": [
         "/static/"
       ],
-      "curl": "curl http://127.0.0.1:33885/static/",
+      "curl": "curl http://127.0.0.1:45389/static/",
       "steps": ""
     },
     {
@@ -350,7 +352,7 @@
         "/signup"
       ],
       "curl": "",
-      "steps": "open http://127.0.0.1:33885/signup in a private window and make up a name and password"
+      "steps": "open http://127.0.0.1:45389/signup in a private window and make up a name and password"
     }
   ]
 }

@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.5.3 - 2026-12-27
+
+**Three mistakes are in every earlier version. Test your app again if one of them fits:**
+
+- **unlatched could miss an open file.** If an app gives your file under every name, such as `/logo/anything.png`, the report said that it was protected. This goes for apps where you can upload files.
+- **It could miss that strangers can create an account.** On an app with a word such as "setup" or "wizard" in its name, the browser could take the login page for the sign-up page.
+- **The automatic browser could press a button that it couldn't read**, such as one that deletes the test account. Some apps build their buttons in a way (web components) that hid the words from unlatched, and then our list of words that it never clicks on didn't help. It only happened inside the sandbox, so never to something of yours. But without the test account, the rest of the test could miss things. Now the browser reads those words too. A few apps hide them from every program, and there it can still happen.
+
+Gets into more apps. That doesn't mean that it can test all of such an app, so also look at what the report says that was not tested:
+
+- **Apps that need a `.env` or another file that unlatched doesn't copy**, such as `/etc/localtime`. That file is now left out. Before, the app got an empty folder in that place, and then Docker often refused to start it.
+- **Apps that stop until their database is ready.** If your compose file has `restart`, Docker now starts such a part again while the app starts, at most 8 times. After that, a part that stops stays stopped, so the report can say so. It can take about half a minute longer before you hear that an app is really broken.
+- **Apps that first show only a message, such as "Starting, please wait".** Now unlatched waits up to 45 seconds if nobody can do anything on the start page. With `--manual`, "The app is ready" comes later too.
+- **Apps that allow only so many requests per minute.** unlatched waits if the app says for how long, and then opens the page or sends the login once more. If that is not enough, it says so, and what you can do. It also no longer sends the same sign-up again and again.
+- **Apps made of web components.** The browser now reads their buttons, fields and messages too.
+- **More kinds of setup:** one that starts with only a button, such as "Get started", and one with its address after a `#`, such as `/#/setup`. If there is another button, it doesn't choose one that restores a backup. On a page with nothing to fill in, it no longer presses a button such as "restart" in another language.
+- The automatic browser no longer crashes if a page sends something before the first click. In some apps, the test ended there.
+
+Finds more in an app. A test can take longer now, because there is more to open:
+
+- Opens many more pages of an app that has them on one address, such as `?page=users`. Before, it opened at most four of each kind.
+- Opens the closed menus on the start page, and looks at the main parts of the app before its settings. In a big app, it can now miss a page with settings that it opened before.
+- Saves its test text in big text fields that are not in a form, such as the one for a new note. Without that text, a leak could only show up as something to review.
+- Presses the "add" button on up to four kinds of pages, and the ones in a small menu. Before, it often only used the button in the menu that is on every page.
+- Closes an introduction that lies on top of a page, and waits until the app is done after a button that makes something. Before, it missed what came after that.
+- Finds a logout button in more menus. If the button does nothing, it opens the address of the logout link.
+
+Fewer false alarms:
+
+- **`--compare` no longer calls old findings "new" because of our own test text.** This happened in about 1 of 13 reports, if that text is in an address, and then the exit code was `1`. This is in every earlier version with `--compare`. Your earlier reports still work.
+- "You stay logged in after logging out" is no longer reported if everyone gets that part of a page.
+- A page that says "not found" or "no access", with the name of your project at the top, is no longer called a leak. A page like that with more private text on it is now also called protected, unless it is the same page as with a login or a download.
+- One open file is no longer called a list of files. It is still reported, as a file that anyone can read.
+- With `--manual`, there is one more step for an app that starts with a setup: open the login page in another browser, as a visitor. Before, the report could ask you to look at pages that are open on purpose.
+
+The report is more honest about what was tested:
+
+- Parts of pages that are the same for everyone are now skipped, and the report says how many. Before, they counted as protected.
+- Says how many protected pages are the same with and without a login, such as the frame of an app that a script fills in. These no longer count as private pages, so the warning about live connections comes more often.
+- Only counts a well-known login if the app really looked at it. Many apps answer a wrong password with a `400` or `422`. They also do that for a name that is no email address, so unlatched can't tell the difference. For those apps, the report now says "not tested" and no longer "none of the 4 we tried works".
+- Only counts a file as uploaded if the app took it. If the app refused all of them, the report warns you.
+- Says that it could not log out if the app never got a request for that. Before, it said that the app still showed private pages.
+- Says that pages were left out if there were too many of them, and not only if the time was up.
+- If a finding needs a special header, that header is in its `curl` command, also for an old session after a logout and for a second account. Before, that command could give an error while the finding was true. A value that can be a secret is never in the report, but it says where you find it.
+- If only a picture is open for everyone with the link, or for another account, the report says that it can be a profile picture that is meant for others. It only says that something may be a logo if it is a picture.
+- If our test text was not in a page to review, the report says that too.
+
+Better help if something goes wrong:
+
+- If an app misses its settings, or its image has no version because a variable is empty, unlatched says which value is missing or how to give test values with `--env-file`. Before, it often only said "Try again".
+- If a part of the app stops, unlatched names that part, also if another one waits for it. Only its own messages count for the likely cause. Before, it could blame something that had nothing to do with it.
+- If Docker refuses a volume or a file, unlatched names the one that caused it. If it refuses something else, you see what Docker said.
+- If the automatic browser can't get in, `unlatched-help.md` now has the steps of the sign-up and the logins, and more often the real message of the page. Before, the step that went wrong was often missing.
+- If unlatched itself makes a mistake, it says so and where to report it. Before, it gave advice about your login.
+
 ## 0.5.2 - 2026-12-26
 
 Small repairs, after we checked 0.5.1 once more.

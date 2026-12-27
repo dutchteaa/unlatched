@@ -76,7 +76,7 @@ def test_a_page_from_before_login_is_public():
     assert verdict(answer("welcome"), public_before=True) == Verdict.PUBLIC
 
 
-@pytest.mark.parametrize("status", [401, 403, 404, 301, 302, 303, 307, 308])
+@pytest.mark.parametrize("status", [401, 403, 404, 410, 301, 302, 303, 307, 308])
 def test_a_refusal_or_redirect_is_protected(status):
     assert verdict(answer("private", status=status)) == Verdict.PROTECTED
 

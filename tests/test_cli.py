@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from conftest import TINY, FakePerson, address, docker_objects, eventually
+from conftest import TINY, FakePerson, address, docker, docker_objects, eventually
 from test_report import FINE, LEAK, report, result
 from typer.testing import CliRunner
 
@@ -554,6 +554,78 @@ def test_people_see_where_the_code_for_the_setup_is_but_not_the_code():
     assert "c0de-1234" not in person.screen
 
 
+def test_only_an_app_that_started_with_a_setup_needs_another_browser():
+    for answers, wanted in (([], False), (["no"], False), (["Yes"], True)):
+        person = FakePerson(answers=answers)
+        visitor = run.ByHand(person, run.Recording(sandbox.new_run_id()), 4000, "c")
+        visitor.use_the_app()
+        [(question, default)] = person.questions
+        assert "start with a setup" in question and default == "no"
+        assert ("in a private window of another browser" in person.screen) == wanted
+        assert "a new app can start with a setup" in " ".join(person.screen.split())
+
+
+# Before its setup, it has no login page. That page asks for `/methods`, which is open on purpose.
+# With only text on its first page, we would first wait to see if the app is still starting.
+SETUP = """
+import http.server, os
+START = "make a password <a href='/'>here</a>"
+class App(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        ready = os.path.exists("/tmp/ready")
+        mine = "session=letmein" in self.headers.get("Cookie", "")
+        pages = {"/": "your notes" if mine else "log in" if ready else START}
+        pages |= {"/methods": '["password"]'} if ready else {}
+        pages |= {"/me": "me"} if mine else {}
+        self.answer(200 if self.path in pages else 401, pages.get(self.path, "log in first"))
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        open("/tmp/ready", "w").close()
+        self.answer(200, "welcome")
+    def answer(self, status, text):
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html")
+        if text == "welcome":
+            self.send_header("Set-Cookie", "session=letmein; Path=/")
+        self.end_headers()
+        self.wfile.write(text.encode())
+http.server.ThreadingHTTPServer(("", 80), App).serve_forever()
+"""
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("other", ["other-browser", "same-browser", "with-session"])
+def test_the_login_page_after_a_setup_is_seen_by_a_visitor(compose_file, other):
+    headers = {} if other == "same-browser" else {"User-Agent": "Another/1.0"}
+    if other == "with-session":
+        headers["Cookie"] = "session=letmein"
+
+    def set_up(url):
+        canary = re.search(r"unlatched-[0-9a-f]{8}", person.screen)[0]
+        browser.post(f"{url}/", content=canary)
+        for path in ("/", "/me", "/methods"):
+            assert browser.get(url + path).status_code == 200
+
+    def visit(url):
+        for path in ("/", "/methods", "/me"):
+            httpx.get(url + path, headers=headers)
+
+    steps = [lambda url: httpx.get(url), set_up, visit, lambda url: None]
+    person = FakePerson(steps=steps, answers=["yes"])
+    with httpx.Client() as browser:
+        report = run_app(compose_file({"web": {**python(SETUP), "expose": ["80"]}}), person, MANUAL)
+    assert person.steps == []
+    results = {(p.path, Verdict(p.result)) for p in report.pages if p.check == "without a login"}
+    assert ("/me", Verdict.PROTECTED) in results
+    if other == "other-browser":
+        assert ("/methods", Verdict.PUBLIC) in results
+        assert "don't use this step" not in person.screen
+    else:
+        # Then we can't tell, and it stays what it was without this step.
+        assert ("/methods", Verdict.REVIEW) in results
+        assert "don't use this step" in person.screen
+
+
 @pytest.mark.docker
 def test_in_your_own_browser_the_app_gets_the_address_of_the_sandbox(compose_file):
     # With its own one, it would send your browser to port 3000, where the real app can be.
@@ -640,6 +712,32 @@ def test_a_failed_start_shows_logs_and_a_cause_and_cleans_up(compose_file, state
 
 
 @pytest.mark.docker
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_failed_start_does_not_blame_the_log_of_a_part_that_works(compose_file, code):
+    # Without the main part there is no app, also if it stopped without an error.
+    path = compose_file(
+        {
+            "web": {
+                "image": "python:3-alpine",
+                "command": ["sh", "-c", f"sleep 2; echo no database yet; exit {code}"],
+                "volumes": ["./data:/data"],
+                "expose": ["80"],
+            },
+            "db": {
+                "image": "python:3-alpine",
+                "command": ["sh", "-c", "echo locale: not found; sleep 600"],
+            },
+        }
+    )
+    person = FakePerson()
+    with pytest.raises(sandbox.SandboxError, match="`web` stopped"):
+        run_app(path, person, Options(manual=True, service="web"))
+    said = person.screen.partition("The last messages from the app:")[2]
+    assert "no database yet" in said and "locale: not found" in said
+    assert "Likely cause" not in said
+
+
+@pytest.mark.docker
 def test_a_part_that_stops_is_in_the_report_with_its_logs(compose_file):
     path = compose_file(
         {
@@ -667,6 +765,123 @@ def test_a_part_that_stops_is_in_the_report_with_its_logs(compose_file):
     assert "Likely cause" not in explained
 
 
+def python(code):
+    return {"image": "python:3-alpine", "command": ["python3", "-u", "-c", code]}
+
+
+SERVE = "import http.server as h; h.test(h.SimpleHTTPRequestHandler, port=80)"
+NEEDS_DB = """
+import contextlib, socket
+database = None
+while not database:  # only stop for an answer, so the database can count how often that was
+    with contextlib.suppress(OSError):
+        database = socket.create_connection(("db", 80), 2)
+database.send(b"NAME")
+assert database.recv(9)
+"""
+# It is ready after `web` stopped 6 times. After a fixed time, it could be ready before `web` even
+# started, on a busy computer. Docker waits longer after every stop, 3 seconds after the last one.
+# After only one stop, it is back before we look.
+DATABASE = """
+import socket
+server, visits = socket.create_server(("", 80)), 0
+while True:
+    visitor, _ = server.accept()
+    visits += visitor.recv(9) == b"web"
+    visitor.sendall(b"ready" if visits > 6 else b"")
+    visitor.close()
+"""
+
+
+@pytest.mark.docker
+def test_an_app_that_stops_until_its_database_is_ready_is_tested(compose_file):
+    web = NEEDS_DB.replace("NAME", "web") + SERVE
+    web = {**python(web), "restart": "always", "expose": ["80"]}
+    # This part takes longer than the one that we open, and it is fine too.
+    worker = python("import time; time.sleep(2)" + NEEDS_DB + "time.sleep(600)")
+    services = {
+        "web": web,
+        "worker": {**worker, "restart": "unless-stopped"},
+        "db": python(DATABASE),
+    }
+    person = FakePerson()
+    report = run_app(compose_file(services), person, Options(manual=True, service="web"))
+    assert "Service `web` stopped, and Docker starts it again." in person.screen
+    assert report.crashed == []
+
+
+@pytest.mark.docker
+def test_an_app_that_keeps_stopping_is_broken(compose_file, state_dir):
+    web = {**python("raise SystemExit('/data/a: not found')"), "restart": "on-failure:2"}
+    web |= {"volumes": ["./data:/data"], "expose": ["80"]}
+    person = FakePerson()
+    with pytest.raises(sandbox.SandboxError, match="`web` stopped 3 times"):
+        run_app(compose_file({"web": web}), person, MANUAL)
+    assert "Likely cause: web  volumes" in person.screen
+    assert list(state_dir.iterdir()) == []
+
+
+@pytest.mark.docker
+def test_a_part_that_stops_during_the_test_does_not_start_again(compose_file, state_dir):
+    # It would run again, and then nobody knows that the pages missed it for a moment.
+    stops = "import os, time\nwhile not os.path.exists('/stop'): time.sleep(0.1)\n"
+    worker = python(stops + "os.remove('/stop'); raise SystemExit('the disk is full')")
+    services = {
+        "web": {**python(SERVE), "restart": "always", "expose": ["80"]},
+        "worker": {**worker, "restart": "always"},
+    }
+
+    def stop_the_worker(url):
+        [run_id] = [p.name for p in state_dir.iterdir()]
+        name = f"unlatched-{run_id}-worker-1"
+        states.append(docker("inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", name))
+        docker("exec", name, "touch", "/stop")
+        time.sleep(2)
+
+    states = []
+    person = FakePerson(steps=[stop_the_worker])
+    report = run_app(compose_file(services), person, Options(manual=True, service="web"))
+    assert states == ["no"]
+    assert report.crashed == ["worker"]
+    assert "the disk is full" in person.screen
+
+
+@pytest.mark.docker
+def test_a_database_that_stops_and_that_others_wait_for_is_named(compose_file):
+    # Compose doesn't wait for the next try then, so we can only say what happened.
+    services = {
+        "web": {
+            **python(SERVE),
+            "restart": "always",
+            "expose": ["80"],
+            "depends_on": {"db": {"condition": "service_healthy"}},
+        },
+        "db": {
+            **python("raise SystemExit('no password')"),
+            "restart": "always",
+            "healthcheck": {"test": ["CMD", "true"], "interval": "1s"},
+        },
+    }
+    person = FakePerson()
+    with pytest.raises(sandbox.SandboxError, match="did not start"):
+        run_app(compose_file(services), person, Options(manual=True, service="web"))
+    said = " ".join(person.screen.split())
+    assert "Service `db` stopped. Another part only starts if that one is healthy" in said
+
+
+@pytest.mark.docker
+def test_the_part_that_docker_refused_is_named(compose_file):
+    # Both have a mount in the place of a file, but Docker never came to the first one.
+    services = {
+        "api": {**python(SERVE), "volumes": ["/srv/a:/etc/passwd"], "depends_on": ["web"]},
+        "web": {**python(SERVE), "volumes": ["/srv/b:/etc/passwd"], "expose": ["80"]},
+    }
+    person = FakePerson()
+    with pytest.raises(sandbox.SandboxError, match="did not start"):
+        run_app(compose_file(services), person, Options(manual=True, service="web"))
+    assert "Likely cause: web  volumes: /srv/b is not mounted" in person.screen
+
+
 @pytest.mark.docker
 def test_the_user_chooses_when_the_entry_is_unclear(compose_file):
     path = compose_file({"a": {"image": "x", "ports": ["1:80", "2:81"]}, "b": {"image": "y"}})
@@ -680,10 +895,34 @@ def test_the_user_chooses_when_the_entry_is_unclear(compose_file):
 # --- Cut short --------------------------------------------------------------
 
 
-def launch(state_dir):
+@pytest.mark.docker
+def test_a_user_that_does_not_exist_is_the_only_cause(compose_file):
+    web = {**python(SERVE), "user": "nobody-here", "volumes": ["./data:/data"], "expose": ["80"]}
+    person = FakePerson()
+    with pytest.raises(sandbox.SandboxError, match="did not start"):
+        run_app(compose_file({"web": web}), person, MANUAL)
+    assert "Docker refused to start it: unable to find user nobody-here" in person.screen
+    assert "Likely cause" not in person.screen
+
+
+@pytest.mark.docker
+def test_a_folder_in_the_home_folder_is_shown_as_the_user_wrote_it(compose_file):
+    # Compose gets a home folder of ours, and nobody knows that one.
+    volumes = ["~/.app:/data", "${HOME}/other:/other", "/srv/app:/srv"]
+    path = compose_file({"web": {"image": "a", "volumes": volumes}})
+    person = FakePerson(agree=False)
+    with pytest.raises(KeyboardInterrupt):
+        run_app(path, person)
+    assert "volumes: ~/.app is not mounted (it is outside the compose folder)" in person.screen
+    assert "volumes: ~/other is not mounted" in person.screen
+    assert "volumes: /srv/app is not mounted" in person.screen
+    assert "/unlatched-" not in person.screen
+
+
+def launch(state_dir, path=TINY):
     """Start the real command, with answers for its questions, and wait for the run folder."""
     process = subprocess.Popen(
-        [*UNLATCHED, str(TINY)],
+        [*UNLATCHED, str(path)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -731,6 +970,22 @@ def test_ctrl_c_while_starting_cleans_up(state_dir):
         process.send_signal(signal.SIGINT)
         assert process.wait(30) == 2
         time.sleep(1)  # Docker could still finish something in the background
+        assert docker_objects(run) == []
+        assert list(state_dir.iterdir()) == []
+    finally:
+        process.kill()
+        sandbox.cleanup(run)
+
+
+@pytest.mark.docker
+def test_ctrl_c_while_the_app_starts_again_cleans_up(state_dir, compose_file):
+    web = {**python("raise SystemExit('no database')"), "restart": "always", "expose": ["80"]}
+    process, run = launch(state_dir, compose_file({"web": web}))
+    try:
+        read_until(process, "starts it again")
+        process.send_signal(signal.SIGINT)
+        assert process.wait(30) == 2
+        time.sleep(2)  # longer than Docker waits before the next try
         assert docker_objects(run) == []
         assert list(state_dir.iterdir()) == []
     finally:

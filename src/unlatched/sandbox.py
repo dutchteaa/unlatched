@@ -61,7 +61,15 @@ READING_MEMORY = 2 * 1024**3  # bytes. `docker` and Compose need less than 0.3 G
 THREAD_STACK = 2 * 1024**2  # bytes. Also what C takes if there is no limit
 ID_TIMEOUT = 10  # seconds. A cleanup may not hang on this, because nobody can stop that
 START_TIMEOUT = 15 * 60  # seconds. Large apps can take minutes before every part is ready
+CANT_READ = "Compose can't read this file"
+HOW_TO_GIVE_VALUES = (
+    "Put test values in a file, one NAME=value per line, and pass it with --env-file. "
+    "Don't use your real ones."
+)
 ERROR_WAIT = 45  # seconds. Enough for a slow database to start, without hanging on a broken /
+ONLY_A_MESSAGE = (
+    "The start page only shows a message. Waiting to see if the app is still starting..."
+)
 START_PAGE_LIMIT = 16 * 1024  # bytes. Waiting pages are tiny; larger pages are ready at once
 START_PAGE_TIMEOUT = 2  # seconds. Stop peeking at a trickling body and treat the app as ready
 PULL_HEARTBEAT = 15  # seconds. Without a terminal, `docker pull` is silent during big layers
@@ -131,6 +139,12 @@ def _docker_access_error(stderr: str) -> str | None:
 
 class SandboxError(Exception):
     """Docker can't do what we need. The message is shown to the user."""
+
+
+class DownloadError(SandboxError):
+    def __init__(self, image: str, hint: str):
+        super().__init__(f"Could not download the image {image}.{hint}")
+        self.image = image
 
 
 # --- Running docker ---------------------------------------------------------
@@ -340,7 +354,7 @@ def pull_images(images: list[str], tell: Callable[[str], None] | None = None) ->
                 if "@sha256:" in image
                 else " If you build it yourself, build it with `docker compose build` first."
             )
-            raise SandboxError(f"Could not download the image {image}.{hint}")
+            raise DownloadError(image, hint)
 
 
 def versions() -> str:
@@ -375,6 +389,9 @@ class Parsed:
     test_env: dict[str, str] = field(default_factory=dict)
     blank_variables: list[str] = field(default_factory=list)
     built: dict[str, BuiltImage] = field(default_factory=dict)
+    home: str = ""  # what `~` was for Compose: a folder of ours, that is gone again
+    # Images, and the variables in their name that have no value.
+    empty_in_image: dict[str, list[str]] = field(default_factory=dict)
 
 
 def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
@@ -429,7 +446,7 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
                 if re.search(no_memory, result.stderr):
                     raise ComposeError(TOO_MUCH_MEMORY)
                 error = result.stderr.strip().replace(str(ours), "")
-                raise ComposeError(f"Compose can't read this file:\n{error}")
+                raise ComposeError(f"{CANT_READ}:\n{error}")
             return json.loads(result.stdout.replace(str(ours), "") or "null") or {}
 
         test_env = _read_test_values(config, env_file, Path(env["HOME"])) if env_file else {}
@@ -439,10 +456,29 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
         missing = sorted(n for n, v in unset.items() if v["Required"])
         if missing:
             raise ComposeError(
-                f"This app needs a value for: {', '.join(missing)}. Put test values in a file, "
-                "one NAME=value per line, and pass it with --env-file. Don't use your real ones."
+                f"This app needs a value for: {', '.join(missing)}. {HOW_TO_GIVE_VALUES}"
             )
-        project = config(copy, "--no-env-resolution")
+        blank = sorted(n for n, v in unset.items() if not v["PresenceValue"])
+        try:
+            project = config(copy, "--no-env-resolution")
+        except ComposeError as error:
+            if not blank or not str(error).startswith(CANT_READ):
+                raise
+            # The file can be fine with the values of the user, and we never read their `.env`.
+            raise ComposeError(
+                f"These variables have no value: {', '.join(blank)}. {HOW_TO_GIVE_VALUES}\n{error}"
+            ) from None
+
+        empty = [n for n, v in variables.items() if not (test_env.get(n) or v["DefaultValue"])]
+        empty_in_image = {}
+        if empty:
+            with contextlib.suppress(ComposeError):  # this is only for a better message
+                raw = config(copy, "--no-env-resolution", "--no-interpolate").get("services") or {}
+                for name, service in (project.get("services") or {}).items():
+                    written = str((raw.get(name) or {}).get("image") or "")
+                    names = [n for n in empty if re.search(rf"\$\{{?{re.escape(n)}\b", written)]
+                    if names:
+                        empty_in_image[str(service.get("image"))] = names
 
     if not project.get("services"):
         raise ComposeError("There are no services to start in this file.")
@@ -450,8 +486,7 @@ def parse_compose(path: Path, env_file: Path | None = None) -> Parsed:
         used = [Path(p) for paths in env_file_paths(project).values() for p in paths]
         _refuse_real_env_file(env_file, used)
     built = _resolve_built_images(project, path)
-    blank = sorted(n for n, v in unset.items() if not v["PresenceValue"])
-    return Parsed(project, test_env, blank, built)
+    return Parsed(project, test_env, blank, built, env["HOME"], empty_in_image)
 
 
 def _local_image(name: str) -> tuple[str, str] | None:
@@ -857,6 +892,14 @@ def _is_reloading_page(body: str, refresh_header: str = "") -> bool:
     return False
 
 
+def _has_something_to_do(body: str) -> bool:
+    """Tell if a visitor can press, open or fill in something here, or if a script can add that."""
+    cleaned = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    tags = r"<(?:a|area|button|embed|form|i?frame|input|object|script|select|summary|textarea)\b"
+    refresh = r"<meta\b[^<>]*\bhttp-equiv\s*=\s*[\"']?refresh\b"  # to another page
+    return bool(re.search(rf"{tags}|{refresh}|<[^<>]*\son[a-z]+\s*=", cleaned, re.I))
+
+
 def wait_until_ready(
     run_id: str,
     url: str,
@@ -874,8 +917,8 @@ def wait_until_ready(
     ours = secret(run_id)
     # The first header keeps our own requests out of the recording.
     headers = {REPLAY_HEADER: request_value(ours), **({"Host": host} if host else {})}
-    first_error = None
-    first_reloading = None
+    waiting: dict[str, float] = {}  # why the app is not ready yet, and since when
+    told = False
     last_answered = False
     while time.monotonic() < deadline:
         with contextlib.suppress(httpx.TransportError):
@@ -887,27 +930,26 @@ def wait_until_ready(
                 last_answered = False
                 status, server = response.status_code, response.headers.get("Server", "")
                 if response.headers.get(ANSWER_HEADER) == ours:
+                    why = None
                     if status == 500:
-                        last_answered = True
-                        if first_error is None:
-                            first_error = time.monotonic()
-                            say(
-                                "The app answered with an error (500). "
-                                "Waiting to see if it is still starting..."
-                            )
-                        if time.monotonic() - first_error >= ERROR_WAIT:
-                            return
+                        why = "The app answered with an error (500). "
+                        why += "Waiting to see if it is still starting..."
+                    elif status == 404 and ONLY_A_MESSAGE in waiting:
+                        why = ONLY_A_MESSAGE  # it is still adding its pages
                     elif status == 200 and (body := _peek_html(response)) is not None:
-                        if not _is_reloading_page(body, response.headers.get("refresh", "")):
-                            return
+                        refresh = response.headers.get("refresh", "")
+                        if _is_reloading_page(body, refresh):
+                            why = "The start page keeps reloading itself. "
+                            why += "Waiting until the app is ready..."
+                        # The start page of another part, such as an API, is for nobody.
+                        elif not (host or refresh or _has_something_to_do(body)):
+                            why = ONLY_A_MESSAGE
+                    if why:
                         last_answered = True
-                        if first_reloading is None:
-                            first_reloading = time.monotonic()
-                            say(
-                                "The start page keeps reloading itself. "
-                                "Waiting until the app is ready..."
-                            )
-                        if time.monotonic() - first_reloading >= ERROR_WAIT:
+                        if why not in waiting:
+                            waiting[why] = time.monotonic()
+                            say(why)
+                        if time.monotonic() - waiting[why] >= ERROR_WAIT:
                             return
                     elif status not in (502, 503, 504):
                         return
@@ -917,12 +959,49 @@ def wait_until_ready(
                         "The proxy of the sandbox stopped, and another program has its port now."
                     )
         for name in (service, PROXY_SERVICE):
-            if any(state in ("exited", "dead") for state in _states(run_id, name)):
-                raise SandboxError(f"Service `{name}` stopped, so the app can't be used.")
+            states = _states(run_id, name)
+            if any(state in ("exited", "dead") for state in states):
+                times = f" {again + 1} times" if (again := _restarts(run_id, name)) else ""
+                raise SandboxError(f"Service `{name}` stopped{times}, so the app can't be used.")
+            if "restarting" in states and not told:
+                told = True
+                say(
+                    f"Service `{name}` stopped, and Docker starts it again. "
+                    "Waiting to see if that helps..."
+                )
         time.sleep(0.5)
     if last_answered:
         return
-    raise SandboxError(f"The app did not answer within {timeout:.0f} seconds.")
+    again = _restarts(run_id, service)
+    stops = f", and service `{service}` stopped and started again" if again else ""
+    raise SandboxError(f"The app did not answer within {timeout:.0f} seconds{stops}.")
+
+
+def stop_restarts(run_id: str, timeout: float = 45) -> bool:
+    """From now on, a part that stops stays stopped. Otherwise nobody would know that it did.
+
+    First give parts that are starting again a little more time. Return True if one of them did
+    that while we waited.
+    """
+    names = [name for name, _ in app_containers(run_id)]
+    if not names:
+        return False
+    first = seen = None
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        now = [(c["RestartCount"], c["State"]["Status"]) for c in _inspect(*names)]
+        first = first or now
+        if now != seen:
+            seen, since = now, time.monotonic()
+        # Between two tries it runs for a moment, so look a bit longer.
+        steady = time.monotonic() - since >= 3 or not any(count for count, _ in now)
+        if steady and "restarting" not in [status for _, status in now]:
+            break
+        time.sleep(0.5)
+    docker("update", "--restart=no", *names)
+    if {c["HostConfig"]["RestartPolicy"]["Name"] for c in _inspect(*names)} != {"no"}:
+        raise SandboxError("Docker keeps starting the app again if it stops, so we can't test it.")
+    return seen != first
 
 
 def proxy_runs(run_id: str) -> bool:
@@ -952,24 +1031,87 @@ def _states(run_id: str, service: str) -> list[str]:
     ).split()
 
 
-def crashed_services(run_id: str) -> list[str]:
+def _inspect(*containers: str) -> list[dict]:
+    return json.loads(docker("inspect", *containers)) if containers else []
+
+
+def _restarts(run_id: str, service: str) -> int:
+    """Return how many times Docker started this part again."""
+    names = [name for name, s in app_containers(run_id) if s == service]
+    return max((container["RestartCount"] for container in _inspect(*names)), default=0)
+
+
+def _parts(run_id: str) -> list[tuple[str, dict]]:
+    """Return what Docker knows about each container of the app, with the name of its service."""
+    found = _inspect(*(name for name, _ in app_containers(run_id)))
+    return [(c["Config"]["Labels"]["com.docker.compose.service"], c) for c in found]
+
+
+def _is_down(container: dict) -> bool:
+    return container["State"]["Status"] in ("exited", "dead", "restarting")
+
+
+def refused_services(run_id: str, error: str = "") -> list[str]:
+    """List the parts that Docker could not start, such as with a user that doesn't exist.
+
+    If it could not even make the container, only Compose can tell which part it was. Not every
+    version does that, so without such a line in the `error` we don't know it.
+    """
+    line = rf"^ *Container unlatched-{run_id}-(\S+)-\d+ +Error response from daemon"
+    started = {service for service, c in _parts(run_id) if c["State"].get("Error")}
+    return sorted(started or re.findall(line, error, re.MULTILINE))
+
+
+def gave_up_on(run_id: str, services: dict) -> list[str]:
+    """List the parts that stopped while another one waited until they work.
+
+    Then Compose gives up at the first stop, also if Docker starts that part again. Every version
+    says that in another way, so look at what Docker knows. `services` is from the compose file.
+    """
+    parts = dict(_parts(run_id))
+    waits = [
+        (needed, config["condition"])
+        for service, settings in services.items()
+        for needed, config in (settings.get("depends_on") or {}).items()
+        if config.get("required", True) and needed in parts
+        # This one never started, so something held it back.
+        if service in parts and parts[service]["State"]["Status"] == "created"
+    ]
+
+    def failed(service):
+        return _is_down(parts[service]) and parts[service]["State"]["ExitCode"]
+
+    # Then a part that stopped once, and is starting again, is not the reason.
+    if refused_services(run_id) or any(
+        condition == "service_completed_successfully" and failed(name) for name, condition in waits
+    ):
+        return []
+    return sorted(
+        {
+            name
+            for name, condition in waits
+            if condition == "service_healthy"
+            and (_is_down(parts[name]) or parts[name]["RestartCount"])
+            and (parts[name]["State"].get("Health") or {}).get("Status") != "healthy"
+        }
+    )
+
+
+def crashed_services(run_id: str, main: str = "", *needed: str) -> list[str]:
     """List the parts of the app that stopped with an error.
 
-    Without an error it is normal: some parts only prepare something, such as the database.
+    Without an error it is normal: some parts only prepare something, such as the database. If the
+    app did not start, give the `main` part, that we open, and the ones that are `needed` by
+    another part. Those may never stop, not even if Docker started them again.
     """
-    containers = docker(
-        *("ps", "--all", "--quiet", "--filter", f"label={LABEL}={run_id}"),
-        *("--filter", "label=com.docker.compose.service"),  # so not the automatic browser
-        *("--filter", "status=exited", "--filter", "status=dead"),
-    ).split()
-    if not containers:
-        return []
-    services = {
-        container["Config"]["Labels"]["com.docker.compose.service"]
-        for container in json.loads(docker("inspect", *containers))
-        if container["State"]["ExitCode"] != 0
-    }
-    return sorted(services - {PROXY_SERVICE, DNS_SERVICE})
+    crashed = set()
+    for service, container in _parts(run_id):
+        stopped = _is_down(container)
+        if (stopped and container["State"]["ExitCode"] != 0) or (
+            service in (main, *needed) and (stopped or container["RestartCount"])
+        ):
+            crashed.add(service)
+    return sorted(crashed)
 
 
 def printable(text: str) -> str:
@@ -1057,6 +1199,31 @@ def likely_cause(logs: str, changes: list[Change]) -> Change | None:
     host_power = [c for c in changes if c.host_power]
     warnings = [c for c in changes if c.warning]
     return next(iter([*causes_in_log(logs, changes), *host_power, *warnings]), None)
+
+
+# How Docker says that it could not put a volume in the place of a file. Up to at least 29.4, it
+# already copies the files of the image to a new volume while it makes the container. In front of
+# the place is then the folder of that container, and `merged` is a part of it for some storage.
+REFUSED_MOUNT = re.compile(
+    r'to rootfs at \\*"(?P<start>[^"\\]+)'
+    r"|source /.*?(?:overlay2|fuse-overlayfs)/[0-9a-f]{64}/merged(?P<merged>/.+?) is not directory"
+    r"|source /.*?/[0-9a-f]{64}(?P<copy>/.+?) is not directory"
+)
+
+
+def refused_mount(error: str, changes: list[Change], refused_by: Container[str]) -> Change | None:
+    """Return the mount that Docker could not make, if its error names the place of one.
+
+    We put a new volume there, and that is a folder. If the image has a file in that place, Docker
+    refuses to start the container. `refused_by` has the parts that it refused. Two parts can have
+    a mount in the same place, and a wrong name is worse than none.
+    """
+    if not (found := REFUSED_MOUNT.search(error)):
+        return None
+    place = found[found.lastgroup]
+    ends = (f", {place} starts empty", f" at {place} is replaced by a new empty one")
+    mounts = [c for c in changes if c.key == "volumes" and c.what.endswith(ends)]
+    return next((c for c in mounts if c.service in refused_by), None)
 
 
 def causes_in_log(logs: str, changes: list[Change]) -> list[Change]:

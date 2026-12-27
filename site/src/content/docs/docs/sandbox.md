@@ -12,10 +12,13 @@ unlatched never runs your compose file. It makes a new one, with only the parts 
 | `image` | Shown in the list before starting. An image from an IP address, this computer, or a private name in `/etc/hosts` (such as `localhost:5000/app` or a server on your network) is not downloaded automatically; run `docker pull` yourself first if you trust it. As with every `docker pull`, a registry can send Docker to another address to log in. If Docker can tell that you built the image yourself, unlatched says so, because your `.env` can be in it |
 | `ports` | Not published. You can only open the app on your own computer, on `127.0.0.1` |
 | Volumes | New and empty |
+| `restart` | Only used while the app starts, and at most 8 times. After that, a part that stops stays stopped, so the report can say so |
 | A small file next to the compose file, such as a config file | Mounted from a copy. You see which files first, with a reminder to check that they hold no passwords or keys |
-| Files that are often private, such as `.ssh`, `.git`, `.netrc` and `.docker/config.json`. In a home folder: every hidden file | Never copied. The app gets a new, empty volume there |
-| Any other folder or file of yours | A new, empty volume |
-| `.env`, `env_file` and similar files (`.envrc`, `.env-prod`, `.env_live`, `env`, also with capitals) | Not read and not copied |
+| Files that are often private, such as `.ssh`, `.git`, `.netrc` and `.docker/config.json`. In a home folder: every hidden file | Never copied. A file is left out, so the app has the one from its image, if there is one. A folder is new and empty |
+| Any other folder of yours | New and empty |
+| Any other file of yours, such as one that is too big or in another folder | Left out, so the app has the one from its image, if there is one |
+| The time zone of your computer (`/etc/localtime` and `/etc/timezone`) | Left out, so the app can use another time zone |
+| `.env`, `env_file` and similar files (`.envrc`, `.env-prod`, `.env_live`, `env`, also with capitals) | Not read and not copied. If your compose file mounts one, it is left out |
 | `docker.sock`, `privileged`, `cap_add`, `devices`, `security_opt` that turns protection off, host network, `ulimits` that let an app go before your other programs, and similar settings | Removed. The report mentions that the app asks for them |
 | Addresses of your real app, such as `APP_URL` | Replaced with the address of the sandbox |
 | The app's own address on your computer, such as `http://localhost:3000` | Only used by the automatic browser, inside the sandbox. Nothing opens on that port of your computer |
@@ -40,7 +43,7 @@ With [`--manual`](../options/#--manual), your own browser can still reach the in
 
 Every container also gets wide limits for memory, processes and logs, to limit what one container can use (an app with many parts can still use a lot). If your computer runs out of memory, Linux stops the sandbox first. Starting the containers stops after 15 minutes, and testing stops after one hour (time waiting for you in your own browser doesn't count).
 
-While waiting for the app to start, unlatched waits up to 45 seconds if the app answers with a `500` error (for example while a database is still starting) or with a start page that keeps reloading itself, and tells you while it waits.
+While waiting for the app to start, unlatched waits up to 45 seconds if the app answers with a `500` error (for example while a database is still starting), with a start page that keeps reloading itself, or with one that only has a message on it, such as "Starting, please wait". It tells you while it waits. If a part stops with an error and your compose file has `restart` for it, Docker starts it again, because some apps stop until their database is ready.
 
 ## What is removed afterwards
 
@@ -56,13 +59,15 @@ Containers are not a perfect wall. Use a virtual machine for an app that you don
 
 ## The app won't start
 
-Some apps can't work with these limits. unlatched then shows the last messages of the app and the most likely cause. These are the usual ones:
+Some apps can't work with these limits. unlatched then shows the last messages of the app, and the most likely cause if it can find one. These are the usual ones:
 
-**A value is missing.** Make a file with made-up values, and pass it with `--env-file test.env`. If a variable in the compose file has no value, unlatched lists it before starting and mentions it if the app fails to start.
+**A value is missing.** Make a file with made-up values, and pass it with `--env-file test.env`. If a variable in the compose file has no value, unlatched lists it before starting. It mentions it again if the app fails to start or only gives errors. The same goes for an `env_file`, because unlatched never reads that.
 
 **The app needs the internet**, for example to download something at the first start. That can't work in the sandbox, and there is no option to allow it.
 
 **The app needs power over your computer**, such as `docker.sock`. unlatched never gives that to an app.
+
+**Docker refuses a volume or a file.** That happens if the app has a file in a place where the sandbox puts an empty folder, for example because the file in your compose file doesn't exist on this computer. unlatched names the one that caused it. Make a copy of your compose file without that line, and test the copy. If Docker refuses something else, you see what it said.
 
 **The app needs files of yours.** Folders are empty in the sandbox. Small config files next to the compose file are copied, but not the ones that are often private. Is your compose file in your home folder? Then no hidden files are copied. Put the app in a folder of its own.
 

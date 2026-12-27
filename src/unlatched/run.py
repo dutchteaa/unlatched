@@ -7,7 +7,7 @@ import re
 import shlex
 import signal
 import time
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
@@ -15,7 +15,13 @@ from typing import Protocol
 from unlatched import automatic, sandbox
 from unlatched.addon import HTTPS_HEADER
 from unlatched.automatic import AutomaticBrowser, SetupCode, StrangerCheck, find_setup_code
-from unlatched.browser import CAPTCHA, MAX_PLACES, ONLY_ERRORS, VERIFY_EMAIL
+from unlatched.browser import (
+    CAPTCHA,
+    MAX_PLACES,
+    ONLY_ERRORS,
+    TOO_MANY_REQUESTS,
+    VERIFY_EMAIL,
+)
 from unlatched.classify import Result, Verdict
 from unlatched.compare import OldReport, compare
 from unlatched.compose import (
@@ -41,7 +47,16 @@ from unlatched.compose import (
     published_ports,
     untested_ports,
 )
-from unlatched.help import NAME, OWN_IMAGE, Facts, Private, help_text, image_name, without_details
+from unlatched.help import (
+    NAME,
+    OWN_IMAGE,
+    REPORT_HERE,
+    Facts,
+    Private,
+    help_text,
+    image_name,
+    without_details,
+)
 from unlatched.record import (
     AFTER_LOGOUT,
     BEFORE_LOGIN,
@@ -67,6 +82,9 @@ from unlatched.replay import (
     Replayer,
     TimeLimit,
     WellKnownCheck,
+    before_login,
+    browser_of,
+    by_a_visitor,
     check_after_logout,
     check_listings,
     check_logged_out,
@@ -123,6 +141,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         "run_dir": sandbox.run_dir(run_id),
         "test_env": parsed.test_env,
         "built": {**sandbox.own_images(parsed.project), **parsed.built},
+        "home": parsed.home,
     }
     preview = build_sandbox(parsed.project, **settings)
     if compose_file.is_symlink() or compose_file.absolute().parent.is_symlink():
@@ -161,7 +180,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
     finished = False
     try:
         sandbox.create_run_dir(run_id)
-        _get_ready(person, compose, options)
+        _get_ready(person, compose, options, parsed.empty_in_image)
         started = time.time()
         person.show("Checking that Docker can isolate the app...")
         sandbox.check_isolation(run_id)
@@ -169,8 +188,22 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
         try:
             sandbox.start(run_id, compose, built.copies)
             sandbox.wait_until_ready(run_id, f"http://{public}", entry[0], tell=person.show)
-        except SandboxError:
-            _explain_failure(person, run_id, built.changes, blank_variables=parsed.blank_variables)
+            # Before anyone looks at the app.
+            restarts = any("restart" in s for s in compose["services"].values())
+            if restarts and sandbox.stop_restarts(run_id):
+                sandbox.wait_until_ready(run_id, f"http://{public}", entry[0], tell=person.show)
+        except SandboxError as error:
+            # First, because a part that starts again can look different in a moment.
+            gave_up_on = sandbox.gave_up_on(run_id, built.compose["services"])
+            _explain_failure(
+                *(person, run_id, built.changes),
+                blank_variables=parsed.blank_variables,
+                has_values=bool(options.env_file),
+                error=str(error),
+                stopped=sandbox.crashed_services(run_id, entry[0], *gave_up_on),
+                gave_up_on=gave_up_on,
+                refused_by=sandbox.refused_services(run_id, str(error)),
+            )
             raise
         logins = [
             # The sandbox version also has the test values from --env-file.
@@ -383,6 +416,17 @@ class Recording:
     def __init__(self, run_id: str):
         self.file = sandbox.recording_file(run_id)
         self.phases: list[Phase] = []
+        self.visit: tuple[float, float, set[str], list[Exchange]] | None = None
+
+    def other_browser(
+        self, since: float, until: float, first: set[str], visitor: list[Exchange]
+    ) -> None:
+        """Leave out everything between these moments, and all that is not from `first` after it.
+
+        `first` are the names that the browser of the account sends. `visitor` has what another one
+        opened without a login.
+        """
+        self.visit = since, until, first, visitor
 
     def start(self, name: str, account: str | None = None) -> None:
         self.phases.append(Phase(name, account, time.time()))
@@ -391,7 +435,16 @@ class Recording:
         # Leave out what came before the first phase: a failed automatic try, for example.
         start = self.phases[0].started
         exchanges = [e for e in load_recording(self.file) if e.started >= start]
-        return split_by_phase(exchanges, self.phases)
+        if not self.visit:
+            return split_by_phase(exchanges, self.phases)
+        since, until, first, visitor = self.visit
+        exchanges = [
+            e
+            for e in exchanges
+            if e.started < since or (e.started >= until and browser_of(e) in first)
+        ]
+        visited = Phase(BEFORE_LOGIN, None, since)
+        return {**split_by_phase(exchanges, self.phases), visited: visitor}
 
     def current(self) -> list[Exchange]:
         return self.split()[self.phases[-1]]
@@ -466,6 +519,7 @@ class _Test:
             if limit.error and not logged_out.results:
                 raise limit.error
             listings = check_listings(replayer, recorded, canary=self.canary, names=visitor.names)
+            logged_out.results += listings.files
             well_known = check_well_known(replayer, recorded, self.parts.others)
             # Now and at the end, because some apps forget it after a few minutes.
             check_not_banned(replayer, logged_out)
@@ -593,9 +647,23 @@ class _Test:
         if new := [name for name in crashed if name not in self.explained]:
             self.person.show(f"\nCareful: {', '.join(new)} stopped with an error.")
             changes = [c for c in self.changes if c.service in new]
-            _explain_failure(self.person, self.run_id, changes, new, self.blank_variables)
+            has_values = bool(self.options.env_file)
+            _explain_failure(
+                *(self.person, self.run_id, changes, new, self.blank_variables, has_values)
+            )
             self.explained += new
         return crashed
+
+    def missing_values(self) -> str:
+        """Say which settings the app did not get, and how to give them. Empty if it got all."""
+        missing = []
+        if not self.options.env_file and any(c.key == "env_file" for c in self.changes):
+            missing.append("The app did not get the values of its env_file.")
+        if self.blank_variables:
+            missing.append(f"These variables have no value: {', '.join(self.blank_variables)}.")
+        if not missing:
+            return ""
+        return " ".join([*missing, "That can be the cause.", sandbox.HOW_TO_GIVE_VALUES])
 
     def get_in(self, stack: contextlib.ExitStack):
         """Get to the point where someone is logged in and has used the app."""
@@ -622,6 +690,8 @@ class _Test:
                 if self.has_stopped():  # then no login and no other browser can help
                     raise self.parts.replayer.limit.error from None
                 self.save_help(str(problem), browser, visitor.setup_code.code)
+                broken = str(problem) in (ONLY_ERRORS, NO_START)
+                missing = self.missing_values() if broken else ""
                 if not self.person.interactive:
                     advice = _cannot_enter_advice(
                         str(problem),
@@ -630,6 +700,7 @@ class _Test:
                     )
                     raise SandboxError(
                         f"The automatic browser could not get in: {problem}. Nothing was tested."
+                        + (f" {missing}" if missing else "")
                         + advice
                     ) from None
                 # An open page can keep sending requests, and those are not the user's.
@@ -637,7 +708,7 @@ class _Test:
                 if not sandbox.let_people_in(self.run_id, self.port):
                     raise SandboxError("The proxy of the sandbox stopped.") from None
                 _show_cannot_enter(
-                    self.person, problem, browser, has_login=bool(self.options.login)
+                    *(self.person, problem, browser, missing), has_login=bool(self.options.login)
                 )
                 self.recording.phases.clear()
                 setup_code = visitor.setup_code
@@ -647,6 +718,7 @@ class _Test:
         visitor = ByHand(
             *(self.person, self.recording, self.port, self.canary, way_out, setup_code),
             self.parts.replayer.limit,
+            self.parts.replayer,
         )
         visitor.use_the_app()
         return visitor
@@ -768,11 +840,13 @@ class ByBrowser:
         self.person.show("Saving test data and clicking around. This can take a few minutes...")
         self.recording.start(LOGGED_IN, "account 1")
         done = self.do("use")
-        self.uploads_failed = bool(done["failed_uploads"] and not done["uploads"])
+        unknown = done["dropped_upload"]
+        self.uploads_failed = bool(done["failed_uploads"] and not done["uploads"] and not unknown)
         self.pages_left = done["pages_left"]
         self.person.show(
             f"  opened {_count(done['pages'], 'page')}, sent {_count(done['made'], 'form')}, "
             f"uploaded {_count(done['uploads'], 'file')}"
+            + ("\n  also sent a file, but the app did not show if it took it" if unknown else "")
         )
 
     def follow_the_pages(self) -> bool:
@@ -869,8 +943,10 @@ class ByHand:
         way_out: str | None = None,
         setup_code: SetupCode = SetupCode(),  # noqa: B008
         limit: TimeLimit | None = None,
+        replayer: Replayer | None = None,
     ):
         self.limit = limit or TimeLimit()
+        self.replayer = replayer
         self.way_out = way_out
         self.setup_code = setup_code
         self.person = person
@@ -901,7 +977,8 @@ class ByHand:
         self.step(
             1,
             "Open the login page in a private window. Don't log in yet.\n"
-            "The private window keeps cookies from your other apps out of the sandbox.",
+            "The private window keeps cookies from your other apps out of the sandbox.\n"
+            "Or a new app can start with a setup. Open that, but don't fill it in yet.",
             "Press Enter when the login page is open. ",
         )
         first = self.recording.current()
@@ -922,6 +999,42 @@ class ByHand:
             "Stay logged in.",
             "Press Enter when you have seen everything you want to test. ",
         )
+        with self.limit.paused():
+            setup = self.person.ask(
+                "Did the app start with a setup, without a login page? (yes/no)", "no"
+            )
+        if setup.strip().lower().startswith("y"):
+            self.visit_login_page(url)
+
+    def visit_login_page(self, url: str) -> None:
+        """Let a visitor open the login page, because it did not exist before the setup."""
+        self.person.show(
+            "\nOne more step: open the login page as a visitor\n"
+            f"Open {url} in a private window of another browser,\n"
+            "such as Firefox if you use Chrome now. A new window of the same browser is not\n"
+            "enough, because it can share your login.\n"
+            "Don't log in there, and stay logged in here.\n"
+            "Without another browser, just press Enter. Then the report can ask you to look at\n"
+            "some pages that are open on purpose.\n"
+        )
+        since = time.time()
+        with self.limit.paused():
+            self.person.wait("Press Enter when the login page is open there. ")
+        recorded = self.recording.split()
+        before = before_login(recorded)
+        logged_in = self.recording.current()
+        seen = [e for e in logged_in if e.started >= since]
+        logged_in = [e for e in logged_in if e.started < since]
+        visitor = by_a_visitor(self.replayer, seen, before, logged_in) if self.replayer else []
+        first = {browser_of(e) for e in [*before, *logged_in]}
+        # If we saw no other one, it can be a new window of the first browser, without the login.
+        until = time.time() if visitor == [] else since
+        self.recording.other_browser(since, until, first, visitor or [])
+        if visitor is None:
+            self.person.show("\nThat browser has something of a login, or it was used for this app")
+            self.person.show("before. So we don't use this step.")
+        elif not visitor:
+            self.person.show("\nWe saw no other browser, so we don't use this step.")
 
     def log_out(self) -> str | None:
         self.step(3, "Log out in the browser.", "Press Enter when you are logged out. ")
@@ -1019,7 +1132,8 @@ def _choose_entry(person: Person, project: dict, options: Options) -> tuple[str,
         return candidates[0]
     names = ", ".join(f"{name} on port {port}" for name, port in candidates)
     unclear = ComposeError(
-        "Can't tell which part of the app to open. Choose it with --service and --port."
+        "Can't tell which part of the app to open. Choose it with --service and --port. That is "
+        "the port inside the container, and not the one that you type in your browser."
         + (f" Found: {names}." if names else "")
     )
     if not person.interactive:
@@ -1042,7 +1156,12 @@ def _choose_entry(person: Person, project: dict, options: Options) -> tuple[str,
     return candidates[int(answer) - 1]
 
 
-def _get_ready(person: Person, compose: dict, options: Options) -> None:
+def _get_ready(
+    person: Person,
+    compose: dict,
+    options: Options,
+    empty_in_image: dict[str, list[str]] | None = None,  # see Parsed
+) -> None:
     images = [service["image"] for service in compose["services"].values()]
     if not options.manual:
         images.append(automatic.IMAGE)
@@ -1055,7 +1174,16 @@ def _get_ready(person: Person, compose: dict, options: Options) -> None:
         else:
             person.show(message)
 
-    sandbox.pull_images(images, tell=tell)
+    try:
+        sandbox.pull_images(images, tell=tell)
+    except sandbox.DownloadError as error:
+        if not (names := (empty_in_image or {}).get(error.image)):
+            raise
+        has = "has" if len(names) == 1 else "have"
+        raise SandboxError(
+            f"Could not download the image {error.image}. In your compose file, "
+            f"{' and '.join(names)} {has} no value there. {sandbox.HOW_TO_GIVE_VALUES}"
+        ) from None
     if not options.manual:
         automatic.download_packages()
 
@@ -1082,6 +1210,8 @@ NO_LOGIN = "found no login or sign-up page"
 NEED_CODE = "found no login page, but a field for a secret or code that we don't have"
 NO_START = "the start page did not open"
 BAD_LOGIN = "the app did not accept this --user and --password"
+FAILED = "the automatic browser failed"
+STOPPED = "the automatic browser stopped"
 
 # Reason -> (non-interactive advice, interactive lines before manual takeover).
 LOGIN_ADVICE: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -1100,6 +1230,15 @@ LOGIN_ADVICE: dict[str, tuple[str, tuple[str, ...]]] = {
         " Try again, or use --manual if the app needs more time to start.",
         ("The app may still be starting. Try it in your own browser below, or Ctrl+C.",),
     ),
+    # A new run starts with an empty app, so waiting only helps for the one that still runs.
+    TOO_MANY_REQUESTS: (
+        " Many apps have a setting for this limit. Make it higher for the test, or use --manual to "
+        "open the app in your own browser, a bit slower.",
+        (
+            "Many apps have a setting for this limit. If you want to make it higher for the test,",
+            "press Ctrl+C. Or do it yourself, in your own browser. Wait a few minutes first.",
+        ),
+    ),
     NO_LOGIN: (
         " Use --manual to open it in your own browser.",
         ("Please open it yourself, in your own browser.",),
@@ -1117,10 +1256,28 @@ LOGIN_ADVICE: dict[str, tuple[str, tuple[str, ...]]] = {
         ("Please do it yourself, in your own browser, or Ctrl+C and check --user.",),
     ),
 }
+# The same for our own problems. A login has nothing to do with those.
+OUR_PROBLEMS = {
+    FAILED: (
+        f" That is a mistake in unlatched, not in your login. Please report it with {NAME}, at "
+        f"{REPORT_HERE}. You can still use --manual.",
+        (
+            f"That is a mistake in unlatched, not in your login. Please report it with {NAME}, at",
+            f"{REPORT_HERE}.",
+            "You can still go on yourself, in your own browser below.",
+        ),
+    ),
+    STOPPED: (
+        " Try again, or use --manual to do it in your own browser.",
+        ("Please do it yourself, in your own browser, or Ctrl+C and try again.",),
+    ),
+}
 DEFAULT_ADVICE = (
-    " Pass a login with --user and --password, or use --manual.",
+    " The first login of an app is often in its documentation. Pass it with --user and --password, "
+    "or use --manual.",
     (
-        "If you know a login, press Ctrl+C and run again with --user and --password.",
+        "The first login of an app is often in its documentation. If you know one, press Ctrl+C",
+        "and run again with --user and --password.",
         "Or do it yourself, in your own browser below.",
     ),
 )
@@ -1130,8 +1287,8 @@ def _advice_for(why: str, *, other_port: bool = False, has_login: bool = False):
     """Look up both non-interactive and interactive advice from one table."""
     if other_port:
         return "", ()
-    for reason, advice in LOGIN_ADVICE.items():
-        if why == reason or why.startswith(f"{reason}."):
+    for reason, advice in (LOGIN_ADVICE | OUR_PROBLEMS).items():
+        if why == reason or why.startswith((f"{reason}.", f"{reason},", f"{reason}:")):
             return advice
     return LOGIN_ADVICE[BAD_LOGIN] if has_login else DEFAULT_ADVICE
 
@@ -1141,11 +1298,18 @@ def _cannot_enter_advice(why: str, *, other_port: bool, has_login: bool) -> str:
 
 
 def _show_cannot_enter(
-    person: Person, problem: CannotEnter, browser: AutomaticBrowser, *, has_login: bool
+    person: Person,
+    problem: CannotEnter,
+    browser: AutomaticBrowser,
+    missing: str = "",
+    *,
+    has_login: bool,
 ) -> None:
     """Explain why the browser stopped and what to do next, before manual takeover."""
     why = str(problem)
     person.show(f"\nThe automatic browser could not get in: {why}.")
+    if missing:
+        person.show(missing)
     for line in _advice_for(why, other_port=problem.other_port, has_login=has_login)[1]:
         person.show(line)
     if _sent_sign_up(getattr(browser, "steps", ())):
@@ -1163,9 +1327,27 @@ def _explain_failure(
     changes: list[Change],
     only: list[str] | None = None,
     blank_variables: Iterable[str] = (),
+    has_values: bool = False,  # the user gave test values
+    error: str = "",  # what Docker said
+    stopped: Iterable[str] = (),  # the parts that stopped, if we know that
+    gave_up_on: Iterable[str] = (),  # the ones of those that another part waited for
+    refused_by: Container[str] = (),  # the parts that Docker could not start
 ) -> None:
+    if has_values:  # so these are not missing, whatever the log says
+        changes = [c for c in changes if c.key != "env_file"]
     logs = sandbox.app_logs(run_id, only=only)
     person.show(f"\nThe last messages from the app:\n{logs}")
+    fits, cause = sandbox.causes_in_log(logs, changes), sandbox.likely_cause(logs, changes)
+    refused = re.findall(r"Error response from daemon: (.+)", error)
+    if stopped := only or list(stopped):
+        # Another part can have a harmless "not found" in its log. And if this log doesn't say what
+        # is wrong, only the power that we took away is still a good guess.
+        logs = sandbox.app_logs(run_id, only=stopped)
+        own = [c for c in changes if c.service in stopped]
+        fits = sandbox.causes_in_log(logs, own)
+        cause = next(iter([*fits, *(c for c in own if c.host_power)]), None)
+    elif refused:
+        cause = next(iter(fits), None)  # that part never ran, so the first change is no hint
     blank = list(blank_variables)
     # Names such as DEBUG and HOST are normal words in a log, so the line has to say what is wrong.
     wrong = re.compile(
@@ -1175,18 +1357,38 @@ def _explain_failure(
     # Match whole variable names only, so `PORT` does not match `IMPORT` or `DB` match `DBG`. And
     # `[DEBUG]` is the kind of message.
     named = [n for n in blank if re.search(rf"(?<!\[)\b{re.escape(n)}\b", "\n".join(lines))]
-    if named and not sandbox.causes_in_log(logs, changes):
+    env_file = next((c for c in changes if c.key == "env_file"), None)
+    if gave_up_on:
+        names = ", ".join(gave_up_on)
+        person.show(f"\nService `{names}` stopped. Another part only starts if that one")
+        person.show("is healthy, so Docker gave up.")
+    if mount := sandbox.refused_mount(error, changes, refused_by):
+        person.show(f"\nLikely cause: {mount.service}  {mount.key}: {mount.what}")
+        person.show("The app has a file there, and Docker can't put our empty folder in its place.")
+        person.show("Try it with a copy of your compose file without this mount.")
+        return
+    if refused:
+        person.show(f"\nDocker refused to start it: {one_line(refused[-1])}")
+    if named and not fits:
         person.show(
             f"\nLikely cause: variables without a value ({', '.join(named)}). "
             "Pass test values with --env-file."
         )
-    elif cause := sandbox.likely_cause(logs, changes):
+    elif cause:
         person.show(f"\nLikely cause: {cause.service}  {cause.key}: {cause.what}")
-    elif blank:
-        person.show(
-            f"\nThese variables have no value: {', '.join(blank)}. "
-            "If the app needs them, pass test values with --env-file."
-        )
+        if env_file:
+            also = "" if cause.key == "env_file" else " also"
+            person.show(f"The app{also} did not get the values of its env_file.")
+            person.show(sandbox.HOW_TO_GIVE_VALUES)
+    else:
+        if blank:
+            person.show(
+                f"\nThese variables have no value: {', '.join(blank)}. "
+                "If the app needs them, pass test values with --env-file."
+            )
+        if env_file:
+            person.show("\nThe app did not get the values of its env_file.")
+            person.show(sandbox.HOW_TO_GIVE_VALUES)
 
 
 def _show_tunnel(person: Person, port: int) -> None:

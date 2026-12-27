@@ -22,10 +22,12 @@ from unlatched.addon import ANSWER_HEADER, REPLAY_HEADER, request_value
 from unlatched.classify import Answer, Verdict
 from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange, NotOurNotes, Phase
 from unlatched.replay import (
+    ONLY_A_PART,
     PROXY_STOPPED,
     Replayer,
     Session,
     TimeLimit,
+    by_a_visitor,
     check_after_logout,
     check_listings,
     check_logged_out,
@@ -150,6 +152,133 @@ def check(web, logged_in, before=(), **options):
 
 def verdicts(report):
     return {r.path: r.verdict for r in report.results}
+
+
+def test_we_know_which_protected_pages_are_the_same_for_everyone(web):
+    # Many apps give everyone the same frame on every address, and fill it with a script.
+    count = iter(range(1000))
+    web.default = lambda request: f"<title>app</title><script nonce=n{next(count)}></script>"
+    web.pages = {
+        "/closed": private("mine"),
+        # Without a login, this one is the frame too, but with a login there is something in it.
+        "/rendered": lambda r: "mine" if r.headers.get("Cookie") else web.default(r),
+        "/moved": (302, {"Location": "/home"}, ""),
+    }
+    pages = ("/home", "/notes/7", *web.pages)
+    found = {r.path: r for r in check(web, [get(path, COOKIE) for path in pages]).results}
+    assert {r.verdict for r in found.values()} == {Verdict.PROTECTED}
+    assert {p for p, r in found.items() if r.for_everyone} == {"/home", "/notes/7"}
+
+
+def test_the_report_knows_which_pages_are_pictures_or_do_not_have_our_text(web):
+    png = {"Content-Type": "Image/PNG"}
+    web.pages = {
+        "/open": "a dashboard",
+        "/logo": (200, png, b"\x89PNG"),
+        "/leak": CANARY,
+        "/picture": (200, png, b"\x89PNG" + CANARY.encode()),
+        "/packed": (200, {"Content-Encoding": "gzip, gzip"}, b"\x01"),
+        "/long": "a" * 10_000_001,
+        "/closed": private("mine"),
+    }
+    found = {r.path: r for r in check(web, [get(path, COOKIE) for path in web.pages]).results}
+    assert {p for p, r in found.items() if r.picture} == {"/logo", "/picture"}
+    reviews = {p for p, r in found.items() if r.verdict == Verdict.REVIEW}
+    assert reviews == {"/open", "/logo", "/packed", "/long"}
+    # We can't look inside the packed one, and we only read the start of the long one.
+    assert {p for p in reviews if found[p].without_text} == {"/open", "/logo"}
+    assert not found["/leak"].without_text and not found["/picture"].without_text
+
+
+# --- A visitor in another browser, after a setup ----------------------------
+
+LOGGED_IN_THERE = ("Authorization", 'App Client="Web", Version="10.11.5", Token="5e55ion5e55ion"')
+VISITOR = ("Authorization", 'App Client="Web", Version="10.11.5"')
+# What every browser sends by itself, also with other values.
+USUAL = [("Content-Type", "application/json"), ("Cache-Control", "no-cache")]
+FIREFOX = ("User-Agent", "Firefox")
+CHROME = ("User-Agent", "Chrome")
+
+
+def visits(web, *seen):
+    """Tell which of these count as a visitor. The first browser is Chrome."""
+    web.pages |= {"/login": "log in", "/api/methods": "[]", "/api/me": private("me")}
+    kept = "Cookie", "connect.sid=k3pt-s3ssion"
+    before = [get("/setup", CHROME, VISITOR, kept, started=1.0)]
+    cookies = {"response_headers": [("Set-Cookie", "the_session=n3w-s3ssion; Path=/")]}
+    logged_in = [
+        get("/api/me", CHROME, LOGGED_IN_THERE, ("Cookie", "session=0ld-s3ssion; theme=dark")),
+        get("/api/me", CHROME, kept),
+        get("/", CHROME, ("X-Key", "k3y-of-the-app"), *USUAL, **cookies),
+    ]
+    replayer = Replayer(web.url, SECRET, pause=0)
+    found = by_a_visitor(replayer, list(seen), before, logged_in)
+    return found if found is None else [e.path for e in found]
+
+
+def test_a_visitor_in_another_browser_is_believed(web):
+    seen = [
+        get("/login", FIREFOX),
+        get("/api/methods", FIREFOX, VISITOR, ("Cookie", "theme=dark; the_session=of-a-visitor")),
+        get("/api/me", FIREFOX, ("Accept", "application/json"), USUAL[1], status=401),
+    ]
+    assert visits(web, *seen) == ["/login", "/api/methods", "/api/me"]
+    assert visits(web) == []
+
+
+def test_the_first_browser_never_counts_as_a_visitor(web):
+    # All private windows of a browser share their cookies. And its open page can ask for more.
+    news = get("/api/me", CHROME, LOGGED_IN_THERE)
+    assert visits(web, get("/login", CHROME)) == []
+    assert visits(web, news, get("/login", FIREFOX), news) == ["/login"]
+    assert visits(web, get("/login")) == []  # we don't know which browser this is
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        LOGGED_IN_THERE,
+        ("Cookie", "session=0ld-s3ssion"),
+        ("Cookie", "a=b; session=n3w-s3ssion"),  # only in an answer until now
+        ("X-Key", "k3y-of-the-app"),
+        ("X-Other", "5e55ion5e55ion"),
+        ("Cookie", "connect.sid=k3pt-s3ssion"),  # some apps keep the one from before the login
+    ],
+)
+def test_nothing_counts_if_one_request_has_something_of_the_session(web, header):
+    login = get("/login", FIREFOX)
+    assert visits(web, login, get("/api/methods", FIREFOX, header)) is None
+    secret = header[1].strip('"')[-14:]
+    assert visits(web, login, get(f"/api/methods?a={secret}", FIREFOX)) is None
+
+
+def test_an_address_with_a_credential_in_it_is_not_from_a_visitor(web):
+    web.pages["/api/methods?api_key=short"] = "[]"
+    seen = get("/login", FIREFOX), get("/api/methods?api_key=short", FIREFOX)
+    assert visits(web, *seen) is None
+
+
+def test_a_browser_that_was_used_before_is_no_visitor(web):
+    # A session can change all the time, so we may not know this one.
+    assert visits(web, get("/login", FIREFOX, ("Cookie", "session=another-one"))) is None
+
+
+def test_someone_who_logs_in_after_all_is_no_visitor(web):
+    # With a new session that we never saw. But what opens for them doesn't open for us.
+    me = get("/api/me", FIREFOX, ("Cookie", "session=another-one"))
+    assert visits(web, get("/login", FIREFOX), me) is None
+    # What it opened until then was still as a visitor.
+    log_in = Exchange(started=12.0, method="POST", path="/login", request_headers=[FIREFOX])
+    assert visits(web, get("/login", FIREFOX), log_in, me) == ["/login"]
+    assert visits(web, log_in) is None
+    live = get("/live", FIREFOX, status=101)  # some apps do the whole login over this
+    assert visits(web, get("/login", FIREFOX), live, me) == ["/login"]
+    web.pages["/api/busy"] = 503, {}, ""
+    assert visits(web, get("/login", FIREFOX), get("/api/busy", FIREFOX)) is None
+    # Never ask for a logout link, and not again for what was open before the setup.
+    web.seen.clear()
+    assert visits(web, get("/setup", FIREFOX), get("/logout", FIREFOX)) is None
+    assert web.seen == []
 
 
 # --- The address of the app itself ------------------------------------------
@@ -643,6 +772,248 @@ def test_an_error_page_that_repeats_the_canary_is_not_a_leak(web):
     web.default = missing
     report = check(web, [get(f"/files/{CANARY}.txt", COOKIE)])
     assert verdicts(report) == {f"/files/{CANARY}.txt": Verdict.PROTECTED}
+
+
+# --- A page that needs more than a login -------------------------------------
+
+PART = "/tags?_part=abc"
+FRAME = 200, {"Content-Type": "text/x-component"}, "0: the frame of a page, without any data"
+HERE = ("Next-Url", "/dashboard")  # where the browser was when it asked for a part of a page
+
+
+def needs(name, page, otherwise=(307, {"Location": "/tags?_part=other"}, "")):
+    """A part of a page that the app only gives with this header, with or without a login."""
+
+    def app(request):
+        found = page if request.headers.get(name) else otherwise
+        return found(request) if callable(found) else found
+
+    return app
+
+
+def parts_of(web, page, *headers, path=PART):
+    web.pages |= {"/dashboard": "<script src=app.js>", path: page}
+    before = [get("/", ("Next-Url", "/signin"), started=1.0)]
+    return check(web, [get("/dashboard", COOKIE), get(path, COOKIE, *headers)], before)
+
+
+@pytest.mark.parametrize("here", ["/dashboard", "http://localhost:3000/dashboard"])
+def test_a_part_of_a_page_that_everyone_gets_is_not_called_protected(web, here):
+    report = parts_of(web, needs("Next-Url", FRAME), ("Next-Url", here))
+    assert verdicts(report)[PART] == Verdict.SKIPPED
+    assert [r.reason for r in report.results if r.path == PART] == [ONLY_A_PART]
+    assert PART not in [page.path for page in [*report.private, *report.protected]]
+
+
+def test_an_open_part_of_a_page_with_our_text_is_a_leak(web):
+    report = parts_of(web, needs("Next-Url", f"0: my notes {CANARY}"), HERE)
+    [found] = [r for r in report.results if r.path == PART]
+    assert found.verdict == Verdict.CONFIRMED
+    # Without this header, nobody can see it again.
+    assert "Next-Url: /dashboard" in found.reason
+
+
+def test_the_header_in_a_reason_is_what_we_sent(web):
+    here = "/my%20notes?tag=a%26b"
+    web.pages[here] = "x"
+    web.pages[PART] = needs("Next-Url", f"0: my notes {CANARY}")
+    report = check(web, [get(here, COOKIE), get(PART, COOKIE, ("Next-Url", here))])
+    [found] = [r for r in report.results if r.path == PART]
+    assert found.reason.endswith(f"Next-Url: {here}")
+    assert found.needs == (("Next-Url", here),)
+
+
+def test_a_page_that_is_just_open_needs_no_header(web):
+    report = parts_of(web, f"0: my notes {CANARY}", HERE)
+    [found] = [r for r in report.results if r.path == PART]
+    assert (found.verdict, found.needs) == (Verdict.CONFIRMED, ())
+
+
+def test_a_part_of_a_page_that_needs_the_login_is_protected(web):
+    report = parts_of(web, needs("Next-Url", private("0: my notes")), HERE)
+    assert verdicts(report)[PART] == Verdict.PROTECTED
+    # The other checks have to send this header too, or they only test if it is there.
+    assert HERE in next(page for page in report.protected if page.path == PART).headers
+
+
+def test_an_open_answer_that_does_not_need_the_header_stays_a_review(web):
+    report = parts_of(web, "all settings", HERE)
+    assert verdicts(report)[PART] == Verdict.REVIEW
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        ("X-Access", "0123456789abcdef"),
+        ("X-Access", "/unknown/0123456789abcdef"),
+        ("X-Access", "/dashboard?token=0123456789abcdef"),
+        ("X-Access", "/s/s3ss10n-0f-al1ce"),
+        ("X-Auth-Token", "/dashboard"),
+        ("X-Access", "https://example.com/dashboard"),
+    ],
+)
+def test_a_header_that_can_be_a_login_is_never_sent_without_one(web, header):
+    secret = "/s/s3ss10n-0f-al1ce"
+    web.pages |= {"/dashboard": "x", secret: "x"}
+    web.pages[PART] = needs(header[0], "0: mine", (401, {}, ""))
+    session = "Cookie", "session=s3ss10n-0f-al1ce"
+    pages = [get(path, session) for path in ("/dashboard", "/dashboard?token=1", secret)]
+    report = check(web, [*pages, get(PART, session, header)])
+    assert verdicts(report)[PART] == Verdict.PROTECTED
+    without = [headers for _, headers in web.seen if "cookie" not in headers]
+    assert without and not [h for h in without if header[0].lower() in h]
+
+
+def test_a_redirect_to_the_same_page_says_nothing_if_we_left_out_a_header(web):
+    tree = "X-Tree", "[dashboard,[tags]]"  # we don't know what this is, so we never send it
+    report = parts_of(web, needs("X-Tree", FRAME), tree)
+    assert verdicts(report)[PART] == Verdict.SKIPPED
+    # With a login that is not in a cookie, this is just what a visitor gets.
+    report = parts_of(web, needs("X-Auth-Token", FRAME), ("X-Auth-Token", "0123456789abcdef"))
+    assert verdicts(report)[PART] == Verdict.PROTECTED
+
+
+def test_a_redirect_to_the_same_page_is_protected_if_only_the_login_is_missing(web):
+    page = needs("Cookie", "mine", (302, {"Location": "?login=1"}, ""))
+    assert verdicts(parts_of(web, page))[PART] == Verdict.PROTECTED
+    # We left out another header too, but with only the login it works.
+    assert verdicts(parts_of(web, page, ("X-Tree", "[b]")))[PART] == Verdict.PROTECTED
+
+
+# --- An error page with the name of our project on it -------------------------
+
+SETTINGS = f"/me/{CANARY}/settings"
+SAYS_NO = [401, 403, 404, 410]
+
+
+def project(answer, other=None):
+    """Settings that only we can open. A stranger gets `answer`, and `other` for another name."""
+
+    def app(request):
+        if "Cookie" in request.headers:
+            return f"settings of {CANARY}"
+        real = f"/{CANARY}" in request.path or not other
+        return answer if real else other
+
+    return app
+
+
+@pytest.mark.parametrize("status", SAYS_NO)
+def test_an_error_page_with_the_name_from_the_address_is_not_a_leak(web, status):
+    # The name is only there if the project exists, so a made-up name gets another page.
+    named = status, {}, f"<h1>me / {CANARY}</h1><p>No such page</p>"
+    web.default = project(named, other=(status, {}, "<p>No such page</p>"))
+    assert verdicts(check(web, [get(SETTINGS, COOKIE)])) == {SETTINGS: Verdict.PROTECTED}
+
+
+@pytest.mark.parametrize("status", SAYS_NO)
+@pytest.mark.parametrize(
+    ("path", "headers", "body"),
+    [
+        ("/me/7/settings", {}, f"<h1>me / {CANARY}</h1><p>No such page</p>"),
+        (SETTINGS, {}, f"settings of {CANARY}"),
+        (SETTINGS, {"Content-Disposition": "attachment"}, f"all my notes: {CANARY}"),
+    ],
+    ids=["not in the address", "the page itself", "a download"],
+)
+def test_our_text_on_an_error_page_can_still_be_a_leak(web, path, headers, body, status):
+    web.pages[path] = project((status, headers, body))
+    assert verdicts(check(web, [get(path, COOKIE)])) == {path: Verdict.CONFIRMED}
+
+
+def test_a_broken_page_with_our_text_is_still_a_leak(web):
+    web.pages[SETTINGS] = project((500, {}, f"error while reading {CANARY}"))
+    assert verdicts(check(web, [get(SETTINGS, COOKIE)])) == {SETTINGS: Verdict.CONFIRMED}
+
+
+def test_an_error_page_that_shows_our_text_for_every_name_is_a_leak(web):
+    # Such as a list of the newest notes below "not found". Nobody repeated a name here.
+    listed = project((404, {}, f"<p>No such page</p><li>{CANARY}</li>"))
+    web.default = lambda r: listed(r) if r.path.startswith("/me/") else (404, {}, "")
+    assert verdicts(check(web, [get(SETTINGS, COOKIE)])) == {SETTINGS: Verdict.CONFIRMED}
+
+
+# --- A file that is open under every name ------------------------------------
+
+EVERY_NAME = f"/files/12/{CANARY}.txt"
+
+
+def every_name(file, other=(404, {}, "no such page")):
+    """An app that finds a file by its number, and never looks at the name behind it."""
+    return lambda request: file if request.path.startswith("/files/12/") else other
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        (200, {"Content-Type": "text/plain"}, f"my private notes {CANARY}"),
+        (200, {"Content-Type": "image/png"}, b"\x89PNG\0" + CANARY.encode()),
+        (200, {"Content-Disposition": f'attachment; filename="{CANARY}.txt"'}, "my notes"),
+    ],
+    ids=["text", "picture", "name of the download"],
+)
+def test_a_file_that_is_open_under_every_name_is_a_leak(web, file):
+    # We never sent our real name in the other requests, so the app didn't just repeat it.
+    web.default = every_name(file)
+    assert verdicts(check(web, [get(EVERY_NAME, COOKIE)])) == {EVERY_NAME: Verdict.CONFIRMED}
+
+
+def test_a_file_that_is_only_open_with_a_login_is_protected_under_every_name(web):
+    web.default = private(f"my private notes {CANARY}")
+    assert verdicts(check(web, [get(EVERY_NAME, COOKIE)])) == {EVERY_NAME: Verdict.PROTECTED}
+
+
+def site(text, status=200):
+    """A page of a site that got our test text as its name during the setup."""
+    return status, {"Content-Type": "text/html"}, f"<title>{CANARY}</title><p>{text}</p>"
+
+
+HTML = {"response_headers": [("Content-Type", "text/html")], "started": 1.0}
+
+
+@pytest.mark.parametrize("login_page", ["/", "/login"])
+@pytest.mark.parametrize(
+    "stranger",
+    [site("Log in"), site("Page not found", 404), site("Not in this folder", 404)],
+    ids=["login page", "missing page", "another missing page"],
+)
+def test_our_text_as_the_name_of_the_site_is_not_a_leak(web, stranger, login_page):
+    inside = private(f"my notes {CANARY}")
+
+    def app(request):
+        if "Cookie" in request.headers:
+            return inside(request)
+        in_folder = request.path.startswith("/files/")
+        return stranger if in_folder else site("Page not found", 404)
+
+    web.pages[login_page] = site("Log in")
+    web.default = app
+    report = check(web, [get(EVERY_NAME, COOKIE)], before=[get(login_page, **HTML)])
+    assert verdicts(report) == {EVERY_NAME: Verdict.PROTECTED}
+
+
+def test_an_app_that_shows_the_name_of_the_site_everywhere_is_not_a_leak(web):
+    web.default = site("Loading...")
+    report = check(web, [get(EVERY_NAME, COOKIE)], before=[get("/", **HTML)])
+    assert verdicts(report) == {EVERY_NAME: Verdict.PROTECTED}
+
+
+def test_a_start_page_that_lists_our_notes_does_not_hide_an_open_file(web):
+    # That page is a leak too, so our text on it is not just the name of the site.
+    web.pages = {"/": site("New: my notes"), "/login": "<p>Log in</p>"}
+    web.default = every_name((200, {}, f"my private notes {CANARY}"))
+    before = [get(path, **HTML) for path in web.pages]
+    report = check(web, [get(EVERY_NAME, COOKIE)], before=before)
+    assert verdicts(report) == {EVERY_NAME: Verdict.CONFIRMED}
+
+
+def test_an_open_file_is_never_called_protected_if_our_text_is_everywhere(web):
+    # Here our text proves nothing, but a visitor still gets the same file as someone with a login.
+    file = 200, {"Content-Type": "text/plain"}, f"my private notes {CANARY}"
+    web.default = every_name(file, other=site("Page not found", 404))
+    web.pages["/"] = site("Log in")
+    report = check(web, [get(EVERY_NAME, COOKIE)], before=[get("/", **HTML)])
+    assert verdicts(report) == {EVERY_NAME: Verdict.REVIEW}
 
 
 @pytest.mark.parametrize(
@@ -1173,6 +1544,40 @@ def test_a_folder_page_with_our_file_is_not_always_a_list(web):
     # This only repeats the address.
     web.default = lambda request: f"no page {request.path}"
     assert folders(web, f"/thumbs/{CANARY}.png/small.png") == {}
+
+
+FILE_ANSWERS = [
+    ({"Content-Type": "text/plain"}, CANARY),
+    ({"Content-Type": "text/plain", "Content-Disposition": f"inline; filename={CANARY}.txt"}, "x"),
+    ({"Content-Type": "image/png"}, f"\x89PNG {CANARY}.txt"),
+    ({"Content-Disposition": "attachment"}, f"a packed folder with {CANARY}.txt"),
+]
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"), FILE_ANSWERS, ids=["text", "name of the file", "picture", "download"]
+)
+def test_an_address_that_sends_one_file_is_not_a_list(web, headers, body):
+    # This app never looks at the name in the address, so without a name it sends the same file.
+    web.pages["/media/7/"] = 200, headers, body
+    assert folders(web, f"/media/7/{CANARY}.txt") == {}
+
+
+@pytest.mark.parametrize(("headers", "body"), FILE_ANSWERS[1:])
+def test_a_file_without_its_name_in_the_address_is_a_leak_of_its_own(web, headers, body):
+    # Its full address can ask for a login, and then check 1 doesn't find this.
+    web.pages["/media/7/"] = 200, headers, body
+    recorded = {BEFORE: [], ALICE: [get(f"/media/7/{CANARY}.txt", COOKIE)]}
+    found = check_listings(Replayer(web.url, SECRET, pause=0), recorded, canary=CANARY)
+    assert [(r.path, r.verdict) for r in found.files] == [("/media/7/", Verdict.CONFIRMED)]
+    assert (found.results, found.closed) == ([], ["/media/"])  # and the folder above it is fine
+
+
+def test_a_list_can_have_a_file_name_of_its_own(web):
+    # Some frameworks do this with every answer in JSON.
+    headers = {"Content-Type": "application/json", "Content-Disposition": "inline;filename=f.txt"}
+    web.pages["/media/7/"] = 200, headers, f'["a.txt", "{CANARY}.txt"]'
+    assert folders(web, f"/media/7/{CANARY}.txt") == {"/media/7/": Verdict.CONFIRMED}
 
 
 def test_any_other_listing_needs_review(web):

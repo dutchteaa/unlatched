@@ -11,6 +11,14 @@ unlatched only repeats requests that read, not requests that save or delete, suc
 
 Some apps use `POST` for almost everything. The report then warns you that only a small part of the app was tested.
 
+## Pages that come in parts
+
+Some apps send only a part of a page if the browser asks for it with a special header. If a visitor gets the same part, and our test text is not in it, unlatched can't tell if there is something private in it. It skips those parts, and the report shows how many there were.
+
+## Error pages with a name on them
+
+A page such as "not found" or "no access" can have the name of your project on it. unlatched doesn't call that a leak if the name is also in the address. If such a page shows more than the name, unlatched can miss that.
+
 ## Live connections
 
 Such as WebSockets, which chat apps and live dashboards use. If the app uses them and unlatched found at most 2 private pages, the report warns you that maybe only a small part was tested.
@@ -23,7 +31,7 @@ It can only recognise pages with the test text in them. It also doesn't test if 
 
 ## Pages it didn't open
 
-The browser clicks around, but it can miss a page. It also never clicks on anything that looks like delete. If an important part of the app is missing, use the app yourself with [`--manual`](../options/#--manual).
+The browser clicks around, but it can miss a page. It opens at most four pages that only differ in a number or a code, and about 60 pages in total. In a big app, it starts with the main parts, so it can miss a page with settings. It also never clicks on anything that looks like delete. But a few apps hide the words of a button from every program, and then unlatched can't see what it does. That button is still in the sandbox, so it can't delete anything of yours. If an important part of the app is missing, use the app yourself with [`--manual`](../options/#--manual).
 
 There is one exception. unlatched also asks for 13 addresses that scanners try on every new server, because no page links to them: `/.git/config`, `/.git/HEAD`, `/.env`, `/metrics`, `/debug/vars`, `/server-status`, `/actuator`, `/actuator/env`, `/debug/pprof/`, `/phpinfo.php`, `/openapi.json`, `/swagger.json` and `/api-docs`. You can't add your own. It asks for them on the other web ports in the compose file too.
 
@@ -55,7 +63,7 @@ With [`--manual`](../options/#--manual), if you take over from the automatic bro
 
 ## Weak passwords
 
-unlatched only tries a few logins that many apps start with, such as `admin / admin`. It doesn't guess passwords.
+unlatched only tries a few logins that many apps start with, such as `admin / admin`. It doesn't guess passwords. If the app doesn't show that it looked at a login, the report says "not tested".
 
 ## Login by header
 

@@ -14,6 +14,7 @@ from unlatched.compare import is_made_up
 from unlatched.compose import one_line
 
 NAME = "unlatched-help.md"
+REPORT_HERE = "https://github.com/dutchteaa/unlatched/issues/new?template=bug.yml"
 OWN_IMAGE = "an image of your own"
 MAX_LINES = 80
 FIRST, LAST = 15, 40  # steps that we keep of a long story
@@ -221,7 +222,7 @@ def help_text(facts: Facts, reason: str, steps: list[dict], private: Private) ->
         f"The browser could not get in: {reason}",
         "",
         "What the browser did:",
-        *_shorten([_line(step, private) for step in steps]),
+        *_shorten([(_line(step, private), _is_about_a_form(step)) for step in steps]),
     ]
     block = "\n".join(lines)
     # Longer than any row of backticks in the text, so the app can't close our block.
@@ -229,20 +230,41 @@ def help_text(facts: Facts, reason: str, steps: list[dict], private: Private) ->
     return (
         "# unlatched could not get into an app\n\n"
         "Read this before you share it (for example at "
-        "https://github.com/dutchteaa/unlatched/issues/new?template=bug.yml). "
+        f"{REPORT_HERE}). "
         "We left out passwords, settings and addresses, but only you know what else is private.\n\n"
         f"{fence}text\n{block}\n{fence}\n"
     )
 
 
-def _shorten(lines: list[str]) -> list[str]:
-    grouped = [(line, len(list(same))) for line, same in groupby(lines)]
-    lines = [line + (f" ({count} times)" if count > 1 else "") for line, count in grouped]
-    lines = [f"  {number}. {line}" for number, line in enumerate(lines, 1)]
-    left_out = len(lines) - FIRST - LAST
-    if left_out <= 0:
-        return lines
-    return [*lines[:FIRST], f"  ... {left_out} steps are left out ...", *lines[-LAST:]]
+def _is_about_a_form(step: dict) -> bool:
+    """Tell if this is a try to get in, a form, or what the app said about one."""
+    return any(key in step for key in ("tries", "filled", "says", "fields"))
+
+
+def _shorten(steps: list[tuple[str, bool]]) -> list[str]:
+    """Number the lines. Of a long story, keep those about a form first, but each only once."""
+    grouped = [(step, len(list(same))) for step, same in groupby(steps)]
+    lines = [line + (f" ({count} times)" if count > 1 else "") for (line, _), count in grouped]
+    seen, forms, others = set(), [], []
+    for number, ((line, about_a_form), _) in enumerate(grouped):
+        (forms if about_a_form and line not in seen else others).append(number)
+        seen.add(line)
+    # The last one says where the browser gave up.
+    order = [*forms[-1:], *forms[:-1], *others[:FIRST], *reversed(others[FIRST:])]
+    for size in range(FIRST + LAST, -1, -1):  # until it also fits with the lines about the rest
+        result, last = [], -1
+        for number in [*sorted(order[:size]), len(lines)]:
+            left_out = range(last + 1, number)
+            if len(left_out) == 1:  # that takes one line too
+                result.append(f"  {number}. {lines[number - 1]}")
+            elif left_out:
+                result.append(f"  ... {len(left_out)} steps are left out ...")
+            if number < len(lines):
+                result.append(f"  {number + 1}. {lines[number]}")
+            last = number
+        if len(result) <= FIRST + LAST + 1:
+            break
+    return result
 
 
 def _line(step: dict, private: Private) -> str:

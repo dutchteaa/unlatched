@@ -284,6 +284,49 @@ def test_a_long_story_keeps_its_start_and_its_end():
     assert "(9 times)" in written(*steps[:1] * 9)
 
 
+def test_a_long_story_keeps_the_sign_up_and_the_logins():
+    at = f"http://{OURS}/"
+    names = [a + b for a in "xyz" for b in "abcdef"]
+    look = [{"opened": f"{at}page-{name}", "status": 200, "at": at} for name in names]
+
+    def send(button, says):
+        return [{"filled": [["email", button, "ours"]], "at": at}, pressed(button, says)]
+
+    def pressed(button, says):
+        return {"pressed": button, "sent": [], "says": [says], "at": at}
+
+    login = [{"tries": "a well-known login"}, *look, *send("Log in", "wrong password")]
+    text = written(
+        *look,
+        *[{"tries": "signing up"}, *look, *send("Join", "too short"), *send("Join", "not allowed")],
+        *login * 8,
+        {"pressed": "Menu", "at": at},
+        *look,
+        {"fields": [["email", "Name"]], "at": at},
+    )
+    for kept in ("signing up", '"Join"', "too short", "not allowed", "a well-known", "wrong pass"):
+        assert kept in text
+    assert "Stopped at" in text
+    assert "/page-xa " in text
+    assert len(text.splitlines()) <= MAX_LINES
+    # The numbers show where something is left out, and in which order it went.
+    numbers = [int(n) for n in re.findall(r"^  (\d+)\. ", text, re.MULTILINE)]
+    left_out = [int(n) for n in re.findall(r"\.\.\. (\d+) steps are left out", text)]
+    assert numbers == sorted(numbers)
+    assert len(numbers) + sum(left_out) == numbers[-1]
+    assert min(left_out) > 1
+
+
+def test_a_story_with_a_lot_of_forms_is_still_short():
+    at = f"http://{OURS}/"
+    names = [a + b for a in "bcdefghijk" for b in "bcdefghijk"]
+    steps = [{"filled": [["text", name, "a text"]], "at": at} for name in names]
+    look = [{"opened": f"{at}{x}", "status": 200, "at": at} for x in ("page", "other")]
+    text = written(*(part for step in steps for part in (step, *look)), {"fields": [], "at": at})
+    assert len(text.splitlines()) <= MAX_LINES
+    assert '"bb"' in text and "Stopped at" in text
+
+
 # --- A whole run ------------------------------------------------------------
 
 # Each one is somewhere else: a setting, a file, a login, and the name of the folder.

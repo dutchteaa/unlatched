@@ -20,6 +20,7 @@ from unlatched.record import Contacted
 from unlatched.replay import (
     APP_REFUSES,
     APP_SILENT,
+    COPY_THIS,
     LOGIN_ENDED,
     UNREADABLE,
     Believed,
@@ -119,6 +120,39 @@ def test_confirmed_findings_come_first():
     assert text.index("/api/notes") < text.index("/settings")
     assert "CONFIRMED" in text
     assert "/me" not in text
+
+
+PICTURE = replace(result("/logo", Verdict.REVIEW, "gives the same answer"), picture=True)
+WITHOUT = replace(result("/dashboard", Verdict.REVIEW, "gives the same answer"), without_text=True)
+
+
+def why(*results, **options):
+    [finding] = report(results, **options).findings
+    return finding.why
+
+
+def test_only_pictures_are_compared_with_a_logo():
+    assert "such as a logo" in why(PICTURE)
+    assert "Our test text was not in" in why(WITHOUT)
+    for text in (why(WITHOUT), why(WITHOUT, PICTURE), why(CHECK)):
+        assert "logo" not in text
+        assert "decide whether everyone may see" in text
+    # Only if we know it for all of them, and if it says something.
+    unknown = replace(WITHOUT, path="/a", without_text=False)
+    for text in (why(CHECK), why(WITHOUT, unknown), why(WITHOUT, canary_seen=False)):
+        assert "test text" not in text
+
+
+def test_an_open_picture_does_not_say_that_all_private_data_is_open():
+    picture = replace(LEAK, path="/theme/logo", picture=True)
+    assert "other private data" in why(LEAK)
+    assert "other private data" in why(LEAK, picture)
+    text = why(picture)
+    assert "other private data" not in text
+    assert "a picture with the text that we saved" in text and "other pictures" in text
+    [finding] = report([picture]).findings
+    assert finding.verdict == Verdict.CONFIRMED
+    assert finding.title == "Anyone can read this without logging in"
 
 
 def test_outside_findings_come_before_account_and_session_findings():
@@ -421,6 +455,71 @@ def test_an_app_that_was_mostly_skipped_is_not_a_clean_result():
 
 
 @pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_command_has_all_headers_that_the_page_needs(write):
+    needs = (("X-Csrf-Token", COPY_THIS), ("X-Requested-With", "fetch"))
+    logout = LogoutCheck(tested=1, still_open=["/me"], needs=needs)
+    text = write(report([], logout=logout))
+    headers = f"-H 'X-Csrf-Token: {COPY_THIS}' -H 'X-Requested-With: fetch'"
+    assert f"curl {URL}/me {headers} -H 'Cookie: <your-session-cookie>'" in text
+    assert "before you log out" in " ".join(text.split())
+
+    page = replace(result("/notes/7", Verdict.CONFIRMED, "it can"), needs=needs)
+    text = write(report([], others=OtherAccountCheck(results=[page], tested=1)))
+    cookie = "-H 'Cookie: <session-cookie-of-another-account>'"
+    assert f"curl {URL}/notes/7 {headers} {cookie}" in text
+    assert "with the other account" in " ".join(text.split())
+    # Not every request of an app has them.
+    assert "a request that has all these headers" in " ".join(text.split())
+
+
+def test_the_headers_of_a_command_do_not_split_a_finding():
+    # Only the first address of a finding is in its command, so only that one has them.
+    needs = (("X-Csrf-Token", COPY_THIS),)
+    first = replace(result("/notes/7", Verdict.CONFIRMED, "it can"), needs=needs)
+    code = "0123456789abcdef0123456789abcdef"
+    pages = [first, *(replace(first, path=p, needs=()) for p in ("/notes/8", f"/share/{code}"))]
+    guessed, secret = report([], others=OtherAccountCheck(results=pages, tested=3)).findings
+    assert guessed.paths == ["/notes/7", "/notes/8"]
+    assert COPY_THIS in guessed.curl
+    assert secret.paths == [f"/share/{code}"]
+    assert COPY_THIS not in secret.curl
+    # Without a login, pages that need another header are another finding, as before.
+    assert len(report([replace(page, reason="open") for page in pages[:2]]).findings) == 2
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_command_without_other_headers_needs_no_explanation(write):
+    text = write(report([], logout=LogoutCheck(tested=1, still_open=["/me"])))
+    assert "Network" not in text
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
+def test_a_page_that_is_the_same_for_everyone_is_not_a_private_page(write):
+    frame = replace(FINE, for_everyone=True)
+    live = Counter({"live connection (WebSocket)": 1})
+
+    def text(*results):
+        return " ".join(write(report(results, skipped=live)).split())
+
+    assert "only tested a small part" in text(*[frame] * 16)
+    assert "16 protected (16 the same for everyone)" in text(*[frame] * 16)
+    assert "only tested a small part" in text(*[frame] * 16, FINE, FINE)
+    # With enough private pages, the frame around them changes nothing.
+    enough = text(*[frame] * 16, FINE, FINE, FINE)
+    assert "small part" not in enough
+    assert "19 protected (16 the same for everyone)" in enough
+    assert "3 protected" in text(FINE, FINE, FINE) and "for everyone" not in text(FINE, FINE, FINE)
+
+
+def test_the_json_says_how_many_pages_are_the_same_for_everyone():
+    data = json.loads(to_json(report([replace(FINE, for_everyone=True), FINE])))
+    assert data["same_for_everyone"] == 1
+    # They are still closed for a comparison with a later run.
+    assert data["verdicts"] == {"protected": 2}
+    assert data["format"] == 2
+
+
+@pytest.mark.parametrize("write", [to_text, to_markdown])
 def test_an_app_that_uses_websockets_for_most_things_gets_a_warning(write):
     ws = lambda n: Counter({"live connection (WebSocket)": n})  # noqa: E731
     # 2 private pages next to a WebSocket, or 1 private page in a static-heavy SPA.
@@ -534,6 +633,8 @@ def test_what_a_stranger_could_not_do_is_shown_too(write):
     text = " ".join(write(report([FINE], stranger=refused)).split())
     assert "none of the 4 we tried works" in text
     assert "could not create a second account" in text
+    one = " ".join(write(report([FINE], stranger=replace(refused, tried=1))).split())
+    assert "Well-known logins: the only one that we could try does not work" in one
     nothing = StrangerCheck(no_login="not tested: x", no_sign_up="not tested: y")
     text = " ".join(write(report([FINE], stranger=nothing)).split())
     assert "Well-known logins: not tested: x" in text
@@ -571,6 +672,27 @@ def test_a_secret_link_is_not_called_open_to_every_account():
     [finding] = built.findings
     assert finding.title == "Other accounts with the link can open your private pages"
     assert finding.verdict == Verdict.CONFIRMED
+
+
+CODE = "0b9f3c52-7c1e-4a53-9d5e-3f1f6f0f9a11"
+
+
+@pytest.mark.parametrize("path", ["/pictures/7", f"/pictures/{CODE}"])
+@pytest.mark.parametrize("other_account", [False, True])
+def test_a_picture_behind_a_link_can_be_meant_for_others(path, other_account):
+    def finding(*pages):
+        if other_account:
+            return report([FINE], others=others(*pages)).findings[0]
+        return report(pages).findings[0]
+
+    picture = replace(NOTE, path=path, picture=True)
+    page = replace(NOTE, path=path.replace("pictures", "notes"))
+    assert "profile picture" in finding(picture).why
+    # Only the text is different. And one page that is no picture is enough for the normal text.
+    assert finding(picture).title == finding(page).title
+    assert finding(picture).verdict == Verdict.CONFIRMED
+    for pages in ([page], [picture, page]):
+        assert "picture" not in finding(*pages).why
 
 
 def test_sharing_on_purpose_is_one_finding_to_review():
@@ -718,6 +840,55 @@ def test_a_command_means_the_same_in_every_shell():
     for command, value in ((by_header(text).curl, f"Remote-User: {text}"), (leak.curl, text)):
         assert shlex.split(command)[-1].endswith(value)
         assert not [part for part in re.findall(r"'([^']*)'|\"[^\"]*\"", command) if "\\" in part]
+
+
+def with_header(value, path="/a/1", **changes):
+    needed = result(path, Verdict.CONFIRMED, "the answer contains it")
+    return replace(needed, needs=(("Next-Url", value),), **changes)
+
+
+def test_a_header_that_a_finding_needs_is_in_its_command():
+    built = report([with_header("/notes?tag=a%20b"), CHECK])
+    command = f"curl {URL}/a/1 -H 'Next-Url: /notes?tag=a%20b'"
+    assert f"\n  Try it: {command}\n" in to_text(built)
+    assert f"```bash\n{command}\n```" in to_markdown(built)
+    commands = [finding["curl"] for finding in json.loads(to_json(built))["findings"]]
+    assert commands == [command, f"curl {URL}/settings"]
+
+
+def test_pages_that_need_another_header_have_their_own_command():
+    found = report([with_header("/x"), with_header("/y", "/a/2"), with_header("/x", "/a/3")])
+    assert [(f.paths, shlex.split(f.curl)[-1]) for f in found.findings] == [
+        (["/a/1", "/a/3"], "Next-Url: /x"),
+        (["/a/2"], "Next-Url: /y"),
+    ]
+
+
+def test_a_header_goes_with_a_redirect_but_not_past_the_address_of_the_app():
+    behind = with_header("/x", redirected=True)
+    [finding] = report([behind]).findings
+    assert finding.curl == f"curl -L {URL}/a/1 -H 'Next-Url: /x'"
+    # With a `Host`, a redirect can lead to the live app.
+    [finding] = report([behind], own="localhost:3000").findings
+    assert finding.curl == f"curl {URL}/a/1 -H 'Host: localhost:3000' -H 'Next-Url: /x'"
+
+
+@pytest.mark.parametrize("secret", ["", "\"'\"'xy", "'Next-Url:", "Next-Url", "'; echo"])
+def test_a_strange_header_never_changes_its_command(secret):
+    value = "/a'xyz\\'\"; echo pasted; $(echo) `echo` #\\"
+    [finding] = report([with_header(value)], passwords=[secret] if secret else []).findings
+    name, _, sent = shlex.split(finding.curl)[-1].partition(": ")
+    assert len(shlex.split(finding.curl)) == 4
+    assert name == "Next-Url"
+    assert sent == (value.replace(secret, "<your-password>") if secret else value)
+    quoted = re.findall(r"'([^']*)'|\"[^\"]*\"", finding.curl)
+    assert not [part for part in quoted if "\\" in part]  # fish reads those in another way
+
+
+def test_a_secret_in_a_needed_header_is_hidden():
+    # In an address, also a code that is a normal word.
+    found = report([with_header("/s3cret-9/without")], passwords=["s3cret-9"], setup_code="without")
+    assert shlex.split(found.findings[0].curl)[-1] == "Next-Url: /<your-password>/<setup-code>"
 
 
 def test_a_secret_never_changes_the_steps():
@@ -1207,6 +1378,7 @@ def test_new_incomplete_reasons_fit_in_every_format(write, reason):
 def test_pages_that_we_had_no_time_for_are_mentioned_but_are_no_failure(write):
     built = report([FINE], pages_left=True)
     assert "stopped clicking around" in " ".join(write(built).split())
+    assert "the time or the number of pages for that was up" in " ".join(write(built).split())
     assert "clicking around" not in write(report([FINE]))
     assert not built.incomplete
 

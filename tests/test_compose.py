@@ -3,7 +3,9 @@
 `project` is what `docker compose config --format json` returns, so no Docker is needed here.
 """
 
+import builtins
 import contextlib
+import io
 import json
 import os
 import pwd
@@ -497,7 +499,35 @@ def test_only_limits_that_apps_need_are_copied(build):
     assert "ulimits" not in web(build({"ulimits": {"rtprio": 99}}))
 
 
-@pytest.mark.parametrize("key", ["restart", "extra_hosts", "sysctls", "some_new_key"])
+@pytest.mark.parametrize(
+    ("policy", "ours"),
+    [
+        ("always", 8),
+        ("unless-stopped", 8),
+        ("on-failure", 8),
+        ("on-failure:3", 3),
+        ("on-failure:20", 8),
+        ("on-failure:0", 8),  # to Docker, this means "without an end"
+    ],
+)
+def test_an_app_may_start_again_a_few_times(build, policy, ours):
+    # Many apps stop if their database is not ready yet. But never without an end.
+    sandbox = build({"restart": policy})
+    assert web(sandbox)["restart"] == f"on-failure:{ours}"
+    found = change(sandbox, "restart")
+    assert found.what == f"only while the app starts, and at most {ours} times"
+    assert not found.warning and not found.host_power
+
+
+@pytest.mark.parametrize("policy", ["no", "something-new", "on-failure:x", {"a": "b"}])
+def test_an_app_that_may_not_start_again_does_not(build, policy):
+    sandbox = build({"restart": policy})
+    assert "restart" not in web(sandbox)
+    assert change(sandbox, "restart").what == "removed"
+    assert "restart" not in web(build({}))
+
+
+@pytest.mark.parametrize("key", ["extra_hosts", "sysctls", "some_new_key"])
 def test_any_other_key_is_dropped_and_listed(build, key):
     sandbox = build({key: {"a": "b"}})
     assert key not in web(sandbox)
@@ -691,6 +721,14 @@ def assert_replaced_by_an_empty_volume(sandbox):
     assert change(sandbox, "volumes").warning
 
 
+def assert_left_out(sandbox):
+    """The app then has the file of its own image, because an empty volume is always a folder."""
+    assert sandbox.copies == []
+    assert "volumes" not in web(sandbox)
+    assert not sandbox.compose["volumes"]
+    assert change(sandbox, "volumes").warning
+
+
 def test_a_symlink_to_a_file_inside_the_folder_is_copied(build, folder):
     (folder / "real.conf").write_text("x")
     (folder / "link.conf").symlink_to("real.conf")
@@ -702,7 +740,7 @@ def test_a_symlink_that_leads_outside_is_refused(build, folder, tmp_path):
     (tmp_path / "private.conf").write_text("x")
     (folder / "link.conf").symlink_to(tmp_path / "private.conf")
     sandbox = build({"volumes": [bind(folder / "link.conf")]})
-    assert_replaced_by_an_empty_volume(sandbox)
+    assert_left_out(sandbox)
     assert "outside" in change(sandbox, "volumes").what
 
 
@@ -710,7 +748,7 @@ def test_a_file_behind_a_symlinked_folder_is_refused(build, folder, tmp_path):
     (tmp_path / "private").mkdir()
     (tmp_path / "private" / "app.conf").write_text("x")
     (folder / "conf").symlink_to(tmp_path / "private")
-    assert_replaced_by_an_empty_volume(
+    assert_left_out(
         build({"volumes": [bind(folder / "conf" / "app.conf")]}),
     )
 
@@ -730,7 +768,32 @@ def test_a_compose_folder_reached_through_a_symlink_still_works(folder, tmp_path
 
 def test_a_file_outside_the_folder_is_not_copied(build, tmp_path):
     (tmp_path / "private.conf").write_text("x")
-    assert_replaced_by_an_empty_volume(build({"volumes": [bind(tmp_path / "private.conf")]}))
+    assert_left_out(build({"volumes": [bind(tmp_path / "private.conf")]}))
+
+
+@pytest.mark.parametrize("target", ["/etc/localtime", "/etc/timezone", "/etc//localtime"])
+def test_the_time_zone_of_this_computer_is_left_out(build, tmp_path, target):
+    # An empty volume is a folder. In the image this is a file, and then Docker refuses to start it.
+    for source in ("/etc/localtime", tmp_path / "missing"):
+        sandbox = build({"volumes": [bind(source, target), bind(tmp_path, "/data")]})
+        [mount] = web(sandbox)["volumes"]
+        assert (mount["target"], sandbox.copies) == ("/data", [])
+        [left_out, other] = [c for c in sandbox.changes if c.key == "volumes"]
+        assert "/data starts empty" in other.what and other.warning
+        assert target in left_out.what and "empty" not in left_out.what
+        assert "time zone" in left_out.what
+
+
+def test_only_the_place_makes_it_the_time_zone(build, tmp_path):
+    # The name on this computer says nothing about what the image has in that place.
+    sandbox = build({"volumes": [bind(tmp_path / "gone" / "localtime")]})
+    assert_replaced_by_an_empty_volume(sandbox)
+
+
+def test_a_time_zone_that_belongs_to_the_project_is_still_copied(build, folder):
+    (folder / "localtime").write_text("x")
+    sandbox = build({"volumes": [bind(folder / "localtime", "/etc/localtime")]})
+    assert len(sandbox.copies) == len(web(sandbox)["volumes"]) == 1
 
 
 def test_a_folder_is_not_mounted(build, folder):
@@ -743,7 +806,7 @@ def test_a_folder_is_not_mounted(build, folder):
 
 def test_a_big_file_is_not_copied(build, folder):
     (folder / "big.db").write_bytes(b"x" * (1024 * 1024 + 1))
-    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "big.db")]}))
+    assert_left_out(build({"volumes": [bind(folder / "big.db")]}))
 
 
 def test_a_missing_file_becomes_an_empty_volume(build, folder):
@@ -757,13 +820,64 @@ def test_a_pipe_is_not_copied(build, folder):
     assert "it is not a regular file" in change(sandbox, "volumes").what
 
 
+def test_two_services_with_the_same_file_both_leave_it_out(build, folder):
+    (folder / ".env").write_text("SECRET=1")
+    (folder / "photos").mkdir()
+    mounts = [bind(folder / ".env", "/app/.env", read_only=True), bind(folder / "photos")]
+    sandbox = build({"volumes": mounts}, others={"job": {"image": "j", "volumes": mounts}})
+    for service in ("web", "job"):
+        [mount] = sandbox.compose["services"][service]["volumes"]
+        assert (mount["type"], mount["target"]) == ("volume", "/data")
+        notes = [c.what for c in sandbox.changes if (c.service, c.key) == (service, "volumes")]
+        [left_out, folder_note] = notes
+        assert "env file" in left_out and "/app/.env" in left_out and "empty" not in left_out
+        assert "/data starts empty" in folder_note
+
+
+def test_a_file_that_is_left_out_is_never_opened(build, folder, tmp_path, monkeypatch):
+    (folder / ".env").write_text("SECRET=1")
+    (tmp_path / "private.conf").write_text("x")
+    (folder / "link.conf").symlink_to(tmp_path / "private.conf")
+    (folder / "big.db").write_bytes(b"x" * (1024 * 1024 + 1))
+
+    def refuse(file, *args, **options):
+        raise AssertionError(f"opened {file}")
+
+    names = (".env", "link.conf", "big.db")
+    with monkeypatch.context() as patch:
+        for module, name in ((builtins, "open"), (io, "open"), (os, "open")):
+            patch.setattr(module, name, refuse)
+        found = [build({"volumes": [bind(folder / name)]}) for name in names]
+    for sandbox in found:
+        assert_left_out(sandbox)
+
+
+def test_a_link_to_a_folder_outside_becomes_an_empty_volume(build, folder, tmp_path):
+    (tmp_path / "photos").mkdir()
+    (folder / "photos").symlink_to(tmp_path / "photos")
+    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "photos")]}))
+
+
+def test_a_source_that_we_can_not_look_at_becomes_an_empty_volume(build, monkeypatch, tmp_path):
+    # Then we don't know if it is a file.
+    (tmp_path / "private.conf").write_text("x")
+
+    def refuse(path, *args, **options):
+        raise PermissionError(13, "Permission denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", refuse)
+        sandbox = build({"volumes": [bind(tmp_path / "private.conf")]})
+    assert_replaced_by_an_empty_volume(sandbox)
+
+
 ENV_FILES = [".env", ".env.local", "prod.env", ".envrc", ".env-prod", ".env_live", "env", ".ENV"]
 
 
 @pytest.mark.parametrize("name", ENV_FILES)
 def test_env_files_are_never_copied(build, folder, name):
     (folder / name).write_text("SECRET=1")
-    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / name)]}))
+    assert_left_out(build({"volumes": [bind(folder / name)]}))
 
 
 @pytest.mark.parametrize("name", ["env.js", "environment.yml", "envoy.yaml", "myenv"])
@@ -783,18 +897,18 @@ def test_a_private_file_is_never_copied(build, folder, name):
     (folder / name).parent.mkdir(parents=True, exist_ok=True)
     (folder / name).write_text("private")
     sandbox = build({"volumes": [bind(folder / name)]})
-    assert_replaced_by_an_empty_volume(sandbox)
+    assert_left_out(sandbox)
     assert "is often private" in change(sandbox, "volumes").what
     # A link from or to it doesn't help.
     (folder / "app.conf").symlink_to(name)
-    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "app.conf")]}))
+    assert_left_out(build({"volumes": [bind(folder / "app.conf")]}))
 
 
 def test_a_private_link_to_a_folder_is_private_too(build, folder):
     (folder / "vault").mkdir()
     (folder / "vault" / "key").write_text("private")
     (folder / ".ssh").symlink_to("vault")
-    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / ".ssh" / "key")]}))
+    assert_left_out(build({"volumes": [bind(folder / ".ssh" / "key")]}))
 
 
 HIDDEN = [".docker/nginx/default.conf", ".config/app.yml", ".htaccess", "web/.docker/php.ini"]
@@ -830,7 +944,7 @@ def test_nothing_hidden_is_copied_from_a_home_folder(
     (folder / name).parent.mkdir(parents=True, exist_ok=True)
     (folder / name).write_text("private")
     sandbox = build({"volumes": [bind(folder / name)]})
-    assert_replaced_by_an_empty_volume(sandbox)
+    assert_left_out(sandbox)
     assert "is often private" in change(sandbox, "volumes").what
     (folder / "app.conf").write_text("fine")
     assert len(build({"volumes": [bind(folder / "app.conf")]}).copies) == 1
@@ -843,7 +957,7 @@ def test_two_slashes_in_front_of_the_compose_folder_change_nothing(folder, tmp_p
     project = {"services": {"web": {"image": "a", "volumes": [bind(folder / ".ssh" / "key")]}}}
     place = Path(f"/{folder}")
     found = build_sandbox(project, compose_dir=place, run_id=RUN, run_dir=tmp_path / "run")
-    assert_replaced_by_an_empty_volume(found)
+    assert_left_out(found)
 
 
 def test_a_dot_above_the_compose_folder_does_not_count(tmp_path):
@@ -862,7 +976,7 @@ def test_a_dot_above_the_compose_folder_does_not_count(tmp_path):
 def test_an_env_file_behind_a_harmless_name_is_never_copied(build, folder):
     (folder / ".env").write_text("SECRET=1")
     (folder / "settings.conf").symlink_to(".env")
-    assert_replaced_by_an_empty_volume(build({"volumes": [bind(folder / "settings.conf")]}))
+    assert_left_out(build({"volumes": [bind(folder / "settings.conf")]}))
 
 
 def test_a_file_listed_in_env_file_is_never_copied(build, folder):
@@ -871,7 +985,7 @@ def test_a_file_listed_in_env_file_is_never_copied(build, folder):
         {"volumes": [bind(folder / "settings")]},
         others={"job": {"image": "j", "env_file": [{"path": str(folder / "settings")}]}},
     )
-    assert_replaced_by_an_empty_volume(sandbox)
+    assert_left_out(sandbox)
 
 
 @pytest.mark.parametrize(

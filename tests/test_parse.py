@@ -71,6 +71,21 @@ def test_docker_can_be_in_a_folder_of_its_own(write, tmp_path, monkeypatch):
     assert parse_compose(write("services: {web: {image: a}}")).project["name"] == "app"
 
 
+def test_a_file_that_is_wrong_without_its_values_says_so_first(write):
+    # Someone with a good .env doesn't know that we never read it.
+    path = write("services: {web: {image: a, volumes: ['${DATA}:/data']}}")
+    with pytest.raises(ComposeError) as error:
+        parse_compose(path)
+    advice, _, raw = str(error.value).partition("Compose can't read this file")
+    assert "DATA" in advice and "--env-file" in advice and "one NAME=value per line" in advice
+    assert "invalid spec" in raw
+    parse_compose(path, write("DATA=/srv/x", "test.txt"))
+    # Another mistake has nothing to do with values.
+    with pytest.raises(ComposeError) as error:
+        parse_compose(write("services: {web: {image: a, volumes: [':/data']}}"))
+    assert "--env-file" not in str(error.value)
+
+
 def test_service_env_files_are_listed_but_not_read(write):
     write("SECRET=real", "app.env")
     parsed = parse_compose(write("services: {web: {image: a, env_file: app.env}}"))
@@ -89,6 +104,19 @@ def test_optional_variables_without_a_value_are_reported(write):
     path = write("services: {web: {image: a, environment: {A: '$OPT', B: '${C:-c}', D: '$E'}}}")
     parsed = parse_compose(path, write("E=1", "test.txt"))
     assert parsed.blank_variables == ["OPT"]
+
+
+def test_images_with_an_empty_variable_in_their_name_are_known(write):
+    path = write(
+        "x-base: &base {image: 'example.com/me/app:${VERSION}'}\n"
+        "services: {web: *base, two: {image: 'app:1$SUFFIX'}, three: {image: 'app:${V:-3}'},"
+        " four: {image: 'app:4', environment: {A: '$VERSION'}}, five: {image: 'five:$GIVEN'}}"
+    )
+    images = {"example.com/me/app:": ["VERSION"], "app:1": ["SUFFIX"]}
+    assert parse_compose(path, write("GIVEN=5", "test.txt")).empty_in_image == images
+    # A line without a value in the file with test values is just as empty.
+    images["five:"] = ["GIVEN"]
+    assert parse_compose(path, write("GIVEN=", "test.txt")).empty_in_image == images
 
 
 def test_test_values_are_used(write):

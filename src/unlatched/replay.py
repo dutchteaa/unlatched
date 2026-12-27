@@ -12,7 +12,8 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import product
 from urllib.parse import quote, unquote, unquote_plus, urljoin, urlsplit
 
@@ -35,6 +36,8 @@ from unlatched.classify import (
     classify,
     contains,
     is_listing,
+    is_secret,
+    only_repeats,
     same_page,
     says_nothing,
 )
@@ -42,6 +45,7 @@ from unlatched.compose import local_address, local_host
 from unlatched.login_headers import Headers, from_this_computer, usable, who_is_asking
 from unlatched.record import (
     BEFORE_LOGIN,
+    LIVE,
     Exchange,
     NotOurNotes,
     Phase,
@@ -78,6 +82,9 @@ NOT_REPEATED = {
     "transfer-encoding",
     "upgrade",
 }
+# These are about the request itself or the page that sent it, and never have a login of their own.
+FROM_THE_BROWSER = {"cache-control", "content-type", "pragma", "priority", "origin", "referer"}
+COPY_THIS = "<copy-from-your-browser>"  # in place of a value that can be a secret
 CREDENTIAL_PARAMETERS = re.compile(
     r"(access|auth|refresh|id|session|api|x)?[_-]?(token|api[_-]?key|apikey|jwt|sig|signature)"
     r"|auth(orization)?|(j|php)?sess(ion)?[_-]?(id)?|sid|password|passwd|passphrase|pass|pwd|pw|secret",
@@ -92,6 +99,12 @@ SESSION_COOKIE = re.compile(
 # is longer than this, and it almost always has a digit or a capital too.
 NAME = re.compile(r"[a-z._-]{1,15}")
 SIGNATURE = re.compile(r"(x[_-]?)?sig(nature)?", re.IGNORECASE)
+# A header with such a name can be a login. A token against forged requests can't.
+LOGIN_HEADER = re.compile(
+    r"^(?!.*[cx]srf).*(auth|token|sess|(?<![a-z])sid(?![a-z])|key|jwt|secret|pass|credential|login"
+    r"|user|account)",
+    re.IGNORECASE,
+)
 # The ones that the automatic browser makes up, also for the second account.
 OUR_PASSWORD = re.compile(r"Unlatched-[0-9a-f]{12}-\d")
 LOGOUT = re.compile(r"(?<![a-z])(log|sign)[-_]?(out|off)(?![a-z])", re.IGNORECASE)
@@ -105,7 +118,10 @@ PROXY_STOPPED = "the proxy of the sandbox stopped"
 UNREADABLE = "some pages are packed in a way that we can't open, so we can't see what is in them"
 NO_USE = "the private pages gave no answer that we can use"
 CHANGED = "the private pages look different now, so we can't tell if they are closed"
+NOT_THE_LOGIN = "the private pages also open without the login, if we send the other headers"
 LOGIN_ENDED = "the login already stopped working before the logout"
+ONLY_A_PART = "gave only a part of a page that is the same for everyone (we can't judge those)"
+SAME_ADDRESS = "led to the same address again (we can't tell if it is closed)"
 APP_SILENT = "the app stopped answering during the test"
 APP_REFUSES = "the app started to refuse everything during the test"
 # We ask for pages that are not packed, but some apps don't listen. Of these we only open the first
@@ -257,7 +273,7 @@ class Replayer:
         page = path.partition("?")[0]
         timeout = self.live_timeout if page in self.live else self.timeout
         deadline = time.monotonic() + timeout
-        response, unreadable = None, False
+        response, unreadable, cut = None, False, False
         try:
             with self.client.stream(
                 "GET",
@@ -278,12 +294,14 @@ class Replayer:
                 for chunk in chunks:
                     body += chunk
                     if len(body) > self.max_size or time.monotonic() > deadline:
+                        cut = True
                         break
         except (httpx.ConnectError, httpx.ConnectTimeout):
             raise self._stop(PROXY_STOPPED) from None
         except httpx.DecodingError:
             unreadable = True
         except httpx.TransportError:
+            cut = True
             if response is None:
                 self.check_proxy()
                 return None
@@ -292,7 +310,7 @@ class Replayer:
             self.client.cookies.clear()
         received = [(_text(name).lower(), _text(value)) for name, value in response.headers.raw]
         received = [(name, value) for name, value in received if name != ANSWER_HEADER.lower()]
-        return Answer(path, response.status_code, received, body, unreadable)
+        return Answer(path, response.status_code, received, body, unreadable, cut)
 
     def _check(self, response: httpx.Response) -> None:
         """Stop if this is not from our proxy. Don't try again, because someone else gets it."""
@@ -486,6 +504,26 @@ def without_login(exchange: Exchange, before: list[Exchange]) -> list[tuple[str,
     ]
 
 
+def unknown_headers(exchange: Exchange, sent: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Return the headers that we left out without a login, and that don't look like a login."""
+    names = {name.lower() for name, _ in sent} | NEVER_WITHOUT_LOGIN | NOT_REPEATED
+    return [
+        (name, value)
+        for name, value in exchange.request_headers
+        if name.lower() not in names and not LOGIN_HEADER.search(name)
+    ]
+
+
+def _is_own_address(value: str, pages: set[str], clean: Callable[[str], str]) -> bool:
+    """Tell if this is the address of a page that we recorded, without a credential in it.
+
+    Some apps only give a part of a page if a header says on which page the browser is. Someone who
+    can ask for the one address can know the other one too, so it can't log anyone in.
+    """
+    path = re.sub(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(?=/)", "", value)
+    return path in pages and clean(path) == path
+
+
 class Session:
     """The newest cookies and token of one account. Many apps replace them all the time.
 
@@ -574,6 +612,29 @@ def as_someone_else(
     return headers
 
 
+def headers_for_command(
+    credential: str, sent: list[tuple[str, str]], opens: Callable[[set[str]], bool]
+) -> tuple[tuple[str, str], ...]:
+    """Return the headers that a page needs next to the one with the login, for our command.
+
+    `sent` opened the page. `opens` tells if it also opens with only the headers with these names.
+    If that is not clear, return all of them: too many still work, and with too few it looks as if
+    we were wrong. Only headers that never have a login keep their value.
+    """
+    login, always = credential.lower(), {credential.lower(), "host"}
+    needed = {name.lower() for name, _ in sent} - always
+    if not needed or opens(always):
+        return ()
+    for name in sorted(needed):
+        if opens(always | needed - {name}):
+            needed.remove(name)
+    return tuple(
+        (name, value if name.lower() in HARMLESS_HEADERS else COPY_THIS)
+        for name, value in sent
+        if name.lower() in needed and name.lower() != login
+    )
+
+
 # --- Check 1: answers without a login ---------------------------------------
 
 
@@ -610,6 +671,7 @@ class LoggedOutCheck:
     refused: list[tuple[str, list[tuple[str, str]]]] = field(default_factory=list)
     # Pages for visitors, such as the login page: two samples, and the headers.
     for_visitors: list[tuple[list[Answer], list[tuple[str, str]]]] = field(default_factory=list)
+    login_pages: list[list[Answer]] = field(default_factory=list)  # also if they redirect
     visitor_paths: set[str] = field(default_factory=set)  # all that was opened before the login
     skipped: Counter = field(default_factory=Counter)
     session_ended: bool = False
@@ -634,10 +696,12 @@ def check_logged_out(
     public = {e.path for e in _opened(before)}
     for_visitors = {e.path.partition("?")[0] for e in before}
     report = LoggedOutCheck(canary=canary, visitor_paths=for_visitors)
+    opened = [e.path for group in recorded.values() for e in _opened(group)]
+    addresses = {*opened, *(path.partition("?")[0] for path in opened)}
 
     with replayer.limit.keep_results():
         pages = _KnownPages(replayer, before)
-        report.for_visitors = pages.for_visitors
+        report.for_visitors, report.login_pages = pages.for_visitors, pages.login_pages
         for phase, exchanges in recorded.items():
             if phase.account is None:
                 continue
@@ -650,14 +714,16 @@ def check_logged_out(
                 if control:
                     session.learn(control.headers)
                 known_secrets = session.secrets | {*passwords, setup_code} - {""}
-                path = without_credentials(
-                    exchange.path, secrets=known_secrets, tokens=session.tokens
-                )
+                clean = partial(without_credentials, secrets=known_secrets, tokens=session.tokens)
+                path = clean(exchange.path)
                 headers = without_login(exchange, before)
                 anonymous = known = None
-                echoes, behind = [], None
+                echoes, behind, unknown, needed = [], None, [], []
                 if control and control.status < 400:
-                    anonymous = replayer.get(path, headers)
+                    unknown = unknown_headers(exchange, headers)
+                    place = [(n, v) for n, v in unknown if _is_own_address(v, addresses, clean)]
+                    asked = replayer, path, headers, place, control, canary
+                    anonymous, headers, needed = _as_visitor(*asked)
                     known = pages.like(path, headers)
                     if anonymous and anonymous.status >= 500 and not contains(anonymous, canary):
                         # Maybe the app just broke, and then this page breaks with a login too.
@@ -673,14 +739,14 @@ def check_logged_out(
                     ):
                         leave = for_visitors, known_secrets, leads_to
                         asked = replayer, path, headers, anonymous, canary
-                        anonymous, behind = _look_behind(*asked, leave)
+                        anonymous, behind = _look_behind(*asked, pages.login_pages, leave)
                     if anonymous and contains(anonymous, canary):
                         asked = replayer, path, headers, anonymous, canary
                         if _only_asks_for_login(*asked, None if behind is False else for_visitors):
                             echoes = [anonymous, anonymous]
                         elif canary in unquote(path):
                             if not behind:  # behind a redirect, we just did this
-                                echoes = _echoes(*asked)
+                                echoes = _echoes(*asked, pages.login_pages)
                         elif start := starts.get(exchange.path):
                             # This address can have our text in code, and then the page can read it.
                             # Go past the pages for visitors too, because this can be one of them.
@@ -688,7 +754,8 @@ def check_logged_out(
                                 start, secrets=known_secrets, tokens=session.tokens
                             )
                             leave = set(), known_secrets, {}
-                            echoes = _echoes(replayer, start, headers, anonymous, canary, leave)
+                            asked = replayer, start, headers, anonymous, canary
+                            echoes = _echoes(*asked, pages.login_pages, leave)
                             # If that one says nothing, all we know is that this page is open.
                             echoes = echoes or []
                 result = classify(
@@ -708,8 +775,33 @@ def check_logged_out(
                     and pages.show_this_now(anonymous, known, headers)
                 ):
                     result = Classified(Verdict.PROTECTED)
+                if needed and result.verdict == Verdict.REVIEW:
+                    result = Classified(Verdict.SKIPPED, ONLY_A_PART)
+                elif needed and result.verdict == Verdict.CONFIRMED:
+                    extra = " and ".join(f"{n}: {quote(v, safe=':/?=&%')}" for n, v in needed)
+                    result = replace(result, reason=f"{result.reason}, with the header {extra}")
+                elif (
+                    unknown
+                    and result.verdict == Verdict.PROTECTED
+                    and _is_same_place(replayer, anonymous, headers)
+                ):
+                    # If the login is not enough either, the login is not the difference.
+                    names = {name for name, _ in unknown}
+                    fewer = [(n, v) for n, v in session.headers(exchange) if n not in names]
+                    if not (again := replayer.get(exchange.path, fewer)) or not again.ok:
+                        result = Classified(Verdict.SKIPPED, SAME_ADDRESS)
                 reason = ("after a redirect, " if behind else "") + result.reason
-                found = Result(path, result.verdict, reason, phase.account, bool(behind))
+                needs = tuple(needed) if result.verdict == Verdict.CONFIRMED else ()
+                found = Result(path, result.verdict, reason, phase.account, bool(behind), needs)
+                if anonymous:
+                    read = not (anonymous.unreadable or anonymous.cut)
+                    without_text = read and not contains(anonymous, canary)
+                    picture = _is_picture(anonymous)
+                    found = replace(found, picture=picture, without_text=without_text)
+                if result.verdict == Verdict.PROTECTED and anonymous.ok and control.ok:
+                    # Such as the frame of an app, that gets everything on it from a script.
+                    same = any(same_page(control, samples) for samples in known or [])
+                    found = replace(found, for_everyone=same)
                 report.results.append(found)
                 if result.verdict == Verdict.PUBLIC and anonymous.unreadable:
                     # Since then, our text can be on it. That can't be in a file of the app itself.
@@ -740,6 +832,30 @@ def check_logged_out(
                     samples = [control, again]
                     report.private.append(Private(path, exchange, session, samples, headers))
     return report
+
+
+def _as_visitor(
+    replayer: Replayer, path: str, headers: list, place: list, control: Answer, canary: str
+) -> tuple[Answer | None, list, list]:
+    """Ask for a page without a login, and with the headers in `place` if it is not open.
+
+    Those say on which page the browser was, and some apps only give a part of a page with them. So
+    a closed page can also be one where we left those out. Return the answer, the headers for the
+    next requests, and the headers that this answer needed.
+    """
+    answer = replayer.get(path, headers)
+    is_open = answer and (contains(answer, canary) or same_page(answer, [control]))
+    if not place or says_nothing(answer) or is_open:
+        return answer, headers, []
+    headers = [*headers, *place]
+    there = replayer.get(path, headers)
+    if there and (
+        contains(there, canary)
+        or same_page(there, [control])
+        or _is_same_place(replayer, answer, headers)
+    ):
+        return there, headers, place
+    return answer, headers, []
 
 
 def look_again(replayer: Replayer, first: LoggedOutCheck) -> None:
@@ -814,6 +930,12 @@ def _leads_to(answer: Answer | Exchange) -> tuple[int, str]:
     return answer.status, _page(location)
 
 
+def _is_same_place(replayer: Replayer, answer: Answer, headers: list[tuple[str, str]]) -> bool:
+    """Tell if this only leads to the page that we asked for, with something else after the `?`."""
+    address = _next_address(replayer, answer, headers)
+    return bool(address) and _page(address) == _page(answer.path)
+
+
 def _page(address: str) -> str:
     # What comes after the `?` can be new for every visit.
     return address.partition("?")[0]
@@ -832,6 +954,68 @@ def _became_one_page(now: list[tuple[list[Answer], Answer]]) -> bool:
     return all(same_page(answer, again) for answer in answers) and not any(
         same_page(answers[0], samples) for samples in pages
     )
+
+
+def browser_of(exchange: Exchange) -> str:
+    return next((v for n, v in exchange.request_headers if n.lower() == "user-agent"), "")
+
+
+def by_a_visitor(
+    replayer: Replayer, seen: list[Exchange], before: list[Exchange], logged_in: list[Exchange]
+) -> list[Exchange] | None:
+    """Return the requests in `seen` that someone made as a visitor, in a second browser.
+
+    What a visitor opens is public, so a mistake here would hide a leak. Someone can use a browser
+    that is logged in too. Then return None, and use nothing of it. `before` and `logged_in` are
+    from the first browser, and its requests in `seen` never count. All private windows of one
+    browser share their cookies, so we have to see the name of another one.
+    """
+    first = {browser_of(e) for e in [*before, *logged_in]}
+    theirs = [e for e in seen if browser_of(e) and browser_of(e) not in first]
+    if not theirs:
+        return []
+    if theirs[0].sent_cookies:
+        return None  # used before, and we may not know the session in it
+    ours = [*logged_in, *(e for e in seen if browser_of(e) in first)]
+    session = _words(ours) - _words(before, skip={"cookie"})  # it can keep the same cookie
+    if any(word in text for e in theirs for text in _texts(e) for word in session):
+        return None
+    if any(without_credentials(e.path, secrets=set()) != e.path for e in theirs):
+        return None
+    # Someone can log in after all, with a request that writes or over a live connection.
+    sends = (e.method not in ("GET", "HEAD", "OPTIONS") or e.why_skipped == LIVE for e in theirs)
+    theirs = theirs[: next((i for i, sent in enumerate(sends) if sent), len(theirs))]
+    known = {e.path for e in before}
+    pages = {e.path: e for e in _opened(theirs) if e.path not in known}
+    if any(map(is_logout, pages)):
+        return None
+    for path, exchange in pages.items():
+        answer = None if replayer.limit.stopped else replayer.get(path, without_login(exchange, []))
+        if not (answer and answer.ok):
+            return None  # it needs something of that browser, and that can be a login
+    return theirs or None
+
+
+def _words(exchanges: list[Exchange], skip: Iterable[str] = ()) -> set[str]:
+    """Return everything long enough to be a session, in the headers that can have one."""
+    texts = []
+    for e in exchanges:
+        texts += [(name.lower(), value) for name, value in e.request_headers]
+        cookies = [value for name, value in e.response_headers if name.lower() == "set-cookie"]
+        texts += [("cookie", value.partition(";")[0]) for value in cookies]
+    skip = {*skip, *HARMLESS_HEADERS, *NOT_REPEATED, *FROM_THE_BROWSER}
+    words = set()
+    for name, value in texts:
+        if name not in skip and not name.startswith("sec-"):
+            # Not the name before a `=`: that is the same in every browser.
+            values = re.sub(r"[^\s\"',;=]+=(?=[^\s,;=])", " ", f"{value} {unquote(value)}")
+            words |= {word for word in re.split(r"[\s\"',;=]+", values) if len(word) > 7}
+    return words
+
+
+def _texts(exchange: Exchange) -> list[str]:
+    texts = [exchange.path, *(value for _, value in exchange.request_headers)]
+    return [*texts, *map(unquote, texts)]
 
 
 def before_login(recorded: Recorded) -> list[Exchange]:
@@ -859,6 +1043,7 @@ def _echoes(
     headers: list,
     answer: Answer,
     canary: str,
+    for_visitors: list[list[Answer]],
     leave: tuple | None = None,
 ) -> list[Answer] | None:
     """Request the same address with made-up names, to see if the app just repeats the name.
@@ -866,6 +1051,9 @@ def _echoes(
     `answer` is what the app says to the real one. If that is the page behind a redirect, `leave`
     says where `_follow` stops, and we go to the page behind these too. Return None if we can't
     compare it, and nothing if our real text is there for a made-up name: nobody repeated that.
+
+    `for_visitors` has the pages that everyone gets. Our text can be the name of the whole site, and
+    then it is on every page.
     """
 
     def ask(address: str) -> Answer | None:
@@ -889,8 +1077,20 @@ def _echoes(
         last = made_up() if works else None
         if last is None or last.status < 500:
             return None
-    # Every name can lead to the same list.
-    return [] if leave and any(contains(echo, canary) for echo in echoes) else echoes
+    if not any(contains(echo, canary) for echo in echoes):
+        return echoes
+    # Every name leads to the same file or list. Or our text is just on every page.
+    part = split_address(path)[0]
+    made_up = [f"/{secrets.token_hex(8)}/{secrets.token_hex(8)}" for _ in range(2)]
+    missing = [replayer.get((f"http://{part}" if part else "") + p, headers) for p in made_up]
+    if any(page is None or page.status == 429 for page in missing):
+        return None
+    # One page with our text can be a leak too, such as a start page with a list of new notes.
+    shown = [samples for samples in for_visitors if samples[0].ok]
+    on_all = bool(shown) and all(contains(samples[0], canary) for samples in shown)
+    if not on_all and not contains(missing[0], canary):
+        return []
+    return echoes if any(same_page(answer, s, [canary]) for s in [*shown, missing]) else None
 
 
 def _only_asks_for_login(
@@ -981,7 +1181,13 @@ def _follow(
 
 
 def _look_behind(
-    replayer: Replayer, path: str, headers: list, answer: Answer, canary: str, leave: tuple
+    replayer: Replayer,
+    path: str,
+    headers: list,
+    answer: Answer,
+    canary: str,
+    for_visitors: list[list[Answer]],
+    leave: tuple,
 ) -> tuple[Answer | None, bool | None]:
     """Follow this redirect of `path`. Return the answer that counts, and if our text is behind it.
 
@@ -994,9 +1200,9 @@ def _look_behind(
         return answer, None
     # A page can repeat its own address, or the one where we started, also if its own address only
     # has that one in code.
-    shown = _shows_canary(replayer, end.path, headers, end, canary, leave)
+    shown = _shows_canary(replayer, end.path, headers, end, canary, for_visitors, leave)
     if shown and canary in unquote(path):
-        shown = _shows_canary(replayer, path, headers, end, canary, leave)
+        shown = _shows_canary(replayer, path, headers, end, canary, for_visitors, leave)
     return {True: end, False: answer, None: None}[shown], shown
 
 
@@ -1006,22 +1212,25 @@ def _shows_canary(
     headers: list,
     answer: Answer | None,
     canary: str,
+    for_visitors: list[list[Answer]],
     leave: tuple | None = None,
+    control: Answer | None = None,
 ) -> bool | None:
     """Tell if our text is in this answer, and not only because it repeats the address.
 
-    With `leave`, this is the page behind a redirect of `path`, see `_echoes`. Return None if this
-    answer says nothing. That is not the same as a page that is closed.
+    With `leave`, this is the page behind a redirect of `path`, see `_echoes`. `control` is the same
+    page as its owner sees it. Return None if this answer says nothing. That is not the same as a
+    page that is closed.
     """
     if answer is None or answer.status == 429:
         return None
     if contains(answer, canary):
         if canary not in unquote(path):
             return True
-        echoes = _echoes(replayer, path, headers, answer, canary, leave)
+        echoes = _echoes(replayer, path, headers, answer, canary, for_visitors, leave)
         if echoes is None:
             return None
-        if not (echoes and same_page(answer, echoes, also_ignore=[canary])):
+        if not (echoes and only_repeats(answer, echoes, canary, control)):
             return True
     if answer.unreadable:
         replayer.limit.missed(UNREADABLE)
@@ -1100,6 +1309,7 @@ class _KnownPages:
 @dataclass
 class ListingCheck:
     results: list[Result] = field(default_factory=list)  # only the folders that show a list
+    files: list[Result] = field(default_factory=list)  # the ones that send our file itself
     closed: list[str] = field(default_factory=list)
 
 
@@ -1147,10 +1357,19 @@ def check_listings(
                 # but leave a page that the browser opened itself to check 1.
                 skip = folder in opened or canary in unquote(folder)
                 has_upload = answer.ok and any(contains(answer, name) for name in uploads)
-                if not is_listing(answer) and (skip or not has_upload):
+                listed = is_listing(answer)
+                if not listed and (skip or not has_upload):
                     check.closed.append(folder)
                     continue
-                ours = next((name for name in shown if contains(answer, name)), None)
+                page = replace(answer, headers=[])  # the name of a download is not on the page
+                on_page = any(contains(page, name) for name in uploads)
+                if not listed and (_is_one_file(answer) or not on_page):
+                    # Our file opens without its name. Its full address can still be closed.
+                    reason = f"the answer contains {canary}"
+                    file = Result(folder, Verdict.CONFIRMED, reason, phase.account)
+                    check.files.append(replace(file, picture=_is_picture(answer)))
+                    continue
+                ours = next((name for name in shown if contains(page, name)), None)
                 verdict = Verdict.CONFIRMED if ours else Verdict.REVIEW
                 # Without spaces and new lines, a name can't look like a sentence of ours.
                 reason = "shows a list of files"
@@ -1158,6 +1377,16 @@ def check_listings(
                     reason = f"the list of files contains {quote(ours)}"
                 check.results.append(Result(folder, verdict, reason, phase.account))
     return check
+
+
+def _is_picture(answer: Answer) -> bool:
+    return answer.header("Content-Type").strip().lower().startswith("image/")
+
+
+def _is_one_file(answer: Answer) -> bool:
+    kind = answer.header("Content-Type").strip().lower()
+    is_download = answer.header("Content-Disposition").strip().lower().startswith("attachment")
+    return is_download or kind.startswith(("image/", "audio/", "video/"))
 
 
 def _folders_above(path: str) -> list[str]:
@@ -1179,6 +1408,7 @@ class LogoutCheck:
     not_tested: str | None = None  # why
     token_expires: float | None = None
     credential: str = "Cookie"  # the header that keeps the user logged in
+    needs: tuple[tuple[str, str], ...] = ()  # the other headers, for the first one in `still_open`
 
 
 def check_after_logout(
@@ -1186,14 +1416,14 @@ def check_after_logout(
 ) -> LogoutCheck:
     """Request private pages with the credentials from before the logout."""
     if not first.private:
-        why = "no page was found that is protected by the login"
+        why = "no protected page was found that is different with your login"
         why = LOGIN_ENDED if first.session_ended else why
         return LogoutCheck(not_tested=replayer.limit.why(why))
     logout = next((e for e in after if _is_logout_request(e)), None)
     if logout is None:
         return LogoutCheck(not_tested=replayer.limit.why("no logout request was recorded"))
 
-    check, why = LogoutCheck(), NO_USE
+    check, why, still_open_pages = LogoutCheck(), NO_USE, []
     with replayer.limit.keep_results():
         for page in replayer.limit.each(first.private):
             # The app may have replaced the cookies right up to the logout itself.
@@ -1214,12 +1444,30 @@ def check_after_logout(
             if still_open and _open_to_all(replayer, page, first.canary):
                 why = "without a login, the pages look the same now"
                 continue
+            if still_open and not _needs_the_login(replayer, page, first.canary):
+                why = NOT_THE_LOGIN
+                continue
             check.tested += 1
             if still_open:
-                check.still_open.append(page.path)
+                still_open_pages.append(page)
                 check.token_expires = token_expiry(page.session)
                 if page.session.authorization:
                     check.credential = "Authorization"
+    # The command opens the first one, so not a page where we took something out of the address.
+    still_open_pages.sort(key=lambda page: page.path != page.exchange.path)
+    check.still_open = [page.path for page in still_open_pages]
+    # Only now, because an app can end the session if a header is not there.
+    with replayer.limit.keep_results():
+        for page in still_open_pages[:1]:
+            sent = page.session.headers(page.exchange)
+
+            def opens(names: set[str], page=page, sent=sent) -> bool:
+                answer = replayer.get(page.path, [h for h in sent if h[0].lower() in names])
+                return answer is not None and (
+                    same_page(answer, page.samples) or _has_our_text(page, answer, first.canary)
+                )
+
+            check.needs = headers_for_command(check.credential, sent, opens)
     check.unanswered = len(first.private) - check.tested
     if not check.tested:
         check.not_tested = replayer.limit.why(why)
@@ -1257,6 +1505,21 @@ def _open_to_all(replayer: Replayer, page: Private, canary: str) -> bool:
         answer and (same_page(answer, page.samples) or _has_our_text(page, answer, canary))
         for answer in nobody
     )
+
+
+def _needs_the_login(replayer: Replayer, page: Private, canary: str) -> bool:
+    """Tell if this page needs the old session, and not only a header that we left out without it.
+
+    We don't know what that header is. If it opens this page by itself, it can be a login, or
+    everyone can send it. Everyone may have the frame of a page, but only a login gives our text.
+    """
+    unknown = unknown_headers(page.exchange, page.headers)
+    if not unknown:
+        return True
+    answer = replayer.get(page.path, [*page.headers, *unknown])
+    if says_nothing(answer):
+        return False
+    return not same_page(answer, page.samples) or _has_our_text(page, answer, canary)
 
 
 def _is_signed(page: Private) -> bool:
@@ -1337,8 +1600,15 @@ def check_other_account(
         why = replayer.limit.why("could not use the session of the second account")
         return OtherAccountCheck(not_tested=why)
 
+    def shows(page: Protected, headers: list, answer: Answer | None, control: Answer):
+        asked = replayer, page.path, headers, answer, canary
+        if _only_asks_for_login(*asked, first.visitor_paths):
+            return False
+        return _shows_canary(*asked, first.login_pages, control=control)
+
     shared = any(e.canary_received for e in second)
     check, silent = OtherAccountCheck(), False
+    in_commands = {}  # the first page of each finding, because only that one gets a command
     with replayer.limit.keep_results():
         for page in replayer.limit.each(first.protected):
             control = replayer.get(page.exchange.path, page.session.headers(page.exchange))
@@ -1353,9 +1623,7 @@ def check_other_account(
             answer = replayer.get(page.path, headers)
             if answer:
                 session.learn(answer.headers)
-            asked = replayer, page.path, headers, answer, canary
-            closed = _only_asks_for_login(*asked, first.visitor_paths)
-            shown = False if closed else _shows_canary(*asked)
+            shown = shows(page, headers, answer, control)
             if shown is None:
                 silent = True
                 continue
@@ -1370,15 +1638,39 @@ def check_other_account(
                 )
             else:
                 verdict, reason = Verdict.CONFIRMED, f"the second account can read {canary}"
-            check.results.append(Result(page.path, verdict, reason, page.account))
+            found = Result(page.path, verdict, reason, page.account)
+            check.results.append(replace(found, picture=_is_picture(answer)))
+            number = len(check.results) - 1
+            # The report has another finding for addresses that nobody can guess.
+            kind = not shared and is_secret(page.path)
+            in_commands.setdefault(kind, (number, page, answer, control))
+    if session.authorization:
+        check.credential = "Authorization"
+    # Only now, because an app can end the session if a header is not there.
+    with replayer.limit.keep_results():
+        for number, page, seen, control in replayer.limit.each(in_commands.values()):
+
+            def opens(names: set[str], page=page, seen=seen, control=control) -> bool:
+                sent = as_someone_else(page, second, session)
+                sent = [header for header in sent if header[0].lower() in names]
+                answer = replayer.get(page.path, sent)
+                # An error can have our text too, if that is in the address.
+                if answer is None or answer.status != seen.status or not contains(answer, canary):
+                    return False
+                if not same_page(answer, [seen]) and not shows(page, sent, answer, control):
+                    return False
+                session.learn(answer.headers)
+                return True
+
+            sent = as_someone_else(page, second, session)
+            needs = headers_for_command(check.credential, sent, opens)
+            check.results[number] = replace(check.results[number], needs=needs)
     known = {*check.closed, *(result.path for result in check.results)}
     check.unanswered = len({p.path for p in first.protected if p.has_canary} - known)
     if not check.tested:
         check.not_tested = replayer.limit.why(
             NO_USE if silent else "no private page had our test text in it"
         )
-    if session.authorization:
-        check.credential = "Authorization"
     return check
 
 
@@ -1545,7 +1837,7 @@ def check_login_headers(
         asked = replayer, page.path, headers, answer, canary
         if _only_asks_for_login(*asked, first.visitor_paths):
             return False
-        shown = _shows_canary(*asked)
+        shown = _shows_canary(*asked, first.login_pages)
         if shown is None:
             no_answer.add(page.path)
         return bool(shown)

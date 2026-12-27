@@ -2,7 +2,7 @@
 
 import html
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.utils import parsedate_to_datetime
 from enum import Enum
 from urllib.parse import quote, unquote
@@ -10,7 +10,7 @@ from urllib.parse import quote, unquote
 from unlatched.record import split_address
 
 REDIRECTS = (301, 302, 303, 307, 308)
-REFUSALS = (401, 403, 404)
+REFUSALS = (401, 403, 404, 410)
 
 
 class Verdict(Enum):
@@ -31,6 +31,7 @@ class Answer:
     headers: list[tuple[str, str]]
     body: bytes
     unreadable: bool = False  # `body` is still packed, so we can't look for our text in it
+    cut: bool = False  # `body` is only the start
 
     def header(self, name: str) -> str:
         return next((v for n, v in self.headers if n.lower() == name.lower()), "")
@@ -77,7 +78,7 @@ def classify(
     if anonymous.status == 429:
         return Classified(Verdict.SKIPPED, "the app said there were too many requests")
     if contains(anonymous, canary) and echoes is not None:
-        if not (echoes and same_page(anonymous, echoes, also_ignore=[canary])):
+        if not (echoes and only_repeats(anonymous, echoes, canary, control)):
             return Classified(Verdict.CONFIRMED, f"the answer contains {canary}")
     refused = anonymous.status in REFUSALS or anonymous.status in REDIRECTS
     not_sure = echoes is None and contains(anonymous, canary)
@@ -86,6 +87,10 @@ def classify(
     # Some apps show their login page on every address, also before login. So look at this before
     # calling a page public, but don't compare a page with itself.
     others = [samples for samples in known_pages if samples[0].path != anonymous.path]
+    if not_sure and anonymous.ok:
+        # We never sent our text for these, so with it on them, they can be the file itself: some
+        # apps never look at the name in an address.
+        others = [s for s in others if not any(contains(sample, canary) for sample in s)]
     if any(same_page(anonymous, samples) for samples in others):
         return Classified(Verdict.PROTECTED)
     if refused:
@@ -111,6 +116,23 @@ def says_nothing(answer: Answer | None) -> bool:
 
 def contains(answer: Answer, canary: str) -> bool:
     return canary.lower() in answer.text.lower()
+
+
+def only_repeats(
+    answer: Answer, echoes: list[Answer], canary: str, control: Answer | None = None
+) -> bool:
+    """Tell if our text is in this answer only because it is in the address.
+
+    `echoes` has the answers for made-up names, and our real text is not in those. `control` is the
+    page with a login.
+    """
+    if same_page(answer, echoes, also_ignore=[canary]):
+        return True
+    # "Not found" can have the name of a project at the top, but only if that project exists. An app
+    # can also give the wrong status to the page itself or to a file, and then it is a leak.
+    is_page = control and same_page(replace(answer, status=control.status), [control])
+    is_file = answer.header("Content-Disposition")
+    return answer.status in REFUSALS and not is_page and not is_file
 
 
 # --- The same page ----------------------------------------------------------
@@ -209,3 +231,18 @@ class Result:
     reason: str
     account: str | None
     redirected: bool = False  # what we found is behind a redirect
+    needs: tuple[tuple[str, str], ...] = ()  # headers without which nobody sees it, as we sent them
+    picture: bool = False
+    without_text: bool = False  # True: we looked, and our test text was not in the answer
+    for_everyone: bool = False  # protected, but the page is the same with a login as without one
+
+
+def is_secret(path: str) -> bool:
+    """Tell if an address has a part that nobody can guess: a long random code or a UUID."""
+    if re.search(r"[0-9a-f]{20,}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", path, re.I):
+        return True
+    # Small letters, capitals and digits together. A long title in an address doesn't have those.
+    return any(
+        re.search(r"[a-z]", word) and re.search(r"[A-Z]", word) and re.search(r"\d", word)
+        for word in re.findall(r"[A-Za-z0-9]{20,}", path)
+    )

@@ -1,6 +1,7 @@
 """Whatever happens during a run, everything that it started has to go away again."""
 
 import contextlib
+import json
 import os
 import signal
 import subprocess
@@ -13,8 +14,9 @@ from conftest import TINY, FakePerson, docker_objects, eventually
 from unlatched import run, sandbox
 from unlatched.cli import _stoppable
 from unlatched.compose import ComposeError, RealAddress, one_line
-from unlatched.record import Exchange
-from unlatched.run import Options, run_app
+from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange
+from unlatched.replay import before_login
+from unlatched.run import Options, Recording, run_app
 from unlatched.sandbox import Parsed, SandboxError
 
 UNLATCHED = [sys.executable, "-m", "unlatched.cli"]
@@ -62,6 +64,7 @@ def docker_calls(monkeypatch, tmp_path):
     monkeypatch.setattr(sandbox, "let_people_in", lambda *args: True)
     monkeypatch.setattr(sandbox, "app_logs", lambda *args, **options: "a log")
     monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [])
+    monkeypatch.setattr(sandbox, "crashed_services", lambda *args: [])
     monkeypatch.setattr(run.automatic, "download_packages", lambda: None)
     monkeypatch.setattr(run, "ignore_signals", lambda: None)
     monkeypatch.setattr(run, "Parts", lambda *args, **_: parts("localhost:3000"))
@@ -231,6 +234,29 @@ def read_until(source, text):
         part = os.read(source, 1000).decode(errors="replace")
         assert part, f"ended early:\n{output}"
         output += part
+
+
+def test_the_other_browser_is_never_a_part_of_the_account(state_dir, monkeypatch):
+    def seen(path, browser, started):
+        return Exchange(started, "GET", path, [("User-Agent", browser)], 200)
+
+    recording = Recording("0123456789ab")
+    recording.start(BEFORE_LOGIN)
+    recording.start(LOGGED_IN, "account 1")
+    now = recording.phases[-1].started
+    login = seen("/login", "Firefox", now + 2)
+    # The first browser goes on, and its session can change. The other one can go on after us too.
+    requests = [seen("/", "Chrome", now + 1), login, seen("/news", "Chrome", now + 3)]
+    requests.append(seen("/later", "Firefox", now + 9))
+    monkeypatch.setattr("unlatched.run.load_recording", lambda file: requests)
+    recording.other_browser(now + 1.5, now + 5, {"Chrome"}, [])
+    # Nobody saw another one. So this can be a new window of the first, without the login.
+    assert [e.path for e in recording.current()] == ["/"]
+    recording.other_browser(now + 1.5, now + 1.5, {"Chrome"}, [login])
+    found = [([e.path for e in group], p.account) for p, group in recording.split().items()]
+    assert found == [([], None), (["/", "/news"], "account 1"), (["/login"], None)]
+    assert [e.path for e in recording.current()] == ["/", "/news"]
+    assert [e.path for e in before_login(recording.split())] == ["/login"]
 
 
 @pytest.mark.docker
@@ -519,6 +545,416 @@ def test_blank_variables_and_env_file_messages(tmp_path, monkeypatch):
     assert "These variables have no value" not in person.screen
 
 
+# Only some versions of Compose say in front of this which part it is about.
+DOCKER_ERROR = (
+    "The app did not start:\n"
+    " Container unlatched-0123456789ab-{service}-1 Error response from daemon:"
+    " runc create failed: error during container init: error mounting"
+    ' "/var/lib/docker/volumes/unlatched-0123456789ab_vol2/_data" to rootfs at "{place}": not a'
+    " directory: Are you trying to mount a directory onto a file (or vice-versa)?"
+)
+MOUNTS = [
+    ("db", "volumes", "/srv/db is not mounted (it is a folder), /data starts empty"),
+    ("db", "volumes", "/srv/a is not mounted (it is larger than 1 MB), /etc/app starts empty"),
+    ("web", "volumes", "/srv/b is not mounted (it is larger than 1 MB), /etc/app starts empty"),
+    ("web", "volumes", "/srv/c is not mounted (it does not exist), /etc/app.d starts empty"),
+]
+
+
+def refused(service, place, monkeypatch, logs="database: no such file"):
+    from unlatched.compose import Change
+
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: logs)
+    person = FakePerson()
+    changes = [Change(*change, warning=True) for change in MOUNTS]
+    error = DOCKER_ERROR.format(service=service, place=place)
+    run._explain_failure(person, "0123456789ab", changes, error=error, refused_by=[service])
+    return person.screen
+
+
+@pytest.mark.parametrize(
+    ("service", "place", "source"),
+    [
+        ("db", "/etc/app", "/srv/a"),
+        ("web", "/etc/app", "/srv/b"),
+        ("web", "/etc/app.d", "/srv/c"),
+    ],
+)
+def test_the_mount_that_docker_refuses_is_named(monkeypatch, service, place, source):
+    screen = refused(service, place, monkeypatch)
+    assert f"Likely cause: {service}  volumes: {source} is not mounted" in screen
+    assert screen.count("Likely cause") == 1
+    # In the user's own file it can be right, so say what to do about it here.
+    assert "copy of your compose file" in screen
+
+
+def test_a_place_that_we_did_not_change_is_not_named(monkeypatch):
+    # Then the log is still the best that we have.
+    screen = refused("web", "/etc/other", monkeypatch)
+    assert "Likely cause: db  volumes: /srv/db" in screen
+    assert "copy of your compose file" not in screen
+
+
+def test_a_failed_start_explains_the_error_of_docker(docker_calls, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sandbox, "start", fails)
+    monkeypatch.setattr(run, "_explain_failure", lambda *args, **kw: seen.append(kw["error"]))
+    with pytest.raises(SandboxError):
+        run_app(TINY, FakePerson(interactive=False))
+    assert seen == ["it did not start"]
+
+
+def test_a_part_that_others_wait_for_can_run_for_a_moment(monkeypatch):
+    # Between two tries, Docker says that it runs. Then the user would not hear that it stopped.
+    def container(name, status, restarts):
+        state = {"Status": status, "ExitCode": 0}
+        labels = {"com.docker.compose.service": name}
+        return {"RestartCount": restarts, "State": state, "Config": {"Labels": labels}}
+
+    found = [container("web", "created", 0), container("db", "running", 2)]
+    found.append(container("worker", "running", 2))
+    monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [("a", "web")])
+    monkeypatch.setattr(sandbox, "docker", lambda *args: json.dumps(found))
+    assert sandbox.crashed_services("0123456789ab") == []
+    assert sandbox.crashed_services("0123456789ab", "web") == []
+    assert sandbox.crashed_services("0123456789ab", "web", "db") == ["db"]
+
+
+def part(name, status, restarts=0, code=0, health=None, error=""):
+    """Return what Docker says about a container."""
+    state = {"Status": status, "ExitCode": code, "Error": error}
+    if health:
+        state["Health"] = {"Status": health}
+    labels = {"com.docker.compose.service": name}
+    return {"RestartCount": restarts, "State": state, "Config": {"Labels": labels}}
+
+
+HEALTHY, DONE = "service_healthy", "service_completed_successfully"
+
+
+@pytest.mark.parametrize(
+    ("db", "others", "expected"),
+    [
+        # What Docker says a moment after Compose gave up. It depends on that moment.
+        (part("db", "restarting", 3, 1, "unhealthy"), [], ["db"]),
+        (part("db", "running", 2, 0, "starting"), [], ["db"]),
+        (part("db", "exited", 0, 1, "unhealthy"), [], ["db"]),
+        (part("db", "exited", 0, 0, "unhealthy"), [], ["db"]),
+        # It stopped once and works now, or it never stopped.
+        (part("db", "running", 1, 0, "healthy"), [], []),
+        (part("db", "running", 0, 0, "unhealthy"), [], []),
+        # Compose gave up for another reason: Docker refused a part, or a preparation failed.
+        (part("db", "running", 1, 0, "starting"), [part("x", "created", error="no user")], []),
+        (part("db", "running", 1, 0, "starting"), [part("prepare", "exited", code=1)], []),
+        (part("db", "running", 1, 0, "starting"), [part("prepare", "exited")], ["db"]),
+    ],
+)
+def test_the_part_that_compose_gave_up_on(monkeypatch, db, others, expected):
+    waits = {"db": {"condition": HEALTHY, "required": True}, "prepare": {"condition": DONE}}
+    services = {"web": {"depends_on": waits}, "db": {}, "prepare": {}, "x": {}}
+
+    def found(web, services=services):
+        monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [("a", "web")])
+        monkeypatch.setattr(sandbox, "docker", lambda *args: json.dumps([web, db, *others]))
+        return sandbox.gave_up_on("0123456789ab", services)
+
+    assert found(part("web", "created")) == expected
+    # If the other part did start, or can do without this one, nobody waited for it.
+    assert found(part("web", "running")) == []
+    for config in ({"condition": HEALTHY, "required": False}, {"condition": "service_started"}):
+        assert found(part("web", "created"), {"web": {"depends_on": {"db": config}}}) == []
+
+
+def test_docker_knows_which_part_it_refused(monkeypatch):
+    found = [part("api", "created"), part("web", "created", code=127, error="error mounting")]
+    monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [("a", "web")])
+    monkeypatch.setattr(sandbox, "docker", lambda *args: json.dumps(found))
+    assert sandbox.refused_services("0123456789ab") == ["web"]
+
+
+ID = "3d75be0d33c1766fa71ebe84b9fce260b70d5c5e15046bdad8571911fd2683ca"
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        f"/var/lib/docker/rootfs/overlayfs/{ID}",
+        f"/var/lib/docker/overlay2/{ID}/merged",
+        f"/mnt/my disk/docker/100000.100000/overlay2/{ID}/merged",
+        f"/var/lib/docker/fuse-overlayfs/{ID}/merged",
+        f"/var/lib/docker/vfs/dir/{ID}",
+        f"/var/lib/docker/btrfs/subvolumes/{ID}",
+    ],
+)
+@pytest.mark.parametrize("place", ["/etc/app", "/etc/app.d", "/merged/my app"])
+def test_an_older_docker_refuses_a_mount_before_there_is_a_container(folder, place):
+    # Up to at least 29.4, Docker first copies what the image has in that place to our volume.
+    from unlatched.compose import Change
+
+    what = f"is not mounted (it is a folder), {place} starts empty"
+    changes = [Change(name, "volumes", f"/srv/{name} {what}") for name in ("api", "web")]
+    error = f"Error response from daemon: source {folder}{place} is not directory"
+    assert sandbox.refused_mount(error, changes, ["web"]) == changes[1]
+    # A wrong name is worse than none.
+    for refused_by in ([], ["db"]):
+        assert sandbox.refused_mount(error, changes, refused_by) is None
+    assert sandbox.refused_mount(error.replace(place, "/etc"), changes, ["web"]) is None
+
+
+def test_a_part_without_a_container_can_only_be_known_from_compose(monkeypatch):
+    monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [])
+    before = " Container unlatched-0123456789ab-api-1 Creating\n"
+    said = "Error response from daemon: source /x is not directory"
+    line = f" Container unlatched-0123456789ab-my-web-1 {said}\n"
+    assert sandbox.refused_services("0123456789ab", f"{before}{line}{said}") == ["my-web"]
+    assert sandbox.refused_services("0123456789ab", f"{before}{said}") == []
+
+
+def test_a_mount_of_an_unknown_part_is_no_likely_cause(monkeypatch):
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "")
+    from unlatched.compose import Change
+
+    changes = [Change(*change, warning=True) for change in MOUNTS]
+    person = FakePerson()
+    error = f"Error response from daemon: source /d/overlayfs/{ID}/etc/app is not directory"
+    run._explain_failure(person, "0123456789ab", changes, error=error)
+    assert "Docker refused to start it: source" in person.screen
+    assert "Likely cause" not in person.screen
+
+
+def test_a_failed_start_looks_at_the_part_that_others_wait_for(docker_calls, monkeypatch):
+    asked = []
+    monkeypatch.setattr(sandbox, "start", fails)
+    monkeypatch.setattr(sandbox, "gave_up_on", lambda run_id, services: ["db"])
+    monkeypatch.setattr(sandbox, "crashed_services", lambda _, *names: asked.extend(names) or [])
+    with pytest.raises(SandboxError):
+        run_app(TINY, FakePerson(interactive=False))
+    assert asked == ["web", "db"]
+
+
+def test_an_app_without_restart_is_not_touched(docker_calls, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(sandbox, "stop_restarts", lambda run_id: stopped.append(run_id))
+    run_app(TINY, FakePerson())
+    assert stopped == []
+    web = {"image": "a", "ports": [{"published": "80", "target": 80}], "restart": "always"}
+    monkeypatch.setattr(sandbox, "parse_compose", lambda *_: Parsed({"services": {"web": web}}))
+    run_app(TINY, FakePerson())
+    assert len(stopped) == 1
+
+
+def values_missing(changes=("env_file",), blank=(), env_file=None):
+    from unlatched.compose import Change
+
+    options = Options(env_file=env_file)
+    test = run._Test(
+        *(FakePerson(), "0123456789ab", 4000, "", options, [], [], {}, None), blank_variables=blank
+    )
+    test.changes = [Change("web", key, "not read: .env", warning=True) for key in changes]
+    return test.missing_values()
+
+
+def test_an_app_that_only_gives_errors_can_miss_its_settings():
+    for text in (values_missing(), values_missing(changes=(), blank=["API_SECRET"])):
+        assert "can be the cause" in text
+        assert "one NAME=value per line" in text and "--env-file" in text
+        assert "real" in text  # never their own ones
+    assert "API_SECRET" in values_missing(blank=["API_SECRET"])
+    # With test values, or if nothing is missing, this is no advice.
+    assert values_missing(env_file="test.env") == values_missing(changes=("ports",)) == ""
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+@pytest.mark.parametrize("why", [run.ONLY_ERRORS, "the start page did not open", "bad login"])
+def test_the_advice_starts_with_the_settings_that_the_app_misses(monkeypatch, why, interactive):
+    class Browser(contextlib.nullcontext):
+        def __init__(self, *args, **values):
+            super().__init__(self)
+
+        def remove(self):
+            pass
+
+    def use_the_app(self):
+        raise run.CannotEnter(why)
+
+    monkeypatch.setattr(run, "AutomaticBrowser", Browser)
+    monkeypatch.setattr(run.ByBrowser, "use_the_app", use_the_app)
+    monkeypatch.setattr(run, "find_setup_code", lambda run_id: SimpleNamespace(code=""))
+    monkeypatch.setattr(run, "ByHand", lambda *args: SimpleNamespace(use_the_app=lambda: None))
+    monkeypatch.setattr(run._Test, "explain_crashes", lambda self: [])
+    monkeypatch.setattr(run._Test, "save_help", lambda self, *_: None)
+    monkeypatch.setattr(run._Test, "missing_values", lambda self: "Your values are missing.")
+    monkeypatch.setattr(sandbox, "let_people_in", lambda *args: True)
+    replayer = run.Replayer("http://127.0.0.1:9", "s3cret", proxy_runs=lambda: True)
+    parts = SimpleNamespace(
+        own=None, places={}, container_ports={}, replayer=replayer, way_out=lambda: None
+    )
+    person = FakePerson(interactive=interactive)
+    test = run._Test(person, "0123456789ab", 4000, "canary", Options(), [], [], {}, parts)
+    with contextlib.ExitStack() as stack:
+        if interactive:
+            test.get_in(stack)
+            said = person.screen
+        else:
+            with pytest.raises(SandboxError) as error:
+                test.get_in(stack)
+            said = str(error.value)
+    # A login that doesn't work has nothing to do with those.
+    assert ("Your values are missing." in said) == (why != "bad login")
+    if why == run.ONLY_ERRORS:
+        assert said.index("Your values") < said.index("start")
+
+
+def test_an_env_file_as_the_likely_cause_comes_with_what_to_do(monkeypatch):
+    from unlatched.compose import Change
+
+    change = Change("web", "env_file", "not read: .env", warning=True)
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "DB_PASS is not set")
+    person = FakePerson()
+    run._explain_failure(person, "0123456789ab", [change])
+    assert "--env-file" in person.screen.split("Likely cause: web  env_file")[1]
+
+
+def test_an_env_file_is_named_next_to_another_likely_cause(monkeypatch):
+    from unlatched.compose import Change
+
+    changes = [
+        Change("db", "volumes", "/srv/db is not mounted (it is a folder)", warning=True),
+        Change("web", "env_file", "not read: .env", warning=True),
+    ]
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "something failed")
+    person = FakePerson()
+    run._explain_failure(person, "0123456789ab", changes)
+    after = person.screen.split("Likely cause: db  volumes")[1]
+    assert "env_file" in after and "--env-file" in after
+
+
+def stopped_with(monkeypatch, logs, changes, stopped, **values):
+    """Return what we say if these parts stopped. The logs are for each service."""
+    from unlatched.compose import Change
+
+    def app_logs(run_id, only=None):
+        return "\n".join(text for name, text in logs.items() if only is None or name in only)
+
+    monkeypatch.setattr(sandbox, "app_logs", app_logs)
+    person = FakePerson()
+    changes = [Change(*change[:3], warning=True, host_power=len(change) > 3) for change in changes]
+    run._explain_failure(person, "0123456789ab", changes, stopped=stopped, **values)
+    return person.screen
+
+
+WEB_VOLUME = ("web", "volumes", "/srv/web is not mounted (it does not exist), /data starts empty")
+DB_VOLUME = ("db", "volumes", "/srv/db is not mounted (it does not exist), /db starts empty")
+WEB_SOCKET = ("web", "volumes", "/var/run/docker.sock is removed", "power")
+
+
+def test_only_the_log_of_the_part_that_stopped_tells_the_cause(monkeypatch):
+    # Many databases write a harmless "not found" at every start.
+    logs = {"web": "the database does not answer yet", "db": "locale: not found"}
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME, DB_VOLUME], ["web"])
+    assert "Likely cause" not in screen
+    # But we still show both, because a person can see more in them than we do.
+    assert "does not answer yet" in screen and "locale: not found" in screen
+    # The same words from the part that stopped do count, and only for its own settings.
+    logs["web"] = "/data/settings.json: not found"
+    screen = stopped_with(monkeypatch, logs, [DB_VOLUME, WEB_VOLUME], ["web"])
+    assert "Likely cause: web  volumes: /srv/web" in screen
+    # If nothing stopped, any log can have the reason.
+    logs["web"] = "waiting"
+    screen = stopped_with(monkeypatch, logs, [DB_VOLUME, WEB_VOLUME], [])
+    assert "Likely cause: db  volumes: /srv/db" in screen
+
+
+def test_a_power_that_we_took_from_the_part_that_stopped_is_still_named(monkeypatch):
+    logs = {"web": "cannot connect to the daemon", "db": "ready"}
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME, WEB_SOCKET], ["web"])
+    assert "Likely cause: web  volumes: /var/run/docker.sock" in screen
+    assert "Likely cause" not in stopped_with(monkeypatch, logs, [WEB_SOCKET], ["db"])
+
+
+def test_what_docker_itself_refuses_is_shown_without_a_guess(monkeypatch):
+    # The app never ran, so none of our changes is more likely than another.
+    error = (
+        "The app did not start:\n Container unlatched-0123456789ab-web-1 Starting\n"
+        "Error response from daemon: unable to find user uid: no matching entries in passwd file"
+    )
+    logs, env_file = {"web": "", "db": "ready"}, ("web", "env_file", "not read: .env")
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME, WEB_SOCKET], [], error=error)
+    assert "Docker refused to start it: unable to find user uid: no matching entries" in screen
+    assert "Likely cause" not in screen
+    # A user such as `${UID}` can be one of these.
+    screen = stopped_with(
+        monkeypatch, logs, [WEB_VOLUME, env_file], [], error=error, blank_variables=["UID"]
+    )
+    assert "These variables have no value: UID." in screen
+    assert "did not get the values of its env_file" in screen
+    # Without such an error, the app ran. Then the first warning is still a hint.
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME], [], error="The app did not answer.")
+    assert "Likely cause: web  volumes" in screen and "refused" not in screen
+
+
+def test_missing_values_are_still_named_if_the_log_does_not_say_why(monkeypatch):
+    logs, env_file = {"web": "stopping"}, ("db", "env_file", "not read: .env")
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME, env_file], ["web"])
+    assert "Likely cause" not in screen
+    assert "did not get the values of its env_file" in screen and "--env-file" in screen
+    screen = stopped_with(monkeypatch, logs, [env_file], ["web"], has_values=True)
+    assert "env_file" not in screen
+    screen = stopped_with(monkeypatch, logs, [WEB_VOLUME], ["web"], blank_variables=["TZ"])
+    assert "These variables have no value: TZ." in screen
+    # A setting of another part doesn't hide what this log says.
+    logs["web"] = "API_SECRET must be set, no default found: not found"
+    screen = stopped_with(monkeypatch, logs, [DB_VOLUME], ["web"], blank_variables=["API_SECRET"])
+    assert "Likely cause: variables without a value (API_SECRET)" in screen
+
+
+def test_an_env_file_is_no_likely_cause_if_the_user_gave_the_values(monkeypatch):
+    # The word "required" is also in many messages that have nothing to do with a setting.
+    logs, env_file = {"web": "tool-1.2: required by: app"}, ("web", "env_file", "not read: .env")
+    assert "Likely cause: web  env_file" in stopped_with(monkeypatch, logs, [env_file], ["web"])
+    for stopped in (["web"], []):
+        screen = stopped_with(monkeypatch, logs, [env_file], stopped, has_values=True)
+        assert "env_file" not in screen and "Likely cause" not in screen
+        assert "required by: app" in screen
+    # Something else that fits is still named.
+    logs["web"] += ". /data/settings.json: not found"
+    screen = stopped_with(monkeypatch, logs, [env_file, WEB_VOLUME], ["web"], has_values=True)
+    assert "Likely cause: web  volumes" in screen
+
+
+def test_a_failed_start_tells_which_part_stopped(docker_calls, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sandbox, "start", fails)
+    monkeypatch.setattr(sandbox, "crashed_services", lambda run_id, main="": ["db", main])
+    monkeypatch.setattr(run, "_explain_failure", lambda *args, **kw: seen.append(kw["stopped"]))
+    with pytest.raises(SandboxError):
+        run_app(TINY, FakePerson(interactive=False))
+    assert seen == [["db", "web"]]
+
+
+def test_the_port_to_choose_is_the_one_inside_the_container():
+    with pytest.raises(ComposeError, match="inside the container") as error:
+        run._choose_entry(FakePerson(), {"services": {"web": {}}}, Options())
+    assert "in your browser" in str(error.value)
+
+
+def test_a_mistake_of_ours_says_so_and_where_to_report_it():
+    for has_login in (True, False):
+        for lines in run._advice_for("the automatic browser failed: x", has_login=has_login):
+            text = " ".join([lines] if isinstance(lines, str) else lines)
+            assert "mistake in unlatched" in text
+            assert "unlatched-help.md" in text and "issues/new?template=bug.yml" in text
+    # Here the app can be too slow or too large, so we don't know that it is a mistake.
+    slow = run._advice_for("the automatic browser stopped, because it took too long")
+    assert "mistake" not in slow[0]
+
+
+def test_someone_without_a_login_hears_where_to_find_one():
+    for lines in run.DEFAULT_ADVICE:
+        text = " ".join([lines] if isinstance(lines, str) else lines)
+        assert "documentation" in text and "--user" in text and "--password" in text
+
+
 def test_ssh_tunnel_explains_what_to_replace_if_the_address_is_internal(monkeypatch):
     monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 50000 172.16.0.4 22")
     monkeypatch.setattr(run.getpass, "getuser", lambda: "me")
@@ -555,6 +991,20 @@ def test_ssh_tunnel_explains_what_to_replace_if_the_address_is_internal(monkeypa
         ("the start page did not open", False, None, False, True, False),
         ("the sign-up page has a captcha", False, None, False, True, False),
         ("the app only answered with errors", False, None, False, True, False),
+        ("the app said that there were too many requests", False, None, False, True, False),
+        ("the app said that there were too many requests", False, ("me", "pw"), False, True, False),
+        # Our own problem, so nothing about a login helps.
+        ("the automatic browser failed: 'int' has no 'x'", False, None, False, True, False),
+        ("the automatic browser failed: Timeout", False, ("me", "pw"), False, True, False),
+        ("the automatic browser stopped.", False, None, False, True, False),
+        (
+            "the automatic browser stopped, because it took too long",
+            False,
+            None,
+            False,
+            True,
+            False,
+        ),
         # A loose word inside another reason does not trigger a special case.
         ("something else about captcha", False, None, True, True, False),
         ("something else about verify your email", False, None, True, True, False),
@@ -639,6 +1089,9 @@ def test_non_interactive_login_advice_matches_each_reason(
         ("the sign-up page has a captcha", [{"tries": "signing up"}], False, False),
         # Server errors -> do not suggest --user.
         ("the app only answered with errors", [], False, False),
+        ("the app said that there were too many requests", [], False, False),
+        # Our own problem -> do not suggest --user.
+        ("the automatic browser failed: 'int' has no 'x'", [], False, False),
     ],
 )
 def test_interactive_login_advice_and_existing_account_hint(
@@ -683,6 +1136,42 @@ def test_interactive_login_advice_and_existing_account_hint(
         assert "--env-file" in person.screen
         assert "No email can arrive in your own browser either" in person.screen
         assert "try in your own browser" not in person.screen
+
+
+def test_the_advice_after_too_many_requests_is_about_that_limit():
+    from unlatched import browser
+
+    assert run.TOO_MANY_REQUESTS is browser.TOO_MANY_REQUESTS
+    for has_login in (False, True):
+        script, person = run._advice_for(run.TOO_MANY_REQUESTS, has_login=has_login)
+        for text in (script, " ".join(person)):
+            assert "setting for this limit" in text and "for the test" in text
+        # A new run starts with an empty app. So waiting only helps for the one that still runs.
+        assert "wait" not in script.lower()
+        assert "Wait a few minutes" in " ".join(person)
+
+    for other in (run.ONLY_ERRORS, run.NO_START, run.BAD_LOGIN, "could not log in"):
+        script, person = run._advice_for(other)
+        assert "limit" not in script + " ".join(person)
+
+
+def test_a_failed_download_says_which_variable_has_no_value(monkeypatch):
+    monkeypatch.setattr(sandbox, "has_image", lambda image: False)
+    failed = SimpleNamespace(returncode=1, stdout="", stderr="")
+    monkeypatch.setattr(sandbox, "_pull", lambda image, say: failed)
+
+    def why(image):
+        services = {"web": {"image": image}}
+        empty = {"me/app:": ["VERSION"]}
+        with pytest.raises(sandbox.SandboxError) as error:
+            run._get_ready(FakePerson(), {"services": services}, Options(manual=True), empty)
+        return str(error.value)
+
+    text = why("me/app:")
+    assert "me/app:" in text and "VERSION has no value" in text and "--env-file" in text
+    assert "docker compose build" not in text
+    # The version is there, so this one can be an image that the user has to build.
+    assert "docker compose build" in why("me/app:1") and "VERSION" not in why("me/app:1")
 
 
 def test_browser_download_message_says_4_gb(monkeypatch):
@@ -775,7 +1264,8 @@ def test_browser_summary_uses_singular_for_one(counts, expected):
 
         def do(self, command, **values):
             if command == "use":
-                return {"ok": True, "failed_uploads": 0, "pages_left": False, **counts}
+                none = {"failed_uploads": 0, "dropped_upload": False, "pages_left": False}
+                return {"ok": True, **none, **counts}
             return {"ok": True}
 
     person = FakePerson()

@@ -14,12 +14,13 @@ from pathlib import Path
 
 from unlatched.automatic import COMMON_LOGINS, StrangerCheck
 from unlatched.browser import REFUSED, UNCLEAR
-from unlatched.classify import Result, Verdict
+from unlatched.classify import Result, Verdict, is_secret
 from unlatched.compare import FORMAT, Check, Comparison, Page
 from unlatched.compose import NOT_A_WEBSITE, Change, one_line, only_docker_knows
 from unlatched.record import CHANGES, LIVE, Contacted, split_address
 from unlatched.replay import (
     APP_REFUSES,
+    COPY_THIS,
     OUR_PASSWORD,
     UNREADABLE,
     Believed,
@@ -42,16 +43,37 @@ LEAK = (
     "probably readable too. Some apps make new things public unless you choose otherwise. Is that "
     "what you want? Then you can ignore this.",
 )
+# The same, if there are only pictures. Many apps show those to everyone on purpose.
+OPEN_PICTURE = (
+    LEAK[0],
+    "The answer is a picture with the text that we saved in the app while logged in. It may be "
+    "meant for everyone, such as a logo or a profile picture. But other pictures that you upload "
+    "are probably readable too. Is that what you want? Then you can ignore this.",
+)
 SECRET_LINK = (
     "Anyone with the link can read this without logging in",
     "The address contains a long random code, so it is hard to guess. That is normal for share "
     "links and feeds. But links also end up in browser history, logs and chats, so check that this "
     "one is meant to work without a login.",
 )
+SECRET_PICTURE = (
+    SECRET_LINK[0],
+    "This is a picture, and its address contains a long random code, so it is hard to guess. It "
+    "may be meant for others, such as a profile picture. But other pictures that you upload can "
+    "work the same way, and links also end up in browser history, logs and chats. Is that what you "
+    "want? Then you can ignore this.",
+)
 OPEN_PAGE = (
     "Answers without a login",
-    "This may be meant for everyone, such as a logo. Open it in a private window and decide "
-    "whether everyone may see it.",
+    "This may be meant for everyone. Open it in a private window and decide whether everyone may "
+    "see it.",
+)
+# The same, if it is only pictures, or if we know that our test text was not in any of them.
+LOGO = (OPEN_PAGE[0], OPEN_PAGE[1].replace("everyone.", "everyone, such as a logo.", 1))
+WITHOUT_TEXT = (
+    OPEN_PAGE[0],
+    "Our test text was not in this, so it may be meant for everyone. But it can still have "
+    "something private in it. Open it in a private window and decide whether everyone may see it.",
 )
 OUR_LISTING = (
     "Anyone can list the uploaded files",
@@ -67,6 +89,18 @@ OLD_SESSION = (
     "The app still accepts the old session after a logout. If someone copied it, for example on a "
     "shared computer, logging out does not stop them.",
 )
+
+COPY_HEADERS = (
+    "press F12 in your browser, open Network and look for a request that has all these headers. "
+    "Copy the whole value of each one."
+)
+# In a report, `COPY_THIS` is only in the commands of these checks.
+FILL_IN = {
+    Check.LOGOUT: f"To fill in this command, before you log out: {COPY_HEADERS}",
+    Check.OTHER_ACCOUNT: f"To fill in this command, log in with the other account. Then "
+    f"{COPY_HEADERS}",
+}
+FILL_IN[Check.SHARING] = FILL_IN[Check.OTHER_ACCOUNT]
 
 KNOWN_LOGIN = (
     "Anyone can log in with a well-known name and password",
@@ -101,6 +135,13 @@ OTHER_ACCOUNT_LINK = (
     "The app checks if someone is logged in, but not who that is. The address contains a long "
     "random code, so it is hard to guess, but links also end up in browser history and chats.",
 )
+OTHER_ACCOUNT_PICTURE = (
+    OTHER_ACCOUNT[0],
+    "The second account could open a picture of the first one. It may be meant for others, such as "
+    "a profile picture. But other pictures that you upload can be open to every account too. Is "
+    "that what you want? Then you can ignore this.",
+)
+OTHER_ACCOUNT_PICTURE_LINK = (OTHER_ACCOUNT_LINK[0], OTHER_ACCOUNT_PICTURE[1])
 SHARED = (
     "Every account can see what the others make",
     "A second account came across what the first one saved, just by looking around. That is how a "
@@ -132,6 +173,14 @@ WELL_KNOWN = {
 }
 # What we call a problem if the address is too long and random to guess.
 WITH_LINK = {LEAK: SECRET_LINK, OTHER_ACCOUNT: OTHER_ACCOUNT_LINK}
+# What we say if all addresses of a problem are pictures.
+OF_PICTURES = {
+    LEAK: OPEN_PICTURE,
+    SECRET_LINK: SECRET_PICTURE,
+    OPEN_PAGE: LOGO,
+    OTHER_ACCOUNT: OTHER_ACCOUNT_PICTURE,
+    OTHER_ACCOUNT_LINK: OTHER_ACCOUNT_PICTURE_LINK,
+}
 
 
 # For `curl`, `[1-9]` is nine addresses, and `/a/../b` is `/b`.
@@ -155,7 +204,7 @@ class Finding:
     paths: list[str]
     check: Check
     url: str
-    login: str = ""  # the headers that the curl command needs to get in
+    login: str = ""  # the headers that the curl command needs, for example to get in
     steps: str = ""  # what to do in a browser, for what one curl command can't show
     own: str = ""  # the address that the app needs, if it doesn't work on every address
     redirected: bool = False  # it is behind a redirect
@@ -171,6 +220,11 @@ class Finding:
         exact = "-g --path-as-is" if CHANGED_BY_CURL.search(path) else ""
         parts = ["curl", follow, exact, _quote(self.url + path), host, self.login]
         return " ".join(filter(None, parts))
+
+    @property
+    def fill_in(self) -> str:
+        """Where to find the values that we left out of the command, if one is not a session."""
+        return FILL_IN[self.check] if COPY_THIS in self.login else ""
 
 
 @dataclass
@@ -206,6 +260,7 @@ class Report:
     images: list[dict[str, str]] = field(default_factory=list)  # which version of the app this was
     comparison: Comparison | None = None  # with an earlier report
     kept: bool = False  # --keep was passed, so don't tell the user to pass it
+    same_for_everyone: int = 0  # protected pages that don't change with a login
 
     @property
     def found(self) -> bool:
@@ -283,10 +338,17 @@ def build_report(
         codes[setup_code] = "<setup-code>"
     stranger = _hide(stranger, codes)
     login = _other_login(others.credential)
-    by_address = [r for r in others.results if r.verdict == Verdict.CONFIRMED]
-    shared = [r for r in others.results if r.verdict == Verdict.REVIEW]
+
+    def hidden(found):
+        # Take out the secrets before we quote these, because nothing changes them later.
+        needs = tuple((n, _hide(v, codes, field="path")) for n, v in found.needs)
+        return replace(found, needs=needs)
+
+    results = [hidden(r) for r in logged_out.results]
+    by_address = [hidden(r) for r in others.results if r.verdict == Verdict.CONFIRMED]
+    shared = [hidden(r) for r in others.results if r.verdict == Verdict.REVIEW]
     findings = [
-        *_group(Check.LOGGED_OUT, logged_out.results, url, LEAK, OPEN_PAGE),
+        *_group(Check.LOGGED_OUT, results, url, LEAK, OPEN_PAGE, saved=canary_seen),
         *_group(Check.LISTING, listings.results, url, OUR_LISTING, LISTING),
         *_group(Check.OTHER_ACCOUNT, by_address, url, OTHER_ACCOUNT, OTHER_ACCOUNT, login),
         *_group(Check.SHARING, shared, url, SHARED, SHARED, login),
@@ -300,12 +362,13 @@ def build_report(
             reason += f", {_expiry(logout.token_expires)}"
         secret = "login-token" if logout.credential == "Authorization" else "session-cookie"
         login = f"-H '{logout.credential}: <your-{secret}>'"
+        login = " ".join([*_as_options(hidden(logout).needs), login])
         old_session = (*OLD_SESSION, reason, logout.still_open, Check.LOGOUT, url, login)
         findings.append(Finding(Verdict.CONFIRMED, *old_session))
     findings += _as_a_stranger(stranger, url, own, https)
     if login_headers.user:
-        hidden = [(name, _hide(value, codes)) for name, value in login_headers.user.headers]
-        user = replace(login_headers.user, headers=hidden)
+        headers = [(name, _hide(value, codes)) for name, value in login_headers.user.headers]
+        user = replace(login_headers.user, headers=headers)
         findings.append(_by_header(Check.LOGIN_HEADER, user, url, LOGIN_HEADER))
     if login_headers.place:
         findings.append(_by_header(Check.LOCAL_HEADER, login_headers.place, url, LOCAL_HEADER))
@@ -322,6 +385,9 @@ def build_report(
     else:
         pages = "page" if logout.tested == 1 else "pages"
         after = f"the old session stopped working ({logout.tested} {pages} tested)"
+    logins = f"none of the {stranger.tried} we tried works"
+    if stranger.tried == 1:
+        logins = "the only one that we could try does not work"
     report = Report(
         app=app,
         created=f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC",
@@ -331,8 +397,7 @@ def build_report(
         verdicts=verdicts,
         skipped=skipped,
         logout=after,
-        logins=(f"{stranger.login} works" if stranger.login else stranger.no_login)
-        or f"none of the {stranger.tried} we tried works",
+        logins=(f"{stranger.login} works" if stranger.login else stranger.no_login) or logins,
         login_by_header=_login_by_header(login_headers),
         sign_up=stranger.sign_up or stranger.no_sign_up,
         other_accounts=_other_accounts(others),
@@ -367,6 +432,7 @@ def build_report(
         ),
         images=images,
         kept=kept,
+        same_for_everyone=sum(r.for_everyone for r in logged_out.results),
     )
     return _hide(report, codes, finished=FINISHED)
 
@@ -378,7 +444,7 @@ ALWAYS_OURS = {"title", "why"}
 FINISHED = {"login", "steps", "url", "own"}
 
 
-def _hide(value, secrets: dict[str, str], finished: Iterable[str] = ()):
+def _hide(value, secrets: dict[str, str], finished: Iterable[str] = (), field: str = ""):
     """Take out the secrets, which can be anywhere in an address.
 
     An app can choose a code such as `without`. Other texts have sentences of ours in them, so there
@@ -394,7 +460,7 @@ def _hide(value, secrets: dict[str, str], finished: Iterable[str] = ()):
         wanted = secrets if field in ADDRESSES else clear
         return _without_secrets(text, [patterns[s] for s in wanted] + ours)
 
-    return _change_texts(value, change)
+    return _change_texts(value, change, field)
 
 
 def _change_texts(value, change: Callable[[str, str], str], field: str = ""):
@@ -563,38 +629,50 @@ def _well_known(check: WellKnownCheck) -> str:
 
 
 def _group(
-    check: Check, results: list[Result], url: str, confirmed: tuple, review: tuple, login: str = ""
+    check: Check,
+    results: list[Result],
+    url: str,
+    confirmed: tuple,
+    review: tuple,
+    login: str = "",
+    saved: bool = False,  # our test text is somewhere in the app
 ) -> list[Finding]:
     """Put pages with the same problem together, so ten pages don't look like ten problems."""
-    groups: dict[tuple[Verdict, tuple, str, bool], list[str]] = {}
+    groups: dict[tuple[Verdict, tuple, str, bool, tuple], list[Result]] = {}
     for result in results:
         if result.verdict == Verdict.CONFIRMED:
             with_link = WITH_LINK.get(confirmed)
-            text = with_link if with_link and _is_secret(result.path) else confirmed
+            text = with_link if with_link and is_secret(result.path) else confirmed
         elif result.verdict == Verdict.REVIEW:
             text = review
         else:
             continue
-        group = (result.verdict, text, result.reason, result.redirected)
-        groups.setdefault(group, []).append(result.path)
-    return [
-        Finding(
-            *(verdict, *text, reason, list(dict.fromkeys(paths)), check, url, login),
-            redirected=redirected,
+        # With a `login`, only the first page of a finding has them, see `check_other_account`.
+        needs = () if login else result.needs
+        group = (result.verdict, text, result.reason, result.redirected, needs)
+        groups.setdefault(group, []).append(result)
+    findings = []
+    for (verdict, text, reason, redirected, _), pages in groups.items():
+        needed = " ".join(filter(None, [*_as_options(pages[0].needs), login]))
+        text = _that_fits(text, pages, saved)
+        paths = list(dict.fromkeys(page.path for page in pages))
+        findings.append(
+            Finding(verdict, *text, reason, paths, check, url, needed, redirected=redirected)
         )
-        for (verdict, text, reason, redirected), paths in groups.items()
-    ]
+    return findings
 
 
-def _is_secret(path: str) -> bool:
-    """Tell if an address has a part that nobody can guess: a long random code or a UUID."""
-    if re.search(r"[0-9a-f]{20,}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", path, re.I):
-        return True
-    # Small letters, capitals and digits together. A long title in an address doesn't have those.
-    return any(
-        re.search(r"[a-z]", word) and re.search(r"[A-Z]", word) and re.search(r"\d", word)
-        for word in re.findall(r"[A-Za-z0-9]{20,}", path)
-    )
+def _as_options(headers: Iterable[tuple[str, str]]) -> list[str]:
+    return [f"-H {_quote(f'{name}: {value}')}" for name, value in headers]
+
+
+def _that_fits(text: tuple, pages: list[Result], saved: bool) -> tuple:
+    """Return this text, or one that says more if that is true for all of these pages."""
+    if all(page.picture for page in pages):
+        return OF_PICTURES.get(text, text)
+    if text == OPEN_PAGE and saved and all(page.without_text for page in pages):
+        return WITHOUT_TEXT
+    return text
 
 
 def _expiry(expires: float) -> str:
@@ -657,6 +735,10 @@ def _is_not_a_website(port: str) -> bool:
 
 def _details(report: Report) -> list[str]:
     tested = ", ".join(f"{count} {verdict.value}" for verdict, count in report.verdicts.items())
+    if report.same_for_everyone:
+        protected = Verdict.PROTECTED.value
+        same = f"{protected} ({report.same_for_everyone} the same for everyone)"
+        tested = tested.replace(protected, same)
     skipped = ", ".join(f"{count} {why}" for why, count in report.skipped.items())
     lines = [
         f"Opened by: {report.opened_by}",
@@ -698,8 +780,9 @@ def _details(report: Report) -> list[str]:
         )
     if report.pages_left:
         lines.append(
-            "Careful: the automatic browser stopped clicking around, because the time for that "
-            "was up. It did not open every page. With --manual, you can open more pages yourself"
+            "Careful: the automatic browser stopped clicking around, because the time or the "
+            "number of pages for that was up. It did not open every page. With --manual, you can "
+            "open more pages yourself"
         )
     if report.uploads_failed:
         lines.append(
@@ -738,6 +821,7 @@ def _details(report: Report) -> list[str]:
         report.verdicts[verdict]
         for verdict in (Verdict.PROTECTED, Verdict.REVIEW, Verdict.CONFIRMED)
     )
+    private -= report.same_for_everyone
     if report.skipped[CHANGES] + report.skipped[LIVE] > report.tested:
         lines.append(
             "Careful: this app mostly uses live connections or requests that can change something, "
@@ -917,6 +1001,8 @@ def to_text(report: Report) -> str:
             lines.append(f"    and {len(paths) - SHOWN} more")
         if finding.curl:  # on one line, so it can be copied
             lines.append(f"  Try it: {finding.curl}")
+            if finding.fill_in:
+                lines.append(_wrap(finding.fill_in, "  ", width))
         else:
             lines.append(_wrap(f"Try it: {finding.steps}", "  ", width))
     for title, findings in _short_lists(comparison) if comparison else []:
@@ -998,6 +1084,8 @@ def to_markdown(report: Report) -> str:
         lines += [f"- {_code(path)}" for path in finding.paths]
         if finding.curl:
             lines += ["", "```bash", finding.curl, "```", ""]
+            if finding.fill_in:
+                lines += [finding.fill_in, ""]
         else:
             lines += ["", f"Try it: {_code(finding.steps)}", ""]
     lines += ["## Details", "", *(f"- {_plain(line)}" for line in _details(report)), ""]
@@ -1042,6 +1130,7 @@ def to_json(report: Report) -> str:
             "sign_up": report.sign_up,
             "other_accounts": report.other_accounts,
             "well_known_addresses": report.well_known_addresses,
+            "same_for_everyone": report.same_for_everyone,
             "session_ended": report.session_ended,
             "canary_seen": report.canary_seen,
             "contacted": {

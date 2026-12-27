@@ -919,6 +919,78 @@ def test_a_start_page_that_never_stops_reloading_still_goes_on(wait, monkeypatch
     assert len(messages) == 1
 
 
+MOMENT = 200, HTML, "One moment, almost there"
+NOTHING_YET = 404, HTML, "<title>Error</title><pre>Cannot GET /</pre>"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "One moment, almost there",
+        "<!doctype html><style>p { color: red }</style><img src='/logo.png'><p>Even geduld...</p>",
+        "<!-- <a href='/login'>Log in</a> --><h1>...</h1>",
+        "",
+    ],
+)
+def test_a_start_page_where_nobody_can_do_anything_is_waited_for(wait, body):
+    # Some apps give a 200 with a short message while they start, and then a 404 for a moment.
+    messages = []
+    ready = 200, HTML, '<!doctype html><script src="/app.js"></script>'
+    moment = 200, {**HTML, "Content-Length": str(len(body))}, body
+    seen = wait(moment, moment, NOTHING_YET, NOTHING_YET, ready, tell=messages.append)
+    assert len(seen) == 5
+    assert len(messages) == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<a href="/login">Log in</a>',
+        "<A HREF=/login>Log in</A>",
+        "<form><input name=code></form>",
+        "<input name=code>",
+        "<button>Start</button>",
+        '<p onclick="start()">Start</p>',
+        '<iframe src="/app"></iframe>',
+        "<script>start()</script>",
+        '<meta http-equiv="refresh" content="0; url=/login">',
+    ],
+)
+def test_a_small_start_page_with_something_to_do_is_ready_at_once(wait, body):
+    messages = []
+    assert len(wait((200, HTML, body), timeout=0.4, tell=messages.append)) == 1
+    assert messages == []
+
+
+@pytest.mark.parametrize("then", [MOMENT, NOTHING_YET])
+def test_an_app_with_only_a_message_on_its_start_page_is_still_tested(wait, monkeypatch, then):
+    monkeypatch.setattr(sandbox, "ERROR_WAIT", 0.6)
+    messages = []
+    started = time.monotonic()
+    assert len(wait(MOMENT, then, timeout=10, tell=messages.append)) >= 2
+    assert time.monotonic() - started < 3
+    assert len(messages) == 1
+
+
+@pytest.mark.parametrize("ready", [(302, OURS), (401, OURS), (403, OURS)])
+def test_after_a_message_any_other_answer_is_ready(wait, ready):
+    assert len(wait(MOMENT, ready)) == 2
+
+
+def test_a_message_that_sends_you_to_another_page_is_ready(wait):
+    assert len(wait((200, {**HTML, "Refresh": "0; url=/login"}, "One moment"))) == 1
+
+
+def test_another_part_of_the_app_can_have_only_a_message(wait):
+    # Nobody opens the start page of an API, so it often has only its name on it.
+    assert len(wait(MOMENT, host="localhost:8000")) == 1
+
+
+def test_an_app_that_stops_answering_after_a_message_is_not_ready(wait):
+    with pytest.raises(SandboxError, match="did not answer"):
+        wait(MOMENT, NOT_YET, timeout=1)
+
+
 def test_no_start_page_in_tests_apps_looks_like_a_waiting_page():
     # None of our real test apps should cost extra time in wait_until_ready.
     from pathlib import Path

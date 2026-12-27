@@ -70,6 +70,7 @@ COPIED_KEYS = (
     "tmpfs",
     "shm_size",
 )
+MAX_RESTARTS = 8  # Docker waits longer each time, so this takes about 25 seconds
 COPIED_ULIMITS = ("nofile", "nproc", "memlock", "core", "stack")
 # With one of these, a program can go before all others on this computer.
 HOST_POWER_ULIMITS = ("rtprio", "rttime", "nice")
@@ -78,6 +79,8 @@ HANDLED_KEYS = ("ports", "container_name", "networks", "volumes", "env_file", "b
 # These have logins or keys in them. The same goes for `.docker/config.json`.
 PRIVATE_NAMES = {".ssh", ".gnupg", ".aws", ".kube", ".git", ".netrc", ".pgpass", ".npmrc"}
 PRIVATE_NAMES |= {".pypirc", ".git-credentials"}
+# Always a file in an image, also if this computer doesn't have it. So never an empty volume.
+TIME_ZONE = ("/etc/localtime", "/etc/timezone")
 HOST_POWER_KEYS = ("privileged", "cap_add", "devices", "device_cgroup_rules", "use_api_socket")
 HOST_NAMESPACE_KEYS = ("network_mode", "pid", "ipc", "uts", "userns_mode", "cgroup")
 
@@ -313,12 +316,14 @@ def build_sandbox(
     test_env: dict[str, str] | None = None,
     replacements: dict[tuple[str, str], str] | None = None,
     built: dict[str, BuiltImage] | None = None,
+    home: str = "",
 ) -> Sandbox:
     """Build a new compose file from the keys we allow, and list everything that changed.
 
     `test_env` holds the values from the user's `--env-file`, as Compose wrote them.
     `replacements` maps (service, variable) to what the user typed.
     `built` maps services to the local image that the user built.
+    `home` is the folder that Compose used for `~`. The user has to see what they wrote themselves.
     """
     labels = {LABEL: run_id}
     sandbox = Sandbox(
@@ -366,11 +371,16 @@ def build_sandbox(
             service["volumes"] = volumes
         service["networks"] = {APP_NETWORK: {"aliases": _aliases(original)}}
         service["cap_drop"] = DROPPED_CAPABILITIES
+        if restarts := _restarts(original.get("restart")):
+            # Some apps stop until their database is ready. `stop_restarts` turns this off again.
+            service["restart"] = f"on-failure:{restarts}"
         # Docker copies the host's search domain into containers, which can name the user's network.
         service["dns_search"] = ["."]
         service["labels"] = labels
         sandbox.compose["services"][name] = service
         sandbox.changes += _dropped_keys(name, original, built_images.get(name))
+    if home:
+        sandbox.changes = [replace(c, what=c.what.replace(home, "~")) for c in sandbox.changes]
     # These texts come from the file, so they can hold anything. Each one stays on its own line.
     sandbox.changes = [
         replace(c, service=one_line(c.service), key=one_line(c.key), what=one_line(c.what))
@@ -442,6 +452,14 @@ def _aliases(service: dict) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def _restarts(policy) -> int:
+    """Return how many times this service may start again if it stops with an error."""
+    name, _, most = policy.partition(":") if isinstance(policy, str) else ("", "", "")
+    if name not in ("always", "unless-stopped", "on-failure") or not re.fullmatch("[0-9]*", most):
+        return 0
+    return min(int(most or 0) or MAX_RESTARTS, MAX_RESTARTS)  # 0 means "without an end"
+
+
 def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> list[Change]:
     changes = []
     if built is None:
@@ -487,7 +505,10 @@ def _dropped_keys(name: str, service: dict, built: BuiltImage | None = None) -> 
     for key, value in service.items():
         if key in COPIED_KEYS or key in HANDLED_KEYS or not value:
             continue
-        changes.append(Change(name, key, "removed", host_power=_gives_power(key, value)))
+        what = "removed"
+        if key == "restart" and (restarts := _restarts(value)):
+            what = f"only while the app starts, and at most {restarts} times"
+        changes.append(Change(name, key, what, host_power=_gives_power(key, value)))
     return changes
 
 
@@ -526,8 +547,18 @@ class _Mounts:
             problem = self._why_not_copy(Path(source))
             if problem is None:
                 return self._copy(service, Path(source).resolve(), mount)
-            what = f"{source} is not mounted ({problem}), {_unescape(target)} starts empty"
-            self._note(service, "volumes", what, warning=True)
+            if os.path.normpath(_unescape(target)) in TIME_ZONE:
+                what = f"{_unescape(target)} is left out, so the app can use another time zone"
+                self._note(service, "volumes", what)
+                return None
+            what = f"{source} is not mounted ({problem}), {_unescape(target)}"
+            # An empty volume is a folder, and Docker can't put that in the place of a file. This
+            # only looks at what it is and never opens it. If we can't see that, it is False.
+            if os.path.isfile(source):
+                what += " is the one from the image, if there is one"
+                self._note(service, "volumes", what, warning=True)
+                return None
+            self._note(service, "volumes", f"{what} starts empty", warning=True)
         else:
             what = f"{source or 'the volume'} at {_unescape(target)} is replaced by a new empty one"
             self._note(service, "volumes", what)

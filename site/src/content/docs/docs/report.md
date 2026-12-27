@@ -10,14 +10,14 @@ CONFIRMED: Anyone can list the uploaded files
   The app shows a list of files in this folder, including the one we uploaded. That
   makes private files easy to find.
 
-  What we saw: the list of files contains d88fddf7f259.txt
+  What we saw: the list of files contains 0cbfae279af9.txt
     /files/
-  Try it: curl http://127.0.0.1:33885/files/
+  Try it: curl http://127.0.0.1:45389/files/
 ```
 
 ## Confirmed or review
 
-**Confirmed** means there is proof. While it was logged in, unlatched saved a random text such as `unlatched-0f8702a8` in the app. If that text comes back without a login, then a stranger can read what you save too. The same goes for a second account that can open it.
+**Confirmed** means there is proof. While it was logged in, unlatched saved a random text such as `unlatched-0f8702a8` in the app. If that text comes back without a login, then a stranger can read what you save too. It doesn't count if the app only repeats the address, or if a page such as "not found" only has the name from the address on it. The same goes for a second account that can open it.
 
 **Review** means it looks odd, but unlatched can't be sure. The app gave the same answer with and without a login, for example, or it lets anyone make an account. Only you can decide if that is fine.
 
@@ -57,7 +57,9 @@ unlatched docker-compose.yml --keep
 
 Then run the `curl` command from the report, or open the address in a private window. For a login or a sign-up page, the report says what to fill in.
 
-Does the command have something like `Host: localhost:3000` in it? Then only use the command. That app has an address of its own, and it can send your browser to your real app instead of the test. If the report says "after a redirect", that command only shows the first step, and not the page behind it.
+Is there `<your-session-cookie>` or `<copy-from-your-browser>` in the command? Those are secrets, so unlatched leaves them out. Copy them from your own browser: press F12, open **Network** and look for a request that has all the headers of the command. Some apps want more than a cookie, and the command then has all the headers that the page needs.
+
+Does the command have something like `Host: localhost:3000` in it? Then only use the command. That app has an address of its own, and it can send your browser to your real app instead of the test. If the command also has a header such as `Next-Url`, keep it: without it, the app doesn't show what we saw. If the report says "after a redirect", that command only shows the first step, and not the page behind it.
 
 Remove the app when you are done:
 
@@ -94,7 +96,8 @@ Send them the address, the `curl` command and the version of the app. Until ther
 That is good news, but it doesn't mean the app is safe. It means nothing was found in the requests that were tested. The end of the report shows how many that were, and what was skipped:
 
 ```text
-Tested without a login: 1 public before login, 13 protected, 3 came with the app
+Tested without a login: 1 public before login, 13 protected (1 the same for everyone), 3
+came with the app
 Skipped: 8 can change something
 After logout: the old session stopped working (9 pages tested)
 Well-known logins: none of the 4 we tried works
@@ -120,11 +123,25 @@ Does it say **the test is not complete**? Something stopped part of the test fro
 - **Some pages are packed in a way that unlatched can't open:** unlatched can't read those answers to see what is in them.
 - **Pages tried to load a full `https://` address of the app, or the address of a container:** the report names up to three addresses. Look in the app's settings to see if it should use another address (pages normally can't reach a container by its internal name in your own browser either).
 
-Does it say **the automatic browser stopped clicking around**? It ran out of time before opening every page of a big app. That doesn't change the exit code; use [`--manual`](../options/#--manual) if you want to open more pages yourself.
+Does it say **the automatic browser stopped clicking around**? It ran out of time, or the app has more pages than unlatched opens. That doesn't change the exit code; use [`--manual`](../options/#--manual) if you want to open more pages yourself.
+
+Does it say **gave only a part of a page that is the same for everyone**? Some apps send a page in parts, and a visitor gets those parts too. Such a part without the test text can be an empty frame, or it can have something private in it. unlatched can't tell, so it skips them and doesn't call them protected. If the test text is in one, it is still a finding.
+
+Does it say **protected (13 the same for everyone)**? Then a login changed nothing on 13 of those pages. Often that is the frame of the app, and a script gets everything on it. The frame is open, but there is nothing private in it. So these pages say nothing about your data, and they don't count as private pages.
+
+Does it say **led to the same address again**? The app sent the visitor back to the same page, and a login alone didn't open it either. So unlatched can't tell if the login is what protects it.
+
+Does it say **the app did not show if a well-known login works**? Then the app looked at none of the logins that unlatched tried, or it didn't show that it did. Some apps only accept an email address as a name, and others give the same error for a wrong name and a wrong password. So try a login such as `admin / admin` yourself. Does it say **the only one that we could try does not work**? Then this is true for all the others. If the app said that there were **too many requests**, try it yourself. Or look for a setting for that limit, and make it higher for the test.
+
+Does it say **every upload failed**? The app has a field for files, but it took none of ours, or it sent them in a way that unlatched can't recognise. So unlatched doesn't know who can open uploaded files. Upload one yourself with [`--manual`](../options/#--manual).
+
+Does it say **we could not log out**? The browser found a button or link for it, but the app never got a request to log out. So unlatched can't tell if the old session still works after a logout.
 
 If more was skipped than tested, the report warns you. It also warns you if the app uses live connections and at most 2 private pages were found. Because unlatched opens one web page at a time, it also says which other ports only got a quick look at the 13 well-known addresses (right in the result line when nothing was found), which other web ports were not tested, and which ports are not a web page (such as databases or UDP ports). To really test another web page, use [`--service` and `--port`](../options/#--service-and---port). [What it does not test](../limits/) explains why things are skipped.
 
 Does it say **the app did not show if admin / admin works**? After that login, the app showed nothing that proves if it worked or not. So it isn't a finding, but you can't rule it out either: try that login yourself. The report can say the same about a second account. When nothing was found, this is right in the result line too, and it doesn't change the exit code. The result line also says when our test text did not come back on any page that unlatched opened. Without it, a leak can only show up as something to review. Maybe the app didn't save it, or it only shows it in a way that unlatched can't repeat, such as with `POST`.
+
+Does it say **not tested: the private pages also open without the login, if we send the other headers**? Then those pages say nothing about your session: everyone gets them. Without the test text on them, unlatched can't tell if there is something private in them.
 
 Does it say **not tested: the private pages look different now**? Those pages changed in between, so unlatched can't tell if the old session still works after the logout. That says nothing about the app, and it doesn't change the exit code.
 
