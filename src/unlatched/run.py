@@ -202,7 +202,7 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
                 error=str(error),
                 stopped=sandbox.crashed_services(run_id, entry[0], *gave_up_on),
                 gave_up_on=gave_up_on,
-                refused_by=sandbox.refused_services(run_id),
+                refused_by=sandbox.refused_services(run_id, str(error)),
             )
             raise
         logins = [

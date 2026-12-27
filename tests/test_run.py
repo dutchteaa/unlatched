@@ -672,6 +672,56 @@ def test_docker_knows_which_part_it_refused(monkeypatch):
     assert sandbox.refused_services("0123456789ab") == ["web"]
 
 
+ID = "3d75be0d33c1766fa71ebe84b9fce260b70d5c5e15046bdad8571911fd2683ca"
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        f"/var/lib/docker/rootfs/overlayfs/{ID}",
+        f"/var/lib/docker/overlay2/{ID}/merged",
+        f"/mnt/my disk/docker/100000.100000/overlay2/{ID}/merged",
+        f"/var/lib/docker/fuse-overlayfs/{ID}/merged",
+        f"/var/lib/docker/vfs/dir/{ID}",
+        f"/var/lib/docker/btrfs/subvolumes/{ID}",
+    ],
+)
+@pytest.mark.parametrize("place", ["/etc/app", "/etc/app.d", "/merged/my app"])
+def test_an_older_docker_refuses_a_mount_before_there_is_a_container(folder, place):
+    # Up to at least 29.4, Docker first copies what the image has in that place to our volume.
+    from unlatched.compose import Change
+
+    what = f"is not mounted (it is a folder), {place} starts empty"
+    changes = [Change(name, "volumes", f"/srv/{name} {what}") for name in ("api", "web")]
+    error = f"Error response from daemon: source {folder}{place} is not directory"
+    assert sandbox.refused_mount(error, changes, ["web"]) == changes[1]
+    # A wrong name is worse than none.
+    for refused_by in ([], ["db"]):
+        assert sandbox.refused_mount(error, changes, refused_by) is None
+    assert sandbox.refused_mount(error.replace(place, "/etc"), changes, ["web"]) is None
+
+
+def test_a_part_without_a_container_can_only_be_known_from_compose(monkeypatch):
+    monkeypatch.setattr(sandbox, "app_containers", lambda run_id: [])
+    before = " Container unlatched-0123456789ab-api-1 Creating\n"
+    said = "Error response from daemon: source /x is not directory"
+    line = f" Container unlatched-0123456789ab-my-web-1 {said}\n"
+    assert sandbox.refused_services("0123456789ab", f"{before}{line}{said}") == ["my-web"]
+    assert sandbox.refused_services("0123456789ab", f"{before}{said}") == []
+
+
+def test_a_mount_of_an_unknown_part_is_no_likely_cause(monkeypatch):
+    monkeypatch.setattr(sandbox, "app_logs", lambda *args, **kw: "")
+    from unlatched.compose import Change
+
+    changes = [Change(*change, warning=True) for change in MOUNTS]
+    person = FakePerson()
+    error = f"Error response from daemon: source /d/overlayfs/{ID}/etc/app is not directory"
+    run._explain_failure(person, "0123456789ab", changes, error=error)
+    assert "Docker refused to start it: source" in person.screen
+    assert "Likely cause" not in person.screen
+
+
 def test_a_failed_start_looks_at_the_part_that_others_wait_for(docker_calls, monkeypatch):
     asked = []
     monkeypatch.setattr(sandbox, "start", fails)

@@ -1051,9 +1051,15 @@ def _is_down(container: dict) -> bool:
     return container["State"]["Status"] in ("exited", "dead", "restarting")
 
 
-def refused_services(run_id: str) -> list[str]:
-    """List the parts that Docker could not start, such as with a user that doesn't exist."""
-    return sorted({service for service, c in _parts(run_id) if c["State"].get("Error")})
+def refused_services(run_id: str, error: str = "") -> list[str]:
+    """List the parts that Docker could not start, such as with a user that doesn't exist.
+
+    If it could not even make the container, only Compose can tell which part it was. Not every
+    version does that, so without such a line in the `error` we don't know it.
+    """
+    line = rf"^ *Container unlatched-{run_id}-(\S+)-\d+ +Error response from daemon"
+    started = {service for service, c in _parts(run_id) if c["State"].get("Error")}
+    return sorted(started or re.findall(line, error, re.MULTILINE))
 
 
 def gave_up_on(run_id: str, services: dict) -> list[str]:
@@ -1195,22 +1201,29 @@ def likely_cause(logs: str, changes: list[Change]) -> Change | None:
     return next(iter([*causes_in_log(logs, changes), *host_power, *warnings]), None)
 
 
-def refused_mount(
-    error: str, changes: list[Change], refused_by: Container[str] = ()
-) -> Change | None:
+# How Docker says that it could not put a volume in the place of a file. Up to at least 29.4, it
+# already copies the files of the image to a new volume while it makes the container. In front of
+# the place is then the folder of that container, and `merged` is a part of it for some storage.
+REFUSED_MOUNT = re.compile(
+    r'to rootfs at \\*"(?P<start>[^"\\]+)'
+    r"|source /.*?(?:overlay2|fuse-overlayfs)/[0-9a-f]{64}/merged(?P<merged>/.+?) is not directory"
+    r"|source /.*?/[0-9a-f]{64}(?P<copy>/.+?) is not directory"
+)
+
+
+def refused_mount(error: str, changes: list[Change], refused_by: Container[str]) -> Change | None:
     """Return the mount that Docker could not make, if its error names the place of one.
 
     We put a new volume there, and that is a folder. If the image has a file in that place, Docker
-    refuses to start the container. `refused_by` has the parts that it refused.
+    refuses to start the container. `refused_by` has the parts that it refused. Two parts can have
+    a mount in the same place, and a wrong name is worse than none.
     """
-    found = re.search(r'to rootfs at \\*"([^"\\]+)', error)
-    if not found:
+    if not (found := REFUSED_MOUNT.search(error)):
         return None
-    ends = (f", {found[1]} starts empty", f" at {found[1]} is replaced by a new empty one")
+    place = found[found.lastgroup]
+    ends = (f", {place} starts empty", f" at {place} is replaced by a new empty one")
     mounts = [c for c in changes if c.key == "volumes" and c.what.endswith(ends)]
-    # Two services can have a mount in the same place.
-    named = [c for c in mounts if c.service in refused_by]
-    return next(iter([*named, *mounts]), None)
+    return next((c for c in mounts if c.service in refused_by), None)
 
 
 def causes_in_log(logs: str, changes: list[Change]) -> list[Change]:
