@@ -230,7 +230,7 @@ AI wrote most of the code of unlatched. I designed the sandbox and the rules it 
 
 You don't have to take my word for it:
 
-- [CLAUDE.md](CLAUDE.md) has the design and the hard rules, such as never touching your real data.
+- [docs/design.md](docs/design.md) has the design and the hard rules, such as never touching your real data.
 - The [tests](tests) check that an app in the sandbox can't reach the internet or your computer.
 - They also run unlatched on an app with mistakes, and on [the same app without them](tests/apps/tight). It must find the first ones, and stay silent on the second.
 

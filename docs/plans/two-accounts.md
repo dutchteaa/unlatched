@@ -1,6 +1,6 @@
 # Plan: compare two accounts
 
-Status: built. `CLAUDE.md` describes how it works now, under check 5.
+Status: built. [The design](../design.md) describes how it works now, under check 5.
 
 Different from this plan: only the canary counts as proof, and not the email address. Many apps show a list of members to everyone with an account, so an address there would be a false alarm. The browser also puts the canary in empty fields on a profile page, so that page is still tested.
 

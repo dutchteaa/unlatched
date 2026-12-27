@@ -86,7 +86,7 @@ The browser and proxy images (`mcr.microsoft.com/playwright/python` and `mitmpro
 
 ## Was it made with AI?
 
-Yes, AI wrote most of the code. The maker designed the sandbox and the rules it has to follow, read most of the code, and ran it on apps. The [design and the hard rules](https://github.com/dutchteaa/unlatched/blob/main/CLAUDE.md) are public, and so are [the tests](https://github.com/dutchteaa/unlatched/tree/main/tests).
+Yes, AI wrote most of the code. The maker designed the sandbox and the rules it has to follow, read most of the code, and ran it on apps. The [design and the hard rules](https://github.com/dutchteaa/unlatched/blob/main/docs/design.md) are public, and so are [the tests](https://github.com/dutchteaa/unlatched/tree/main/tests).
 
 ## Where can I ask something else?
 
