@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.3 - 2026-12-27
 
 **Three mistakes are in every earlier version. Test your app again if one of them fits:**
 
