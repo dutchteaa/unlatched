@@ -1,4 +1,6 @@
-# unlatched
+# The design of unlatched
+
+How unlatched works, and why. The hard rules always win. To work on it yourself, start with [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 Find out what your self-hosted apps leave open, before someone else does.
 
@@ -153,7 +155,7 @@ tests/
   in_parts.py      runs tests in parts at the same time, for the slow ones on GitHub
   test_logins_in_logs.py  tests for finding logins in container logs
 docs/plans/        ideas that were worked out first, and what became different
-docs/              the page on PyPI (pypi.md) and the design of the website
+docs/              this file (design.md), the page on PyPI (pypi.md) and the design of the website
 site/              the website and the docs, see site/README.md
 ```
 
@@ -452,11 +454,4 @@ When the automatic browser can't get into an app (`CannotEnter`), save `unlatche
 - Merging to `main` publishes the website at once, also for things that aren't on PyPI yet. So don't wait long with the release.
 - Change the version only in `pyproject.toml`, and then run `uv lock`. `--version` reads it from the installed package.
 - Release builds use locked build tools from the `build` group in `pyproject.toml` (`uv build --build-constraints ... --require-hashes`) in a `build` job of its own (no `uv sync` or `uv run`), while `test` runs in another job and `publish` waits for both and downloads the artifact from `build` by `artifact-id` (`needs.build.outputs.artifact-id`) instead of by name. `release.yml` stops if the tag is not on `main`.
-- The steps for a release are in [CONTRIBUTING.md](CONTRIBUTING.md#make-a-release). Push the tag only after all checks passed on that commit on `main`, because a version on PyPI can never be replaced.
-
-## Working style
-
-- One thing at a time, with all tests passing before the next one starts. Don't wait for approval in between, but stop and ask when a hard rule is in the way.
-- Prefer simple code that a student can read and explain. Comment on why, not what.
-- Small commits, one change each. Never push, publish or tag without being asked.
-- If this file turns out to be wrong, say so and suggest an edit instead of quietly doing something else.
+- The steps for a release are in [CONTRIBUTING.md](../CONTRIBUTING.md#make-a-release). Push the tag only after all checks passed on that commit on `main`, because a version on PyPI can never be replaced.

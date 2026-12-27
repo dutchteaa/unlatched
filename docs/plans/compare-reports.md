@@ -1,6 +1,6 @@
 # Plan: compare with an earlier report
 
-Status: built, except the GitHub Action. `CLAUDE.md` describes how it works now, under Report.
+Status: built, except the GitHub Action. [The design](../design.md) describes how it works now, under Report.
 
 Different from this plan:
 

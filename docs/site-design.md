@@ -8,7 +8,7 @@ People should try unlatched. The site shows in a few seconds what it does, and t
 
 **It works if** a visitor understands the tool from the first screen, can get to the install steps with one click from the first screen, and can find any answer from the README in the docs.
 
-**It fails if** it looks good but claims more than the tool does. The hard rules in [CLAUDE.md](../CLAUDE.md) also hold here:
+**It fails if** it looks good but claims more than the tool does. The hard rules in [the design](design.md#hard-rules) also hold here:
 
 - No form to test a website, an address or an app. The site never tests anything itself.
 - Never "safe" or "secure" about a tested app. The limits are on the main page, not hidden in the docs.

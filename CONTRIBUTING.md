@@ -51,7 +51,7 @@ The last command tests an app with mistakes on purpose. It should find ten.
 | [tests/apps/picky](tests/apps/picky) | An app that nobody can get into and that repeats settings and input, to test `unlatched-help.md` |
 | [docs/plans](docs/plans) | Plans for what may come next |
 | [site](site) | The website and the docs |
-| [CLAUDE.md](CLAUDE.md) | The design, and the rules that keep users safe |
+| [docs/design.md](docs/design.md) | The design, and the rules that keep users safe |
 
 ## Test your change
 
@@ -65,7 +65,7 @@ If a test fails, fix the cause. Don't make a check less strict to get it to pass
 
 ## The rules
 
-**The hard rules in [CLAUDE.md](CLAUDE.md#hard-rules) always win.** They protect the person who runs unlatched. For example, it only tests containers that it started itself, so an option to test a website won't be added.
+**The hard rules in [docs/design.md](docs/design.md#hard-rules) always win.** They protect the person who runs unlatched. For example, it only tests containers that it started itself, so an option to test a website won't be added.
 
 **Every check needs both sides.** It finds the mistake in `leaky`, and stays silent on `tight`. Both apps run the same `server.py`, and `LEAKY` switches the mistakes on. A false alarm is as serious as a missed bug, so give `tight` something that looks like the mistake but isn't.
 

@@ -7,3 +7,6 @@ dist/
 .env
 unlatched-report.*
 unlatched-help.md
+# Rules for the agents of the maker, only on their own computer
+CLAUDE.md
+AGENTS.md

@@ -1,6 +1,6 @@
 # Plan: try a few well-known addresses
 
-Status: built. `CLAUDE.md` describes how it works now, under check 6.
+Status: built. [The design](../design.md) describes how it works now, under check 6.
 
 Different from this plan:
 
@@ -47,7 +47,7 @@ It runs right after check 1, without any session, so it can't end the login.
 
 Rule 1 stays as it is: these requests also go only to our own containers. This is not a scanner for websites, and no option makes it one. The list is not something the user can add to, because then unlatched slowly turns into a scanner with a sandbox around it.
 
-`CLAUDE.md` says that all checks use recorded requests, so it needs a new "check" with this table before we build it.
+The design says that all checks use recorded requests, so it needs a new "check" with this table before we build it.
 
 ## Test apps
 
