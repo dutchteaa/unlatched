@@ -19,6 +19,12 @@ No. The report explains each finding in plain words, and gives you a command to 
 
 Usually one to five minutes. The first time is longer, because Docker has to download the browser and the app. An app that allows only so many requests per minute can take a few minutes more, because unlatched waits for it.
 
+## Does it work with every app?
+
+Not by itself. We tried unlatched (up to version 0.6.0, December 2026) on 20 popular apps that it had never seen. With about 1 in 3 it did everything by itself, most of the others worked with `--manual`, and a few did not work at all.
+
+When the browser can't get in, unlatched says why and what to do next. In a terminal it offers to go on in your own browser. Without a terminal, or with `--yes`, it stops with exit code `2`. Exit code `2` means failed or not complete, it does not mean that the app is fine. See [The browser can't log in](#the-browser-cant-log-in-what-now) for what to do then.
+
 ## The browser can't log in. What now?
 
 The automatic browser can also read Dutch, German, French and Spanish pages, and handles two-step login pages, login forms inside a frame, and buttons that only show an icon.

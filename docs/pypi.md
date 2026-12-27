@@ -21,7 +21,11 @@ git clone https://github.com/dutchteaa/unlatched
 unlatched unlatched/tests/apps/leaky/docker-compose.yml
 ```
 
-It finds:
+**It doesn't work by itself with every app.** We tried unlatched (up to version 0.6.0, December 2026) on 20 popular apps that it had never seen. About 1 in 3 went without help, most of the others worked with `--manual`, and a few did not work at all. If the browser can't get in, unlatched tells you why and [what to do next](https://unlatched.dev/docs/questions/#the-browser-cant-log-in-what-now).
+
+Run it in a virtual machine if you don't trust the app: the sandbox is strict, but containers share the kernel of your computer, so they are not a perfect wall. [AI wrote most of the code of unlatched](https://github.com/dutchteaa/unlatched#made-with-ai).
+
+unlatched finds:
 
 - Pages and files that answer without a login.
 - Folders that show a list of every upload.

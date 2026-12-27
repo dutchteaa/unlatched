@@ -55,6 +55,8 @@ unlatched is made for people who run apps at home and want to know:
 
 You don't need an API description, a config file or a security background.
 
+If you make an app yourself, read [Before you release your app](https://unlatched.dev/docs/release/).
+
 ## How it works
 
 ```mermaid
@@ -136,6 +138,9 @@ unlatched docker-compose.yml
 ```
 
 You first see what is different from your compose file, and nothing starts until you say yes. A run usually takes one to five minutes, and longer the first time.
+
+> [!NOTE]
+> **It doesn't work by itself with every app.** We tried unlatched (up to version 0.6.0, December 2026) on 20 popular apps that it had never seen. About 1 in 3 went without help, most of the others worked with `--manual`, and a few did not work at all. If the browser can't get in, unlatched tells you why and [what to do next](https://unlatched.dev/docs/questions/#the-browser-cant-log-in-what-now).
 
 **Want to see what it finds first?** Play [the demo](https://unlatched.dev/demo/) in your browser, without installing anything. Or try unlatched on [leaky](tests/apps/leaky), a small app with mistakes on purpose. It should find ten:
 
