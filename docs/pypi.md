@@ -42,7 +42,7 @@ You need Linux, Python 3.12 or newer (`uv` downloads it for you), a recent [Dock
 
 "Nothing found" doesn't mean that an app is safe. It means nothing was found in the requests that were tested. Read [what it does not test](https://unlatched.dev/docs/limits/).
 
-- [Play the demo in your browser](https://unlatched.dev/demo/)
+- [Watch a real run in your browser](https://unlatched.dev/demo/)
 - [Test your first app](https://unlatched.dev/docs/)
 - [All options](https://unlatched.dev/docs/options/)
 - [Source code](https://github.com/dutchteaa/unlatched)

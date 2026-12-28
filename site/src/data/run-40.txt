@@ -1,0 +1,212 @@
+$ unlatched docker-compose.yml
+unlatched starts a copy of this app with empty data. Your volumes and settings
+are not used. Small files listed below are copied — check that they hold no
+passwords or keys. This is different from your compose file:
+
+  notes  volumes: /tmp/leaky/server.py is mounted from a copy
+  notes  image: python:3-alpine, downloaded if it is not on this computer yet
+  notes  ports: not published, you open the sandbox address instead
+
+Start this app in the sandbox? [y/N]: y
+Checking that Docker can isolate the app...
+Starting the app. This can take a few minutes the first time...
+
+Opening the app as a new visitor...
+Trying to get in...
+  created an account and logged in
+Saving test data and clicking around. This can take a few minutes...
+  opened 11 pages, sent 6 forms, uploaded 4 files
+
+Asking for the same pages without a login...
+Trying to make a second account, to test what that one can see...
+Logging out, to test if the session really ends...
+Trying to get in as a stranger...
+Trying to get in with a header that says who we are...
+
+Result: 6 confirmed findings and 4 to
+review (from 19 requests we tested, plus
+whole-app checks).
+
+The steps below only work while the
+sandbox runs. Use --keep to leave it on.
+
+CONFIRMED: Anyone can read this without
+logging in
+  The answer contains the text we saved
+  in the app while logged in, so other
+  private data is probably readable too.
+  Some apps make new things public
+  unless you choose otherwise. Is that
+  what you want? Then you can ignore
+  this.
+
+  What we saw: the answer contains
+  unlatched-cf1e71ad
+    /api/notes
+    /files/f12630b6245a.txt
+    /files/4a1b92c6c3e0.png
+    /files/873194ac89c6.txt
+    /files/7eb60f3291fa.png
+  Try it: curl http://127.0.0.1:33755/api/notes
+
+CONFIRMED: Anyone can read the source
+code or settings
+  This should never be open. Automatic
+  scanners ask every new server on the
+  internet for this address, because the
+  answer often leads to passwords and
+  keys.
+
+  What we saw: this is a git folder,
+  which gives away the source code and
+  its history
+    /.git/config
+  Try it: curl http://127.0.0.1:33755/.git/config
+
+CONFIRMED: Anyone can log in with a
+well-known name and password
+  This is one of the first logins that
+  people try on an app they find. Change
+  the password before you open the app
+  to others. If it is in your compose
+  file, change it there too.
+
+  What we saw: admin / admin works
+    /
+  Try it: open http://127.0.0.1:33755/
+  in a private window and log in with
+  admin / admin
+
+CONFIRMED: Anyone can list the uploaded
+files
+  The app shows a list of files in this
+  folder, including the one we uploaded.
+  That makes private files easy to find.
+
+  What we saw: the list of files
+  contains f12630b6245a.txt
+    /files/
+  Try it: curl http://127.0.0.1:33755/files/
+
+CONFIRMED: Other accounts can open your
+private pages
+  The app checks if someone is logged
+  in, but not who that is. Everyone with
+  an account can read this by trying
+  addresses, also when the app doesn't
+  show them a link.
+
+  What we saw: the second account can
+  read unlatched-cf1e71ad
+    /notes/1
+    /notes/2
+  Try it: curl http://127.0.0.1:33755/notes/1 -H 'Cookie: <session-cookie-of-another-account>'
+
+CONFIRMED: You stay logged in after
+logging out
+  The app still accepts the old session
+  after a logout. If someone copied it,
+  for example on a shared computer,
+  logging out does not stop them.
+
+  What we saw: 6 of 6 private pages
+  still open
+    /setup
+    /notes
+    /files
+    /settings
+    /notes/1
+    /notes/2
+  Try it: curl http://127.0.0.1:33755/setup -H 'Cookie: <your-session-cookie>'
+
+REVIEW: Answers without a login
+  Our test text was not in this, so it
+  may be meant for everyone. But it can
+  still have something private in it.
+  Open it in a private window and decide
+  whether everyone may see it.
+
+  What we saw: gives the same answer as
+  with your login
+    /api/settings
+  Try it: curl http://127.0.0.1:33755/api/settings
+
+REVIEW: Anyone can see numbers about the
+server
+  This is made for monitoring tools. It
+  can show how much the app is used and
+  which software it runs. That can be
+  fine at home, but close it before you
+  open the app to the internet.
+
+  What we saw: numbers for a monitoring
+  tool
+    /metrics
+  Try it: curl http://127.0.0.1:33755/metrics
+
+REVIEW: Shows a list of files
+  Anyone can see which files are in this
+  folder. Check that nothing private is
+  in it.
+
+  What we saw: shows a list of files
+    /static/
+  Try it: curl http://127.0.0.1:33755/static/
+
+REVIEW: Strangers can create an account
+  Not only the first visitor can make an
+  account, but everyone who finds the
+  app. That is fine if it is meant for
+  others. If it is only for you, look
+  for a setting that turns this off.
+
+  What we saw: a second visitor could
+  create an account
+    /signup
+  Try it: open
+  http://127.0.0.1:33755/signup in a
+  private window and make up a name and
+  password
+
+Opened by: the automatic browser
+Tested without a login: 1 public before
+login, 7 protected (1 the same for
+everyone), 3 came with the app, 5
+confirmed, 1 review
+Skipped: 8 can change something, 1 no
+answer from the app
+After logout: the old session still
+works
+Well-known logins: admin / admin works
+Login by header: not accepted
+Sign-up as a stranger: a second visitor
+could create an account
+Second account: could open 2 of the 3
+private pages with our test text
+Well-known addresses: 2 of the 13 are
+open
+
+Other servers it tried to contact:
+  The app looked up no names during this
+  test
+  pages in your browser: none
+The sandbox has no internet, so nothing
+was sent. This is often normal, such as
+a check for updates. We can't see
+servers with a fixed address, or what
+the app only does after a while.
+
+Confirmed means that we saw it happen,
+not that it is a mistake. So first look
+in the settings and the documentation of
+the app: it can be meant to work this
+way. If it isn't, please report it
+privately to the makers of the app. Look
+for a security policy in their
+repository. A public issue would tell
+everyone before it is fixed.
+
+Removing the sandbox...
+
+Saved as unlatched-report.md and unlatched-report.json
+$ 

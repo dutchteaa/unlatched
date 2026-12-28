@@ -1,216 +1,259 @@
-// A small copy of tests/apps/leaky that runs in the page. Nothing is sent or saved. Without this
-// script, the page shows the addresses with what a stranger finds there.
+// Steps through a recorded run in slices made by demo.astro. Never types its own terminal text,
+// and never touches the page outside the terminal: nothing is sent and nothing runs.
 
-const find = <T extends Element>(selector: string) => document.querySelector<T>(selector)!;
-const all = <T extends Element>(selector: string) => [...document.querySelectorAll<T>(selector)];
-
-const page = find<HTMLElement>('.window .page');
-const said = find<HTMLElement>('.screen .say');
-const screen = find<HTMLElement>('.screen');
-const phone = matchMedia('(max-width: 900px)');
-const steps = all<HTMLElement>('.todo li');
-const addresses = all<HTMLButtonElement>('.addresses li > button').map((button) => ({
-  button,
-  path: button.dataset.path!,
-  open: button.dataset.open === 'true',
-  about: button.dataset.about!,
-  unlatched: button.dataset.unlatched!,
-  tried: false,
-}));
-
-const UPLOAD = page.dataset.upload!;
-const notes: string[] = [];
-let loggedIn = true;
-
-/** Make an element. Text is never read as HTML, because the visitor can type anything. */
-function make<K extends keyof HTMLElementTagNameMap>(
-  name: K,
-  values: Partial<HTMLElementTagNameMap[K]> = {},
-  ...inside: (Node | string)[]
-) {
-  const element = Object.assign(document.createElement(name), values);
-  element.append(...inside);
-  return element;
-}
-
-const action = (text: string, onclick: () => void) =>
-  make('button', { type: 'button', className: 'link', onclick }, text);
-
-// --- What the app shows -------------------------------------------------------
-
-/** Everything that the app sends without a page around it, the same as the real one. */
-const plain: Record<string, () => (Node | string)[]> = {
-  '/api/notes': () => [
-    `[${notes.map((text, i) => `["${i + 1}", ${JSON.stringify(text)}]`).join(', ')}]`,
-  ],
-  '/files/': () => [
-    make('strong', {}, 'Index of /files/'),
-    '\n\n',
-    action(UPLOAD.replace('/files/', ''), () => {
-      visit(UPLOAD);
-      page.focus({ preventScroll: true });
-    }),
-  ],
-  [UPLOAD]: () => ['Dear diary, today I ate the last cookie and blamed the dog.'],
-  '/.git/config': () => ['[core]\n\trepositoryformatversion = 0'],
+type Run = {
+  command: string;
+  intro: string;
+  beforeFindings: string;
+  lines: string[];
+  groups: string[][];
+  findings: { text: string; guide: string }[];
+  end: string;
 };
-
-const pages: Record<string, () => Node[]> = {
-  '/notes': () => {
-    const text = make('input', { id: 'note', maxLength: 80, autocomplete: 'off' });
-    if (!notes.length) text.value = 'The spare key is under the blue flowerpot';
-    const form = make('form', {}, text, make('button', { className: 'button' }, 'Add'));
-    form.onsubmit = (event) => {
-      event.preventDefault();
-      if (!text.value.trim()) return;
-      notes.push(text.value.trim());
-      show('/notes');
-      guide(1);
-      say('Saved. Only you can see this note, because you are logged in. Or so it seems. Now log out.');
-      find<HTMLElement>('.window .out').focus();
-      if (!phone.matches) screen.scrollIntoView({ block: 'nearest' });
-    };
-    return [
-      make('h2', {}, 'Your notes'),
-      make('ul', {}, ...notes.map((note) => make('li', {}, note))),
-      make('label', { htmlFor: 'note' }, 'New note'),
-      form,
-    ];
-  },
-  '/files': () => [make('h2', {}, 'Your files'), make('ul', {}, make('li', {}, 'diary.txt'))],
-  '/settings': () => [
-    make('h2', {}, 'Settings'),
-    make('pre', {}, '{"theme": "dark", "limit": 5}'),
-  ],
-};
-
-/** The fields are only a drawing, so nobody types a real password in them. */
-function loginPage() {
-  const drawing = make('div', { className: 'fields', ariaHidden: 'true' });
-  drawing.append(
-    make('span', { className: 'field' }, 'Name'),
-    make('span', { className: 'field' }, 'Password'),
-  );
-  return [
-    make('h2', {}, 'Log in'),
-    drawing,
-    make('button', { type: 'button', className: 'button', onclick: logIn }, 'Log in as you again'),
-  ];
-}
-
-function menu(current: string) {
-  const link = (path: string, text: string) => {
-    const button = action(text, () => {
-      show(path);
-      page.focus();
-    });
-    if (path === current) button.setAttribute('aria-current', 'page');
-    return button;
+type Data = {
+  say: {
+    start: string;
+    question: string;
+    result: string;
+    no: string;
+    end: string;
+    phases: string[];
   };
-  const out = action('Log out', logOut);
-  out.classList.add('out');
-  const bar = make('div', { className: 'menu' });
-  bar.append(link('/notes', 'Notes'), link('/files', 'Files'), link('/settings', 'Settings'), out);
-  return bar;
+  no: string;
+  runs: { wide: Run; phone: Run };
+};
+type State = 'start' | 'question' | 'running' | 'result' | 'findings' | 'saidNo' | 'end';
+
+const data: Data = JSON.parse(document.getElementById('demo-data')!.textContent!);
+const phone = matchMedia('(max-width: 900px)');
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+
+const unit = document.getElementById('demo-unit')!;
+const term = unit.querySelector<HTMLElement>('.terminal')!;
+const past = unit.querySelector<HTMLElement>('.past')!;
+const now = unit.querySelector<HTMLElement>('.now')!;
+const cursor = unit.querySelector<HTMLElement>('.cursor')!;
+const say = unit.querySelector<HTMLElement>('.guide-say')!;
+const count = unit.querySelector<HTMLElement>('.count')!;
+const live = document.querySelector<HTMLElement>('[data-output-live]')!;
+
+const buttons = {
+  run: document.getElementById('run')!,
+  yes: document.getElementById('yes')!,
+  no: document.getElementById('no')!,
+  skip: document.getElementById('skip')!,
+  first: document.getElementById('first')!,
+  next: document.getElementById('next')!,
+  finish: document.getElementById('finish')!,
+  all: document.getElementById('all')!,
+  againNo: document.getElementById('again-no')!,
+  endLink: document.getElementById('end-link')!,
+  againEnd: document.getElementById('again-end')!,
+};
+const controls: HTMLElement[] = [...Object.values(buttons), count];
+
+const PHASE_MS = 2600; // Each phase sentence is on screen for 2.6 s: 4 x 2.6 = 10.4 s, under 12 s.
+
+let state: State = 'start';
+let run: Run = data.runs.wide;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let linePos = 0;
+let shownFindings = 0;
+
+function setSay(text: string) {
+  if (say.textContent !== text) say.textContent = text;
 }
 
-function show(path: string, open = loggedIn) {
-  find('.window .address').textContent = path;
-  find('.window').classList.toggle('leak', open && !loggedIn);
-  find('.who').textContent = loggedIn ? 'Logged in as you' : 'A stranger, not logged in';
-  if (loggedIn) page.replaceChildren(menu(path), ...pages[path]());
-  else if (open) page.replaceChildren(make('pre', {}, ...plain[path]()));
-  else page.replaceChildren(...loginPage());
+function only(...visible: HTMLElement[]) {
+  for (const el of controls) el.hidden = !visible.includes(el);
 }
 
-// --- The visitor --------------------------------------------------------------
-
-/** Say what to do now. The steps before this one are done. */
-function guide(step: number) {
-  steps.forEach((item, i) => {
-    item.classList.toggle('done', i < step);
-    if (i === step) item.setAttribute('aria-current', 'step');
-    else item.removeAttribute('aria-current');
-  });
-  find('.demo').classList.toggle('stranger', step === 2);
-  explain(steps[step].dataset.unlatched!);
+function focusMain(el: HTMLElement) {
+  el.focus({ preventScroll: true });
 }
 
-/** Say what unlatched does at this moment. */
-function explain(text: string) {
-  find('.tool p').textContent = text;
+function bottom() {
+  term.scrollTop = term.scrollHeight;
 }
 
-function say(text: string) {
-  said.textContent = text;
+function reset(moveFocus: boolean) {
+  clearTimeout(timer);
+  say.setAttribute('aria-live', 'polite');
+  run = phone.matches ? data.runs.phone : data.runs.wide;
+  state = 'start';
+  linePos = 0;
+  shownFindings = 0;
+  past.replaceChildren(run.command);
+  now.textContent = '';
+  term.classList.remove('reading');
+  cursor.hidden = false;
+  term.scrollTop = 0;
+  setSay(data.say.start);
+  only(buttons.run);
+  live.textContent = '';
+  if (moveFocus) focusMain(buttons.run);
 }
 
-/** On a phone there is no room next to the addresses, so the app opens below the chosen one. */
-function place() {
-  const chosen = addresses.find(({ button }) => button.getAttribute('aria-pressed') === 'true');
-  if (phone.matches && chosen) chosen.button.after(screen);
-  else find('.demo').append(screen);
+function runIt() {
+  if (state !== 'start') return;
+  reset(false); // Also chooses run-80 or run-40 here, once, for this run.
+  past.append(run.intro);
+  state = 'question';
+  bottom();
+  setSay(data.say.question);
+  only(buttons.yes, buttons.no);
+  live.textContent = run.intro;
+  focusMain(buttons.yes);
 }
 
-function logOut() {
-  if (!notes.length) {
-    say('Add a note first, so there is something to find.');
-    find<HTMLElement>('#note')?.focus();
-    return;
+function finishSteps() {
+  if (state !== 'running') return;
+  clearTimeout(timer);
+  if (linePos < run.lines.length) {
+    past.append(run.lines.slice(linePos).join(''));
+    linePos = run.lines.length;
   }
-  loggedIn = false;
-  show('/', false);
-  guide(2);
-  say('You are logged out. The app looks closed now. Try the addresses.');
-  // On a phone, the first addresses have to be in view. Next to them, the whole app has to be.
-  if (phone.matches) find('.guide').scrollIntoView();
-  else screen.scrollIntoView({ block: 'nearest' });
-  addresses[0].button.focus({ preventScroll: true });
+  state = 'result';
+  say.setAttribute('aria-live', 'polite');
+  setSay(data.say.result.replace('{n}', String(run.findings.length)));
+  only(buttons.first, buttons.all);
+  bottom();
+  live.textContent = run.beforeFindings;
+  focusMain(buttons.first);
 }
 
-function logIn() {
-  loggedIn = true;
-  show('/notes');
-  guide(1);
-  say('You are logged in again.');
-  addresses.forEach(({ button }) => button.removeAttribute('aria-pressed'));
-  place();
-  page.focus();
+function playPhase(index: number) {
+  if (state !== 'running') return;
+  const group = run.groups[index];
+  setSay(data.say.phases[index]);
+  // Spread the lines over the sentence's time, leaving one beat at the end to read them.
+  const stepMs = PHASE_MS / (group.length + 1);
+  let i = 0;
+  const nextLine = () => {
+    if (state !== 'running') return;
+    past.append(group[i]);
+    linePos += 1;
+    i += 1;
+    bottom();
+    if (i < group.length) timer = setTimeout(nextLine, stepMs);
+    else if (index + 1 < run.groups.length) timer = setTimeout(() => playPhase(index + 1), stepMs);
+    else timer = setTimeout(finishSteps, stepMs);
+  };
+  timer = setTimeout(nextLine, stepMs);
 }
 
-/** Open an address as a stranger. */
-function visit(path: string) {
-  const address = addresses.find((address) => address.path === path)!;
-  address.tried = true;
-  show(path, address.open);
-  for (const { button } of addresses) {
-    button.setAttribute('aria-pressed', String(button === address.button));
+function answerYes() {
+  if (state !== 'question') return;
+  state = 'running';
+  // During the line-by-line run, read the whole new text and guide once at the end instead of all phases.
+  say.setAttribute('aria-live', 'off');
+  cursor.hidden = true;
+  only(buttons.skip);
+  // The first line is the terminal echoing the typed answer.
+  past.append(run.lines[0]);
+  linePos = 1;
+  bottom();
+  if (still.matches) finishSteps();
+  else playPhase(0);
+}
+
+function answerNo() {
+  if (state !== 'question') return;
+  state = 'saidNo';
+  past.append(data.no);
+  cursor.hidden = false;
+  bottom();
+  setSay(data.say.no);
+  only(buttons.againNo);
+  live.textContent = data.no;
+  focusMain(buttons.againNo);
+}
+
+function showFinding() {
+  if ((state !== 'result' && state !== 'findings') || shownFindings >= run.findings.length) return;
+  const item = run.findings[shownFindings];
+  past.textContent += now.textContent;
+  now.textContent = item.text;
+  shownFindings += 1;
+  state = 'findings';
+  term.classList.add('reading');
+  cursor.hidden = true;
+  count.textContent = `${shownFindings} of ${run.findings.length}`;
+  setSay(item.guide);
+  if (shownFindings < run.findings.length) only(buttons.next, count, buttons.all);
+  else only(buttons.finish, count, buttons.all);
+  live.textContent = item.text;
+
+  // Keep the first line of the new finding in view, even when the finding is taller than the terminal.
+  const first = now.getClientRects()[0];
+  if (first) {
+    const box = term.getBoundingClientRect();
+    const pad = parseFloat(getComputedStyle(term).paddingTop);
+    term.scrollTop += first.top - (box.top + pad);
   }
-  place();
-  label(address);
-  say(`${address.open ? 'Open.' : 'Closed.'} ${address.about}`);
-  explain(address.unlatched);
-  if (addresses.every((address) => address.tried)) {
-    const open = addresses.filter((address) => address.open).length;
-    const result = find<HTMLElement>('.result');
-    result.textContent = `${open} of the ${addresses.length} addresses opened, and nobody had to log in.`;
-    result.hidden = false;
+  focusMain(shownFindings < run.findings.length ? buttons.next : buttons.finish);
+}
+
+function showEnd() {
+  if (state !== 'result' && state !== 'findings') return;
+  const left =
+    run.findings
+      .slice(shownFindings)
+      .map((f) => f.text)
+      .join('') + run.end;
+  past.textContent += now.textContent + left;
+  now.textContent = '';
+  shownFindings = run.findings.length;
+  state = 'end';
+  term.classList.remove('reading');
+  cursor.hidden = false;
+  setSay(data.say.end);
+  only(buttons.endLink, buttons.againEnd);
+  bottom();
+  live.textContent = left;
+  focusMain(buttons.endLink);
+}
+
+buttons.run.addEventListener('click', runIt);
+buttons.yes.addEventListener('click', answerYes);
+buttons.no.addEventListener('click', answerNo);
+buttons.skip.addEventListener('click', finishSteps);
+buttons.first.addEventListener('click', showFinding);
+buttons.next.addEventListener('click', showFinding);
+buttons.finish.addEventListener('click', showEnd);
+buttons.all.addEventListener('click', showEnd);
+buttons.againNo.addEventListener('click', () => reset(true));
+buttons.againEnd.addEventListener('click', () => reset(true));
+
+// Listening on the unit itself means y and n only work while focus is inside the demo.
+unit.addEventListener('keydown', (event) => {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const key = event.key.toLowerCase();
+  if (key === 'y' && state === 'question') {
+    event.preventDefault();
+    answerYes();
+  } else if (key === 'n' && state === 'question') {
+    event.preventDefault();
+    answerNo();
+  } else if (event.key === 'Enter' && !(event.target as HTMLElement).closest('button, a')) {
+    event.preventDefault();
+    if (state === 'start') runIt();
+    else if (state === 'question') return; // At [y/N] the real program takes Enter as no; do nothing.
+    else if (state === 'running') finishSteps();
+    else if (state === 'result' || state === 'findings') {
+      if (state === 'findings' && shownFindings >= run.findings.length) showEnd();
+      else showFinding();
+    } else if (state === 'saidNo') reset(true);
   }
-  if (phone.matches) address.button.scrollIntoView();
-  else screen.scrollIntoView({ block: 'nearest' });
-}
+});
 
-function label({ button, tried, open }: (typeof addresses)[number]) {
-  const sign = button.querySelector('b')!;
-  sign.textContent = tried ? (open ? 'Open' : 'Closed') : 'Try it';
-  sign.className = tried ? (open ? 'open' : '') : 'new';
-}
+// Enter on the page with nothing focused starts the run right away, without taking focus on load.
+document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === 'Enter' && state === 'start' && document.activeElement === document.body) {
+    event.preventDefault();
+    runIt();
+  }
+});
 
-for (const address of addresses) {
-  address.button.addEventListener('click', () => visit(address.path));
-  label(address);
-}
-phone.addEventListener('change', place);
-show('/notes');
-guide(0);
-say('You have an account in this app. Change the text if you like, and add the note.');
+reset(false);

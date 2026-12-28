@@ -1,148 +1,225 @@
 ---
 import '../styles/demo.css';
 import Page from '../layouts/Page.astro';
-import report from '../data/report.json';
+import run80 from '../data/run-80.txt?raw';
+import run40 from '../data/run-40.txt?raw';
+import runNo from '../data/run-no.txt?raw';
 
 const home = import.meta.env.BASE_URL.replace(/\/*$/, '/');
 const docs = `${home}docs/`;
-const title = 'Demo: be the stranger | unlatched';
+const title = 'Demo: a real run in a terminal | unlatched';
 const description =
-  'Save something private in a small app, log out, and see which addresses still give it away.';
+  'Watch a recording of a real run of unlatched on leaky, our own test app, at your own pace.';
 
-const confirmed = report.findings.filter((finding) => finding.verdict === 'confirmed').length;
-const upload = report.pages.find((page) => /^\/files\/\w+\.txt$/.test(page.path))!.path;
-
-// What the app shows is in demo.ts. If an address is open comes from the report of a real run on the
-// same app, so the demo can't tell anything else than that.
-const asStranger = ['without a login', 'folder listing', 'well-known address'];
-function result(path: string) {
-  const page = report.pages.find((page) => page.path === path && asStranger.includes(page.check));
-  if (!page) throw new Error(`The report says nothing about ${path}, so the demo can't use it.`);
-  return page.result;
-}
-const locked = {
-  about: 'The app asks a stranger to log in.',
-  unlatched: 'It gets the login page here, so this address is closed.',
+const SAY = {
+  start: 'You found an app and have its compose file. Press Enter or the button to test it.',
+  question:
+    'It first shows what will be different in the copy. Your own app stays as it is. Answer y to go on.',
+  result:
+    '{n} things found. A real run usually takes one to five minutes, longer the first time. Here the waiting is cut out.',
+  no: 'You said no, so nothing was started.',
+  end: 'The copy is gone, and the report is saved in your folder.',
+  phases: [
+    'It starts a copy of the app with empty data and no internet.',
+    'An automatic browser makes an account, saves a random text and clicks around.',
+    'It asks for the same pages again without a login, and compares the answers.',
+    'It tries a second account, the old session after logging out, and a few well-known logins.',
+  ],
 };
-const addresses = [
-  { path: '/notes', ...locked },
-  {
-    path: '/api/notes',
-    about: 'The page with your notes gets them from here. That page is locked, but this address is not.',
-    unlatched: 'It looks for its random text in the answer. The text is there, so this is a leak.',
-  },
-  { path: '/settings', ...locked },
-  {
-    path: '/files/',
-    about: 'A list of every uploaded file. Now a stranger knows their names.',
-    unlatched: 'For every file it saw, it also opens the folder. Its own file is in this list.',
-  },
-  {
-    path: upload,
-    about: 'This is diary.txt, a private file from your account.',
-    unlatched: 'It uploaded a file with the random text in it. It can read that file without the login.',
-  },
-  {
-    path: '/.git/config',
-    about: 'This gives away the source code. No page links to it, but scanners try it on every server.',
-    unlatched:
-      'It asks every app for a short list of addresses like this one, and checks if the answer is the real thing.',
-  },
-].map((address) => {
-  const found = result(address.path);
-  const proof = found === 'confirmed' ? ' The report calls it confirmed.' : '';
-  const open = found === 'confirmed' || found === 'review';
-  return { ...address, open, unlatched: address.unlatched + proof };
-});
 
-// What the visitor does, and what unlatched does at that moment.
-const steps = [
-  {
-    title: 'Save something private',
-    text: 'Add a note in the app. Your file diary.txt is already in there.',
-    unlatched:
-      'It starts a copy of the app, and a browser that works by itself signs up. That browser saves a random text, such as unlatched-3f9c1a7e, and clicks around. unlatched writes down every address that the app uses.',
-  },
-  {
-    title: 'Log out',
-    text: 'The link is at the top of the app.',
-    unlatched:
-      'It logs out too, but only after it tried the addresses. While the login still works, it can compare the answers with and without it. After logging out, it checks that the old login stopped working.',
-  },
-  {
-    title: 'Come back as a stranger',
-    text: 'Try these addresses, without a login.',
-    unlatched:
-      'It asks for every address again without the login, and compares the answers. It only repeats requests that read something, never ones that change something.',
-  },
+// Each key is the start of a finding's header, short enough not to wrap at 40 columns.
+const FINDING_GUIDES: [string, string][] = [
+  [
+    'CONFIRMED: Anyone can read this',
+    'It saved a random text while logged in. Then it asked for these addresses without a login, and got that text back.',
+  ],
+  [
+    'CONFIRMED: Anyone can read the',
+    'No page links to this address. It asks every app for a short list of addresses like this one, because scanners do that too.',
+  ],
+  [
+    'CONFIRMED: Anyone can log in',
+    'It tried a few names and passwords that everyone knows, and this one worked.',
+  ],
+  [
+    'CONFIRMED: Anyone can list',
+    'It uploaded a file, and then asked for the folder around it. The folder shows the names of all files.',
+  ],
+  [
+    'CONFIRMED: Other accounts',
+    'It made a second account. That one could open private pages of the first.',
+  ],
+  [
+    'CONFIRMED: You stay logged in',
+    'It logged out, and then used the old login again. The private pages still opened.',
+  ],
+  [
+    'REVIEW: Answers without a login',
+    'This also opens without a login, but its own random text was not in it. So you decide if that is fine.',
+  ],
+  [
+    'REVIEW: Anyone can see numbers',
+    'This is another address from the short list. It is up to you if others may see it.',
+  ],
+  [
+    'REVIEW: Shows a list of files',
+    'It also asks for the folders of files that the pages use. This one shows its list.',
+  ],
+  [
+    'REVIEW: Strangers can create',
+    'It came back as a new visitor and could make an account too.',
+  ],
 ];
+
+const QUESTION_MARK = '[y/N]: ';
+const PHASE_STARTS = [
+  /^Checking/,
+  /^Opening/,
+  /^Asking/,
+  /^Trying to make a second account/,
+];
+
+// Only cut the recorded text into slices; every slice is verbatim and together they equal `raw`.
+function splitRun(raw: string, label: string) {
+  const need = (index: number, what: string) => {
+    if (index < 0) throw new Error(`${label}: cannot find ${what} in the recorded run`);
+    return index;
+  };
+  if (!raw.startsWith('$ unlatched docker-compose.yml\n')) {
+    throw new Error(`${label}: the recording does not start with the unlatched command`);
+  }
+  const lineEnd = raw.indexOf('\n');
+  const questionEnd =
+    need(raw.indexOf(QUESTION_MARK), `"${QUESTION_MARK}"`) + QUESTION_MARK.length;
+  const resultAt = need(raw.indexOf('Result:', questionEnd), '"Result:"');
+  if (raw.indexOf('CONFIRMED:') < 0 || raw.indexOf('REVIEW:') < 0) {
+    throw new Error(`${label}: the recording is missing a CONFIRMED: or REVIEW: finding`);
+  }
+  const starts = [...raw.matchAll(/^(?:CONFIRMED|REVIEW): /gm)].map((m) => m.index ?? -1);
+  if (!starts.length || starts[0] <= resultAt) {
+    throw new Error(`${label}: found no findings after Result:`);
+  }
+  const summaryMark = need(
+    raw.indexOf('\n\nOpened by: ', starts[starts.length - 1]),
+    'the summary after the findings ("Opened by:")',
+  );
+  const summaryStart = summaryMark + 2;
+
+  const counts = raw.slice(resultAt, starts[0]).match(
+    /Result:\s+(\d+)\s+confirmed\s+findings?\s+and\s+(\d+)\s+to\s+review/,
+  );
+  if (!counts) throw new Error(`${label}: cannot read the numbers in the Result: line`);
+  const texts = starts.map((start, i) =>
+    raw.slice(start, i + 1 < starts.length ? starts[i + 1] : summaryStart),
+  );
+  const confirmed = texts.filter((text) => text.startsWith('CONFIRMED:')).length;
+  const review = texts.filter((text) => text.startsWith('REVIEW:')).length;
+  if (confirmed !== Number(counts[1]) || review !== Number(counts[2])) {
+    throw new Error(
+      `${label}: Result: says ${counts[1]} confirmed and ${counts[2]} to review, ` +
+        `but the text has ${confirmed} CONFIRMED: and ${review} REVIEW: findings`,
+    );
+  }
+
+  const findings = texts.map((text) => {
+    const found = FINDING_GUIDES.find(([key]) => text.startsWith(key));
+    if (!found) throw new Error(`${label}: no guide sentence for "${text.split('\n')[0]}"`);
+    if (found[1].split(/\s+/).length > 25) {
+      throw new Error(`${label}: guide sentence for "${found[0]}" has more than 25 words`);
+    }
+    return { text, guide: found[1] };
+  });
+
+  const command = raw.slice(0, lineEnd);
+  const intro = raw.slice(lineEnd, questionEnd);
+  const beforeFindings = raw.slice(questionEnd, starts[0]);
+  const end = raw.slice(summaryStart);
+  if (command + intro + beforeFindings + texts.join('') + end !== raw) {
+    throw new Error(`${label}: slices do not add up to the recorded run`);
+  }
+
+  // Group the run lines into the four phases that each get one guide sentence. First line is the echo of "y".
+  const lines = beforeFindings.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const groups: string[][] = [[], [], [], []];
+  let phase = 0;
+  for (const line of lines.slice(1)) {
+    if (phase < 3 && PHASE_STARTS[phase + 1].test(line)) phase += 1;
+    groups[phase].push(line);
+  }
+  groups.forEach((group, i) => {
+    if (!group.some((line) => PHASE_STARTS[i].test(line))) {
+      throw new Error(`${label}: cannot find the start of run phase ${i + 1} (${PHASE_STARTS[i]})`);
+    }
+  });
+  const at = (i: number) => lines.slice(1).indexOf(groups[i][0]);
+  if (at(0) !== 0 || at(1) <= at(0) || at(2) <= at(1) || at(3) <= at(2)) {
+    throw new Error(`${label}: run phases are not in the expected order`);
+  }
+
+  return { command, intro, beforeFindings, lines, groups, findings, end };
+}
+
+const data = {
+  say: SAY,
+  no: runNo,
+  runs: { wide: splitRun(run80, 'run-80.txt'), phone: splitRun(run40, 'run-40.txt') },
+};
+const json = JSON.stringify(data).replace(/</g, '\\u003c');
 ---
 
 <Page title={title} description={description}>
   <main id="main" class="demo">
     <div class="intro">
-      <h1>Be the stranger</h1>
+      <h1>Watch a real run</h1>
       <p class="lead">
-        unlatched looks for private things that open without a login. Here you do that yourself. The app only exists in this page: nothing you type is sent or saved.
+        A recording of a real run of unlatched on <code>leaky</code>, our own test app. Nothing runs
+        here and nothing is sent.
       </p>
     </div>
-    <div class="guide">
-      <ol class="todo" aria-label="What to do">
-        {
-          steps.map(({ title, text, unlatched }, i) => (
-            <li data-step={i + 1} data-unlatched={unlatched}>
-              <strong>{title}</strong>
-              <span>{text}</span>
-            </li>
-          ))
-        }
-      </ol>
-      <noscript><p>The app needs JavaScript. This is what a stranger finds in it:</p></noscript>
-      <ul class="addresses">
-        {
-          addresses.map(({ path, open, about, unlatched }) => (
-            <li>
-              <button
-                type="button"
-                data-path={path}
-                data-open={String(open)}
-                data-about={about}
-                data-unlatched={unlatched}
-              >
-                <code>{path}</code>
-                <b class:list={{ open }}>{open ? 'Open' : 'Closed'}</b>
-              </button>
-              <p>{about}</p>
-              <p>unlatched: {unlatched}</p>
-            </li>
-          ))
-        }
-      </ul>
-      <p class="result" aria-live="polite" hidden></p>
-    </div>
-    <div class="screen">
-      <div class="who">Logged in as you</div>
-      <div class="window">
-        <div class="address">/notes</div>
-        <div class="page" tabindex="-1" data-upload={upload}></div>
-      </div>
-      <p class="say" aria-live="polite"></p>
-      <div class="tool" aria-live="polite">
-        <h2>What unlatched does</h2>
-        <p></p>
+
+    <div class="run-unit" id="demo-unit">
+      <pre
+        class="terminal"
+        tabindex="0"
+        aria-label="Terminal output of a recorded run"
+      ><span class="past">{run80.split('\n')[0]}</span><span class="now"></span><span class="cursor" aria-hidden="true"></span></pre>
+      <div class="guidebar">
+        <span class="count" hidden></span>
+        <p class="guide-say" aria-live="polite" aria-atomic="true">{SAY.start}</p>
+        <div class="actions">
+          <button type="button" id="run" class="main">Run it</button>
+          <button type="button" id="yes" class="main" hidden>y</button>
+          <button type="button" id="no" class="second" hidden>n</button>
+          <button type="button" id="skip" class="main" hidden>Skip the wait</button>
+          <button type="button" id="first" class="main" hidden>Show the first finding</button>
+          <button type="button" id="next" class="main" hidden>Next finding</button>
+          <button type="button" id="finish" class="main" hidden>Finish the run</button>
+          <button type="button" id="all" class="second" hidden>Show everything</button>
+          <button type="button" id="again-no" class="main" hidden>Run it again</button>
+          <a class="main" id="end-link" href={docs} hidden>Test your first app</a>
+          <button type="button" id="again-end" class="second" hidden>Run it again</button>
+        </div>
       </div>
     </div>
+    <p class="sr-only" aria-live="polite" aria-atomic="true" data-output-live></p>
+
+    <pre class="run-plain">{run80}</pre>
   </main>
 
   <section class="next">
     <h2>Now test your own app</h2>
     <p class="lead">
-      You give it the compose file of an app. It does these steps — and more checks — by itself, in a copy that it removes afterwards. The real version of this app has more mistakes. A real run found {confirmed} confirmed problems, and {report.findings.length - confirmed} things to look at.
+      Install unlatched on your own computer and point it at the compose file of an app you use. The
+      terminal above is a run on leaky, a small app with mistakes on purpose. On your own compose
+      file, unlatched starts its own copy with empty data, never touches your running app or your
+      data, and saves the same kind of report in your folder.
     </p>
     <div class="row">
       <a class="button" href={docs}>Test your first app</a>
-      <a href={`${home}#report`}>See the findings of that run</a>
+      <a href={`${home}#report`}>See findings like these on one page</a>
     </div>
   </section>
+
+  <script is:inline type="application/json" id="demo-data" set:html={json}></script>
   <script src="../scripts/demo.ts"></script>
 </Page>
