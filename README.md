@@ -142,7 +142,7 @@ You first see what is different from your compose file, and nothing starts until
 > [!NOTE]
 > **It doesn't work by itself with every app.** We tried unlatched (up to version 0.6.0, December 2026) on 20 popular apps that it had never seen. About 1 in 3 went without help, most of the others worked with `--manual`, and a few did not work at all. If the browser can't get in, unlatched tells you why and [what to do next](https://unlatched.dev/docs/questions/#the-browser-cant-log-in-what-now).
 
-**Want to see what it finds first?** Play [the demo](https://unlatched.dev/demo/) in your browser, without installing anything. Or try unlatched on [leaky](tests/apps/leaky), a small app with mistakes on purpose. It should find ten:
+**Want to see what it finds first?** Watch [the demo](https://unlatched.dev/demo/) of a real run in your browser, without installing anything. Or try unlatched on [leaky](tests/apps/leaky), a small app with mistakes on purpose. It should find ten:
 
 ```bash
 git clone https://github.com/dutchteaa/unlatched
