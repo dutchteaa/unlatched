@@ -1,281 +1,289 @@
-/* The demo. The colours, buttons and windows come from the main page. */
+/* A recorded run in one terminal, with the guide attached to it (right on wide, below on phones). */
 .demo {
-  display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  gap: clamp(24px, 2.4vw, 36px) clamp(32px, 5vw, 84px);
-  align-items: start;
-  padding: clamp(16px, 1.8vw, 28px) var(--side) clamp(56px, 6vw, 96px);
-  background: linear-gradient(var(--deep), #1f2533 70%);
-  color: #fff;
+  background: linear-gradient(var(--deep), var(--night));
+  color: var(--tone);
 }
-.intro {
-  grid-column: 1 / -1;
+.demo [hidden] {
+  display: none !important;
 }
-/* Small, so the app and the explanation fit below it on a laptop. */
 .demo h1 {
-  font-size: clamp(40px, 4.4vw, 64px);
+  color: #fff;
+  line-height: 1.1;
 }
 .demo .lead {
-  color: #c5cdd8;
-  max-width: 78ch;
-  margin-top: 14px;
+  color: var(--soft);
+}
+.demo .lead code {
+  font-size: 0.92em;
 }
 
-/* What to do */
-html:not(.js) .todo {
+.run-unit {
   display: none;
+  border: 1px solid #2e3848;
+  background: var(--deep);
 }
-.guide noscript p {
-  margin-bottom: 20px;
-}
-.todo li {
-  position: relative;
-  padding: 0 0 20px 50px;
-}
-.todo li::before {
-  /* Not a counter: on a phone, the other steps are hidden and don't count. */
-  content: attr(data-step);
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 32px;
-  line-height: 32px;
-  text-align: center;
-  font-weight: 700;
-  background: var(--panel);
-}
-.todo strong {
+.js .run-unit {
   display: block;
-  font-size: 21px;
-  line-height: 32px;
-  letter-spacing: -0.012em;
 }
-.todo span {
+.terminal {
+  margin: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--deep);
+  color: var(--tone);
+  font-family: var(--code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+.terminal.reading .past {
   color: var(--soft);
 }
-.js .todo li:not([aria-current]) strong {
-  color: var(--soft);
+.terminal:focus-visible {
+  outline: 3px solid var(--brass);
+  outline-offset: -3px;
 }
-.todo [aria-current]::before {
+
+/* A plain block cursor: its span has no text, so the terminal text stays exact. */
+.cursor {
+  display: inline-block;
+  width: 0.58em;
+  height: 1.1em;
+  vertical-align: -0.18em;
+  background: var(--soft);
+  animation: cursor-blink 1.1s infinite;
+}
+@keyframes cursor-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.guidebar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  background: var(--panel);
+  color: var(--tone);
+  border-top: 1px solid #2e3848;
+}
+.count {
+  font-family: var(--code);
+  color: var(--soft);
+  white-space: nowrap;
+}
+.guidebar .guide-say {
+  color: var(--tone);
+  text-wrap: pretty;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+}
+.guidebar .main, .guidebar .second {
+  display: inline-block;
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.guidebar .main {
   background: var(--brass);
   color: var(--ink);
 }
-.todo .done::before {
-  content: '✓';
+.guidebar .main:hover {
+  background: #ffc963;
 }
-.todo .done span {
-  display: none;
+.guidebar .second {
+  background: none;
+  color: var(--tone);
+  box-shadow: inset 0 0 0 2px #97a2b2;
 }
-
-/* The addresses */
-.addresses li + li {
-  margin-top: 6px;
+.guidebar .second:hover {
+  box-shadow: inset 0 0 0 2px var(--tone);
 }
-.addresses li > button {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  padding: 11px 16px;
-  background: #2a3342;
-  color: #fff;
-}
-.addresses code {
-  font-size: 16px;
-  overflow-wrap: anywhere;
-}
-.addresses b {
-  flex: none;
-  font-size: 15px;
-  color: #c5cdd8;
-}
-.addresses .open {
-  color: var(--brass);
-}
-.addresses li > p {
-  padding: 6px 16px 12px;
-  color: var(--soft);
-}
-.addresses li > p + p {
-  padding-top: 0;
-}
-.js .addresses li > p {
-  display: none;
-}
-.js .demo:not(.stranger) .addresses, .js .demo:not(.stranger) .result {
-  display: none;
-}
-.addresses li > button:hover, .addresses [aria-pressed='true'] {
-  background: #414e63;
-}
-.result {
-  margin-top: 20px;
-  font-size: 21px;
-  font-weight: 700;
-  line-height: 1.35;
-  text-wrap: balance;
+.guidebar :focus-visible {
+  outline: 3px solid var(--brass);
+  outline-offset: 4px;
 }
 
-/* The app */
-.screen {
-  display: none;
-  color: var(--ink);
-}
-.js .screen {
-  display: block;
-}
-.who {
-  color: #c5cdd8;
-  font-size: 16px;
-  margin-bottom: 10px;
-}
-/* Every address gets the same height, so the explanation stays in its place. */
-.screen .page {
-  min-height: 200px;
-}
-.screen .page:focus {
-  outline: none;
-}
-.screen h2 {
-  font-size: 30px;
-  letter-spacing: -0.02em;
-}
-.screen pre {
-  font-size: 18px;
-  tab-size: 4;
-}
-.screen .leak .page {
-  font-size: inherit;
-}
-.menu {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 22px;
-  padding-bottom: 14px;
-  margin-bottom: 22px;
-  border-bottom: 1px solid #c9d0d9;
-}
-.link {
-  text-decoration: underline;
-  text-underline-offset: 4px;
-  font-weight: 650;
-  overflow-wrap: anywhere;
-}
-.link[aria-current] {
-  text-decoration: none;
-}
-.menu .out {
-  margin-left: auto;
-}
-.screen :focus-visible {
-  outline-color: var(--ink);
-}
-.screen ul {
-  margin: 14px 0 22px;
-}
-.screen li {
-  background: #fff;
-  padding: 10px 14px;
-  margin-bottom: 6px;
-  overflow-wrap: anywhere;
-}
-.screen label {
-  font-weight: 700;
-}
-.screen form {
-  display: flex;
-  gap: 8px;
-  margin-top: 6px;
-}
-.screen input {
-  flex: 1;
-  min-width: 0;
-  font: inherit;
-  color: inherit;
-  padding: 11px 14px;
-  border: 1px solid #8590a0;
-  border-radius: 0;
-  background: #fff;
-}
-.screen .fields {
-  display: flex;
-  gap: 8px;
-}
-.screen .field {
-  flex: 1;
-}
-.screen .page .button {
-  background: var(--ink);
-  color: #fff;
-  padding: 12px 20px;
-}
-.screen .page .fields + .button {
-  margin-top: 14px;
-}
-.screen .say {
-  display: block;
-  margin-top: 0;
-  padding: 18px 20px;
-  color: #fff;
-}
-.tool {
+/* Without JavaScript the full 80-column recording is plain text, and there are no buttons. */
+.run-plain {
   margin-top: 12px;
-  padding: 18px 20px 20px;
-  background: #2a3342;
-  color: #e9edf2;
+  padding: 16px;
+  border: 1px solid #2e3848;
+  background: var(--deep);
+  color: var(--tone);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-.screen .tool h2 {
-  font-size: 19px;
-  line-height: 1.4;
-  letter-spacing: -0.01em;
-  color: #fff;
+.js .run-plain {
+  display: none;
 }
 
-.next .row {
-  margin-top: 30px;
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.next {
+  padding: clamp(40px, 5vw, 64px) var(--side) clamp(48px, 6vw, 80px);
+}
+.next h2 {
+  font-size: clamp(26px, 3vw, 38px);
 }
 .next .lead {
-  max-width: 62ch;
+  font-size: 18px;
+  max-width: 64ch;
+  margin-top: 14px;
+}
+.next .row {
+  margin-top: 24px;
 }
 
-@media (max-width: 900px) {
+@media (prefers-reduced-motion: reduce) {
+  .cursor {
+    animation: none;
+  }
+}
+
+/* Wide screens: the guide sits to the right of the terminal, equally high, buttons below sentence. */
+@media (min-width: 901px) {
   .demo {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 24px;
+    padding: 12px var(--side) 16px;
   }
-  /* Only the step you are at, so the app stays in view. */
-  .js .todo li:not([aria-current]) {
-    display: none;
+  .demo h1 {
+    font-size: clamp(26px, 2.4vw, 34px);
+    line-height: 1.08;
   }
-  .js .todo li {
-    padding-bottom: 0;
-  }
-  .js .addresses {
-    margin-top: 16px;
-  }
-  .addresses li > button {
-    padding: 9px 14px;
-  }
-  /* The app is right below its address here, so it doesn't have to say it again. */
-  .addresses .who, .addresses .address {
-    display: none;
-  }
-  .screen .page {
-    min-height: 0;
-    padding: 18px 16px;
-  }
-  .screen .say, .tool {
-    padding: 14px 16px;
-  }
-  .tool {
+  .demo .lead {
+    font-size: 14px;
+    line-height: 1.35;
+    max-width: none;
     margin-top: 6px;
   }
-  .screen form {
-    flex-direction: column;
-    align-items: start;
+  .run-unit {
+    margin-top: 12px;
   }
-  .screen input {
-    width: 100%;
+  .js .run-unit {
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+  }
+  .terminal {
+    flex: 0 0 auto;
+    width: calc(80ch + 56px);
+    height: clamp(320px, calc(100dvh - 195px), 680px);
+    padding: 14px 16px;
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+  .guidebar {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 20px;
+    border-top: 0;
+    border-left: 1px solid #2e3848;
+  }
+  /* Hidden counter still holds its line, so sentence and buttons never jump. */
+  .guidebar .count {
+    display: block;
+    height: 20px;
+    font-size: 14px;
+    line-height: 20px;
+    margin-bottom: 12px;
+  }
+  .guidebar .count[hidden] {
+    display: block !important;
+    visibility: hidden;
+  }
+  .guidebar .guide-say {
+    font-size: clamp(22px, 1.6vw, 25px);
+    line-height: 1.3;
+    margin-bottom: 18px;
+    min-height: 6.6em;
+  }
+  .actions {
+    gap: 10px;
+  }
+  .guidebar .main, .guidebar .second {
+    padding: 11px 16px;
+    font-size: 15px;
+  }
+}
+
+@media (min-width: 1200px) {
+  .terminal {
+    font-size: 14px;
+  }
+  .guidebar .guide-say {
+    min-height: 5.3em;
+  }
+}
+
+/* Phones: the guide stays below the terminal. */
+@media (max-width: 900px) {
+  .demo {
+    padding: 10px 12px 16px;
+  }
+  .demo h1 {
+    font-size: 25px;
+  }
+  .demo .lead {
+    font-size: 13.5px;
+    line-height: 1.4;
+    margin-top: 5px;
+    max-width: none;
+  }
+  .run-unit {
+    margin-top: 10px;
+  }
+  .terminal {
+    height: clamp(180px, calc(100dvh - 370px), 480px);
+    padding: 10px 12px;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .guidebar {
+    padding: 10px 12px;
+  }
+  .count {
+    font-size: 12px;
+    line-height: 1.3;
+    margin-bottom: 6px;
+  }
+  .guidebar .guide-say {
+    font-size: 13.5px;
+    line-height: 1.35;
+    margin-bottom: 10px;
+  }
+  .actions {
+    gap: 8px;
+  }
+  .guidebar .main, .guidebar .second {
+    padding: 8px 10px;
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 360px) {
+  .demo {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .terminal {
+    padding: 10px 8px;
+    font-size: 11px;
   }
 }

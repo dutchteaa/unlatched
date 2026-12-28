@@ -9,12 +9,12 @@ the browser saw in site/dist-pictures.
 import contextlib
 import functools
 import http.server
-import json
 import os
 import re
 import subprocess
 import sys
 import threading
+import time
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
@@ -263,65 +263,301 @@ def in_view(page, selector: str) -> bool:
     )
 
 
+def tab_to(page, selector: str, name: str) -> None:
+    """Reach a control with Tab only, and check that its focus outline shows."""
+    for _ in range(60):
+        if page.evaluate("(s) => document.activeElement === document.querySelector(s)", selector):
+            outline = page.evaluate("getComputedStyle(document.activeElement).outlineStyle")
+            expect(outline != "none", f"{name}: no focus outline on {selector}")
+            return
+        page.keyboard.press("Tab")
+    expect(False, f"{name}: cannot reach {selector} with Tab")
+
+
+def first_line_in_view(page) -> bool:
+    """If the first line of the new finding is inside the terminal and below the bar."""
+    return page.evaluate(
+        """() => {
+             const term = document.querySelector('.terminal');
+             const rects = document.querySelector('.terminal .now').getClientRects();
+             if (!rects.length) return false;
+             const t = term.getBoundingClientRect(), f = rects[0];
+             const bar = document.querySelector('header').getBoundingClientRect().bottom;
+             return f.top >= Math.max(t.top, bar) - 1 && f.bottom <= t.bottom + 1;
+           }"""
+    )
+
+
+def demo_parts(text: str) -> dict:
+    """Cut a run file in the same parts as demo.astro, independently."""
+    q_end = text.index("[y/N]: ") + len("[y/N]: ")
+    starts = [m.start() for m in re.finditer(r"^(?:CONFIRMED|REVIEW): ", text, re.M)]
+    summary = text.index("\n\nOpened by: ", starts[-1]) + 2
+    return {
+        "command": text[: text.index("\n")],
+        "pre": text[:q_end],
+        "to_result": text[: starts[0]],
+        "findings": [
+            text[s : starts[i + 1] if i + 1 < len(starts) else summary]
+            for i, s in enumerate(starts)
+        ],
+    }
+
+
 def check_demo(browser, root: str, width: int, height: int, pictures: bool) -> None:
-    """Save a note, log out, and open every address. It must say the same as the real run."""
-    name = f"/demo/ at {width}"
-    report = json.loads((SITE / "src/data/report.json").read_text())
-    checks = ("without a login", "folder listing", "well-known address")
-    results = {p["path"]: p["result"] for p in report["pages"] if p["check"] in checks}
-    secret = 'my <b>"secret"</b> & more'
-    # The answer and why it is open. On the smallest phones, what unlatched does can be too long.
-    together = [".window .page", ".screen .say"] + ([".tool"] if width > 320 else [])
-    with visit(browser, root, "demo/", width, height, reduced_motion="reduce") as page:
+    """Go through the whole recorded run with only the keyboard."""
+    name = f"/demo/ at {width}x{height}"
+    run80 = (SITE / "src/data/run-80.txt").read_text()
+    run_text = run80 if width > 900 else (SITE / "src/data/run-40.txt").read_text()
+    run_no = (SITE / "src/data/run-no.txt").read_text()
+    parts = demo_parts(run_text)
+    shown_term = ".terminal"
+    guides: list[str] = []
+
+    def term_text(page) -> str:
+        return page.locator(shown_term).text_content()
+
+    def guide(page) -> str:
+        text = page.locator(".guidebar .guide-say").inner_text().strip()
+        expect(bool(text), f"{name}: the guide is empty")
+        return text
+
+    def step_ok(page, focused: bool = True) -> None:
+        text = guide(page)
+        expect(not guides or text != guides[-1], f"{name}: the guide did not change: {text}")
+        guides.append(text)
+        for sel in (shown_term, ".guidebar", ".run-unit"):
+            expect(in_view(page, sel), f"{name}: {sel} is not completely in view")
+        geo = page.evaluate(
+            """() => {
+                 const t = document.querySelector('.terminal').getBoundingClientRect();
+                 const g = document.querySelector('.guidebar').getBoundingClientRect();
+                 return {tr: t.right, tt: t.top, tb: t.bottom, th: t.height,
+                         gl: g.left, gt: g.top, gh: g.height};
+               }"""
+        )
+        if width > 900:
+            beside = abs(geo["gl"] - geo["tr"]) <= 1 and abs(geo["gh"] - geo["th"]) <= 2
+            expect(beside, f"{name}: guide is not beside and equally high as the terminal")
+        else:
+            below = abs(geo["gt"] - geo["tb"]) <= 2
+            expect(below, f"{name}: guide is not directly below the terminal")
+        expect(page.evaluate("scrollY") == 0, f"{name}: the page itself scrolled")
+        expect(
+            page.evaluate("document.documentElement.scrollWidth <= innerWidth"),
+            f"{name}: something is wider than the screen",
+        )
+        expect(
+            page.evaluate(
+                "const t = document.querySelector('.terminal'); t.scrollWidth <= t.clientWidth + 1"
+            ),
+            f"{name}: terminal scrolls sideways",
+        )
+        if focused:
+            expect(
+                page.evaluate(
+                    "document.querySelector('#demo-unit').contains(document.activeElement)"
+                ),
+                f"{name}: focus left the demo after a step",
+            )
+
+    with visit(browser, root, "demo/", width, height, reduced_motion="no-preference") as page:
         sent = []
-        page.on("request", lambda request: sent.append(request.url))
-        shown = page.locator(".window .page")
-        press(page, ".window .out")
-        expect("Add a note first" in page.locator(".screen .say").inner_text(), f"{name}: no note")
-        does = page.locator(".tool p")
-        explained = [does.inner_text()]
-        page.locator("#note").fill(secret)
-        page.keyboard.press("Enter")
-        expect(secret in shown.inner_text(), f"{name}: the note is not in the app")
-        explained.append(does.inner_text())
-        press(page, ".window .out")
-        explained.append(does.inner_text())
-        expect("Log in" in shown.inner_text(), f"{name}: logging out does not work")
+        page.on("request", lambda r: sent.append(r.url))
+        expect(term_text(page) == parts["command"], f"{name}: wrong start prompt")
+        expect(
+            page.evaluate("document.activeElement === document.body"),
+            f"{name}: demo took focus on load",
+        )
+        step_ok(page, focused=False)
         if pictures:
-            page.wait_for_timeout(300)
-            page.screenshot(path=PICTURES / f"demo-{width}.png")
-        buttons = page.locator(".addresses li > button")
-        for number in range(buttons.count()):
-            press(page, ".addresses li > button", number)
-            path = buttons.nth(number).get_attribute("data-path")
-            is_open = results[path] in ("confirmed", "review")
-            expect(page.locator(".address").inner_text() == path, f"{name}: opens not {path}")
-            said = page.locator(".screen .say").inner_text()
-            expect(said.startswith("Open." if is_open else "Closed."), f"{name}: {path}: {said}")
-            expect(("Log in" in shown.inner_text()) != is_open, f"{name}: {path} shows wrong page")
-            confirmed = "calls it confirmed" in does.inner_text()
-            expect(confirmed == (results[path] == "confirmed"), f"{name}: {path} explained wrong")
-            leaks = json.dumps(secret) in shown.inner_text()
-            expect(leaks == (path == "/api/notes"), f"{name}: the note is wrong on {path}")
-            for part in together:
-                expect(in_view(page, part), f"{name}: {path}: you have to scroll to {part}")
-            if pictures and path == "/api/notes":
-                page.screenshot(path=PICTURES / f"demo-{width}-open.png")
-        expect(len({*explained}) == 3 and all(explained), f"{name}: a step is not explained")
-        expect("4 of the 6" in page.locator(".result").inner_text(), f"{name}: no result")
-        press(page, ".addresses li > button", 3)
-        press(page, ".window .page .link")
-        focus = page.evaluate("document.activeElement.className")
-        expect("Dear diary" in shown.inner_text(), f"{name}: no file")
-        expect(focus == "page", f"{name}: the focus is lost after opening the file")
-        press(page, ".addresses li > button", 0)
-        press(page, ".window .page .button")
-        expect(secret in shown.inner_text(), f"{name}: you can't log in again")
+            page.screenshot(path=PICTURES / f"demo-{width}-start.png", animations="disabled")
+
+        # Enter right away, with nothing focused, starts the run.
+        page.keyboard.press("Enter")
+        expect(term_text(page) == parts["pre"], f"{name}: Enter on unfocused body did not start")
+        expect(
+            page.locator("#yes").is_visible() and page.locator("#no").is_visible(),
+            f"{name}: y and n buttons missing",
+        )
+        step_ok(page)
+        if pictures:
+            page.screenshot(path=PICTURES / f"demo-{width}-question.png", animations="disabled")
+
+        # y and n only work while focus is inside the demo. Shift+Tab moves to the bar above it.
+        for _ in range(30):
+            inside = page.evaluate(
+                "document.querySelector('#demo-unit').contains(document.activeElement)"
+            )
+            if not inside:
+                break
+            page.keyboard.press("Shift+Tab")
+        expect(not inside, f"{name}: Shift+Tab never left the demo")
+        page.keyboard.press("y")
+        page.keyboard.press("n")
+        expect(term_text(page) == parts["pre"], f"{name}: y/n worked outside the demo")
+
+        # On the terminal at [y/N], Enter does nothing (the real default is no).
+        tab_to(page, shown_term, name)
+        page.keyboard.press("Enter")
+        expect(term_text(page) == parts["pre"], f"{name}: Enter on terminal answered the question")
+        expect(guide(page) == guides[-1], f"{name}: guide changed on Enter at question")
+
+        tab_to(page, shown_term, name)
+        page.keyboard.press("n")
+        expect(term_text(page) == parts["pre"] + run_no, f"{name}: answering n is wrong")
+        expect(page.locator("#again-no").is_visible(), f"{name}: n cannot be run again")
+        step_ok(page)
+        tab_to(page, "#again-no", name)
+        page.keyboard.press("Enter")
+        expect(term_text(page) == parts["command"], f"{name}: run again after n failed")
+        step_ok(page)
+
+        # Run with the "Run it" button and Enter on the focused "y" button; time the four sentences.
+        tab_to(page, "#run", name)
+        page.keyboard.press("Enter")
+        expect(term_text(page) == parts["pre"], f"{name}: Run it button did not run")
+        step_ok(page)
+        page.evaluate(
+            """() => {
+                 const say = document.querySelector('.guide-say');
+                 window.__guideLog = [[performance.now(), say.textContent]];
+                 new MutationObserver(() => {
+                   window.__guideLog.push([performance.now(), say.textContent]);
+                 }).observe(say, {childList: true, characterData: true, subtree: true});
+               }"""
+        )
+        expect(page.evaluate("document.activeElement.id") == "yes", f"{name}: y not focused")
+        started = time.monotonic()
+        page.keyboard.press("Enter")
+        expect(page.locator("#skip").is_visible(), f"{name}: no Skip the wait button")
+        took_run_pic = False
+        while not page.locator("#first").is_visible() and time.monotonic() - started < 13:
+            page.wait_for_timeout(150)
+            expect(in_view(page, shown_term), f"{name}: terminal left view while running")
+            expect(in_view(page, ".guidebar"), f"{name}: guide left view while running")
+            if pictures and not took_run_pic and time.monotonic() - started >= 5.5:
+                page.screenshot(path=PICTURES / f"demo-{width}-run.png", animations="disabled")
+                took_run_pic = True
+        elapsed = time.monotonic() - started
+        expect(elapsed < 12, f"{name}: run took {elapsed:.2f} seconds (12 or more)")
+
+        log = page.evaluate(
+            """() => window.__guideLog.concat(
+                 [[performance.now(), document.querySelector('.guide-say').textContent]]
+               )"""
+        )
+        changes = []
+        for t, text in log:
+            if not changes or changes[-1][1] != text:
+                changes.append((t, text))
+        phase_guides = [text for _, text in changes[1:-1]]
+        expect(
+            len(phase_guides) == 4 and len(set(phase_guides)) == 4 and all(phase_guides),
+            f"{name}: expected 4 distinct run sentences, got {phase_guides}",
+        )
+        for i in range(len(phase_guides)):
+            seconds = (changes[i + 2][0] - changes[i + 1][0]) / 1000
+            expect(seconds >= 2.0, f"{name}: run sentence {i + 1} lasted {seconds:.2f}s (< 2s)")
+        result_guide = guide(page)
+        expect(
+            result_guide.startswith(f"{len(parts['findings'])} things found")
+            and "waiting is cut out" in result_guide,
+            f"{name}: result guide wrong: {result_guide}",
+        )
+        expect(term_text(page) == parts["to_result"], f"{name}: text after run is not exact")
+        step_ok(page)
+
+        # Every finding one by one, with its first line in view and the main button in its place.
+        expect(page.evaluate("document.activeElement.id") == "first", f"{name}: focus not on first")
+        main_spot = None
+        for k, finding in enumerate(parts["findings"], start=1):
+            page.keyboard.press("Enter")
+            expect(
+                page.locator(".terminal .now").text_content() == finding,
+                f"{name}: finding {k} text is not exact",
+            )
+            expect(first_line_in_view(page), f"{name}: first line of finding {k} is not in view")
+            expect(
+                page.locator(".count").inner_text() == f"{k} of {len(parts['findings'])}",
+                f"{name}: wrong count at finding {k}",
+            )
+            if width > 900:
+                spot = page.evaluate(
+                    """() => {
+                         const b = document.querySelector('.actions .main:not([hidden])');
+                         const r = b.getBoundingClientRect();
+                         return [r.left, r.top];
+                       }"""
+                )
+                if main_spot is None:
+                    main_spot = spot
+                moved = abs(spot[0] - main_spot[0]) > 1 or abs(spot[1] - main_spot[1]) > 1
+                expect(not moved, f"{name}: main button moved at finding {k}")
+            want = parts["to_result"] + "".join(parts["findings"][:k])
+            expect(term_text(page) == want, f"{name}: terminal text wrong at finding {k}")
+            step_ok(page)
+            if k == 1 and pictures:
+                page.screenshot(path=PICTURES / f"demo-{width}-finding.png", animations="disabled")
+
+        page.keyboard.press("Enter")  # "Finish the run", focused after the last finding.
+        expect(term_text(page) == run_text, f"{name}: end text is not exactly the run file")
+        expect(page.locator("#end-link").is_visible(), f"{name}: no link to the docs at the end")
+        step_ok(page)
+        if pictures:
+            page.screenshot(path=PICTURES / f"demo-{width}-end.png", animations="disabled")
+
+        # "Run it again", then "Skip the wait" and "Show everything".
+        tab_to(page, "#again-end", name)
+        page.keyboard.press("Enter")
+        expect(term_text(page) == parts["command"], f"{name}: Run it again did not reset")
+        step_ok(page)
+
+        tab_to(page, "#run", name)
+        page.keyboard.press("Enter")
+        page.keyboard.press("y")
+        page.wait_for_timeout(500)
+        tab_to(page, "#skip", name)
+        page.keyboard.press("Enter")
+        expect(term_text(page) == parts["to_result"], f"{name}: Skip the wait text wrong")
+        step_ok(page)
+
+        for k in (1, 2):
+            page.keyboard.press("Enter")
+            expect(first_line_in_view(page), f"{name}: finding {k} after skip not in view")
+            step_ok(page)
+        tab_to(page, "#all", name)
+        page.keyboard.press("Enter")
+        expect(term_text(page) == run_text, f"{name}: Show everything did not show the run")
+        step_ok(page)
+
         expect(not sent, f"{name}: sends something: {sent}")
+        expect(
+            page.locator(".next a", has_text="See findings like these on one page").count() == 1,
+            f"{name}: link to main page findings has wrong text",
+        )
         headlines(page, name, width)
+
+    with visit(browser, root, "demo/", width, height, reduced_motion="reduce") as page:
+        blink = page.locator(".cursor").evaluate("e => getComputedStyle(e).animationName")
+        expect(blink == "none", f"{name}: cursor blinks with reduced motion")
+        tab_to(page, "#run", name)
+        page.keyboard.press("Enter")
+        page.keyboard.press("y")
+        expect(page.locator("#first").is_visible(), f"{name}: line by line with reduced motion")
+        expect(term_text(page) == parts["to_result"], f"{name}: reduced motion text wrong")
+        step_ok(page)
+        tab_to(page, "#first", name)
+        page.keyboard.press("Enter")
+        expect(first_line_in_view(page), f"{name}: reduced motion finding not in view")
+        step_ok(page)
+
     with visit(browser, root, "demo/", width, java_script_enabled=False) as page:
-        shown = page.locator(".addresses p:visible").count()
-        expect(shown == 12, f"{name}: without JavaScript only {shown} of 12 texts show")
+        plain = page.locator(".run-plain")
+        expect(plain.is_visible(), f"{name}: without JavaScript there is no full text")
+        expect(plain.text_content() == run80, f"{name}: without JavaScript text is not run-80")
+        buttons = page.locator(".demo button:visible").count()
+        expect(buttons == 0, f"{name}: {buttons} buttons without JavaScript")
 
 
 def check_copy(browser, root: str) -> None:
@@ -392,7 +628,13 @@ def in_container(pictures: bool) -> None:
         check_bar(browser, root, 390)
         check_without_javascript(browser, root, pictures)
         # What is left of the screen of a laptop and a phone, below the bars of the browser.
-        for width, height in ((1440, 780), (1366, 650), (390, 664), (320, 568)):
+        for width, height in (
+            (1440, 780),
+            (1366, 650),
+            (1024, 700),
+            (390, 664),
+            (320, 568),
+        ):
             check_demo(browser, root, width, height, pictures)
         check_copy(browser, root)
         check_docs(browser, root, 1440, "dark", pictures)
