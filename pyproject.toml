@@ -44,7 +44,7 @@ build-backend = "hatchling.build"
 packages = ["src/unlatched"]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["site"]
+exclude = ["site", "docs/images/leaky-run.gif"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

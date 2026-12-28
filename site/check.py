@@ -22,7 +22,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 SITE = Path(__file__).parent
 DIST = SITE / "dist"
 PICTURES = SITE / "dist-pictures"
-DOCS = ["docs/", "docs/report/", "docs/options/", "docs/sandbox/", "docs/limits/"]
+DOCS = ["docs/", "docs/report/", "docs/options/", "docs/release/", "docs/sandbox/", "docs/limits/"]
 DOCS += ["docs/questions/", "404.html"]
 PAGES = ["", "demo/", *DOCS]
 problems = []

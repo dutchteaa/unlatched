@@ -55,6 +55,8 @@ unlatched is made for people who run apps at home and want to know:
 
 You don't need an API description, a config file or a security background.
 
+If you make an app yourself, read [Before you release your app](https://unlatched.dev/docs/release/).
+
 ## How it works
 
 ```mermaid
@@ -137,6 +139,9 @@ unlatched docker-compose.yml
 
 You first see what is different from your compose file, and nothing starts until you say yes. A run usually takes one to five minutes, and longer the first time.
 
+> [!NOTE]
+> **It doesn't work by itself with every app.** We tried unlatched (up to version 0.6.0, December 2026) on 20 popular apps that it had never seen. About 1 in 3 went without help, most of the others worked with `--manual`, and a few did not work at all. If the browser can't get in, unlatched tells you why and [what to do next](https://unlatched.dev/docs/questions/#the-browser-cant-log-in-what-now).
+
 **Want to see what it finds first?** Play [the demo](https://unlatched.dev/demo/) in your browser, without installing anything. Or try unlatched on [leaky](tests/apps/leaky), a small app with mistakes on purpose. It should find ten:
 
 ```bash
@@ -146,6 +151,11 @@ git clone https://github.com/dutchteaa/unlatched
 ```bash
 unlatched unlatched/tests/apps/leaky/docker-compose.yml
 ```
+
+<p align="center">
+  <img src="docs/images/leaky-run.gif" alt="Recording of a run on leaky: unlatched asks if it may start, tries the app step by step, and shows 6 confirmed findings and 4 to review, such as notes that anyone can read and a login with admin / admin that works" width="720"><br>
+  <sub>This whole run on leaky is real. Only the speed is different: the waiting is shorter, and the report scrolls slower.</sub>
+</p>
 
 > [!IMPORTANT]
 > Run it in a virtual machine if you don't trust the app. The sandbox is strict, but containers share the kernel of your computer, so they are not a perfect wall.
@@ -238,7 +248,7 @@ You don't have to take my word for it:
 
 Bug reports, ideas and code are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to start. **Please leave out findings about real apps**, because this repository is public.
 
-Tried unlatched on an app? Tell how it went [on Discord](https://discord.gg/UuqkAwJURq), also if it didn't work. You can ask questions there too. Everyone can join, so leave out findings about real apps there as well.
+Tried unlatched on an app? Tell how it went in [the form on GitHub](https://github.com/dutchteaa/unlatched/issues/new?template=tester.yml), also if it didn't work. You can name the app there, but leave out what it found in that app, because everyone can read it. You can also talk about it [on Discord](https://discord.gg/UuqkAwJURq) and ask questions there. Everyone can join Discord, so leave out findings about real apps there as well.
 
 Found a security problem in unlatched itself? Report it privately, see [SECURITY.md](SECURITY.md).
 
