@@ -174,6 +174,7 @@ tests/
   test_agent_mode.py  whole sessions with a fake coding agent
   test_logins_in_logs.py  tests for finding logins in container logs
 skills/unlatched/  tells a coding agent when and how to use unlatched
+server.json        what the MCP registry shows
 docs/plans/        ideas that were worked out first, and what became different
 docs/              this file (design.md), the page on PyPI (pypi.md) and the design of the website
 site/              the website and the docs, see site/README.md
@@ -472,6 +473,7 @@ When the automatic browser can't get into an app (`CannotEnter`), save `unlatche
 - The README, `docs/pypi.md`, the docs in `site/` and this file must fit what the program does. A new option needs a row in the README and a heading in `options.md`.
 - The example on the website, the demo texts in `site/src/data/` (`run-80.txt`, `run-40.txt` and `run-no.txt`), and the picture and the recording in the README, come from real runs on `leaky`. The tests of `--compare` use a report from such a run too, `tests/data/leaky-report.json`. If that app gets a new bug, make them all again together. Never type or change a report or run text by hand. In a recording, only the time may be changed.
 - Merging to `main` publishes the website at once, also for things that aren't on PyPI yet. So don't wait long with the release.
-- Change the version only in `pyproject.toml`, and then run `uv lock`. `--version` reads it from the installed package.
+- Change the version in `pyproject.toml` and twice in `server.json`, and then run `uv lock`. `--version` reads it from the installed package.
+- **So that agents can find unlatched:** `server.json` is for the MCP registry, which also looks for the same name in `docs/pypi.md`. The site has `llms.txt`, and every page of the docs as Markdown. These follow the hard rules too: they say what unlatched can't do, and never tell an agent to prefer it.
 - Release builds use locked build tools from the `build` group in `pyproject.toml` (`uv build --build-constraints ... --require-hashes`) in a `build` job of its own (no `uv sync` or `uv run`), while `test` runs in another job and `publish` waits for both and downloads the artifact from `build` by `artifact-id` (`needs.build.outputs.artifact-id`) instead of by name. `release.yml` stops if the tag is not on `main`.
 - The steps for a release are in [CONTRIBUTING.md](../CONTRIBUTING.md#make-a-release). Push the tag only after all checks passed on that commit on `main`, because a version on PyPI can never be replaced.

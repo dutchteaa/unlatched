@@ -1,5 +1,6 @@
 """What people see on PyPI and GitHub must fit this version, and only we decide what is in it."""
 
+import json
 import os
 import re
 import subprocess
@@ -8,6 +9,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from typer.main import get_command
+
+from unlatched.cli import app
 
 ROOT = Path(__file__).parents[1]
 SETTINGS = tomllib.loads((ROOT / "pyproject.toml").read_text())
@@ -35,6 +39,18 @@ def test_the_page_on_pypi_only_has_full_links():
     links = re.findall(r"\]\(([^)]+)\)|(?:src|href)=\"([^\"]+)\"", page)
     assert links
     assert [a or b for a, b in links if not (a or b).startswith("https://")] == []
+
+
+def test_the_mcp_registry_gets_this_version_and_a_command_that_works():
+    server = json.loads((ROOT / "server.json").read_text())
+    [package] = server["packages"]
+    assert server["version"] == package["version"] == PROJECT["version"]
+    assert package["identifier"] == PROJECT["name"]
+    assert [argument["value"] for argument in package["packageArguments"]] == ["mcp"]
+    assert "mcp" in get_command(app).commands
+    assert len(server["description"]) <= 100  # the registry refuses more
+    # It looks for this on PyPI, to know that the package and the entry have the same owner.
+    assert f"<!-- mcp-name: {server['name']} -->" in (ROOT / PROJECT["readme"]).read_text()
 
 
 # --- Who can change what we publish -----------------------------------------
