@@ -989,6 +989,23 @@ def test_a_link_that_goes_away_when_we_make_something_is_still_opened():
     assert seen == ["http://a/", "http://a/settings/import", "http://a/lists/1"]
 
 
+def test_the_answer_has_every_page_and_where_we_sent_something():
+    def links(address):
+        # Only after we made it, and only on the page that we opened before that.
+        return ["/notes", "/people"] + ["/notes/1"] * (visitor.made and address == "http://a/")
+
+    def create(address):
+        visitor.made += address == "http://a/notes"
+        visitor.accepted += address == "http://a/people"  # a picture that it takes right away
+
+    visitor = Linked(links)
+    visitor.create_things = create
+    answer = visitor.use()
+    sent = " (sent something)"
+    assert answer["opened"] == ["/", f"/notes{sent}", f"/people{sent}", "/notes/1"]
+    assert answer["pages"] == 3  # without what it only found when it looked once more
+
+
 def test_endless_pages_still_stop():
     def links(address):
         number = int(re.search(r"\d+|$", address)[0] or 0) + 1
@@ -1726,7 +1743,7 @@ def uploading(monkeypatch, works):
 
     monkeypatch.setattr(browser.Visitor, "canary_file", canary_file)
     visitor = object.__new__(browser.Visitor)
-    visitor.canary = CANARY
+    visitor.canary, visitor.base = CANARY, "http://127.0.0.1:1"
     visitor.uploads = visitor.failed_uploads = 0
     choose = SimpleNamespace(set_input_files=lambda file: None)
     visitor.fields = lambda root: [({"kind": "file", "accept": ""}, choose)]

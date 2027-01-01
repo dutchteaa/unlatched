@@ -6,7 +6,7 @@ import output from '../data/output.txt?raw';
 
 const home = import.meta.env.BASE_URL.replace(/\/*$/, '/');
 const docs = `${home}docs/`;
-const title = 'unlatched: see which doors your apps leave open';
+const title = 'unlatched: find what your self-hosted apps show without a login';
 const description =
   'unlatched signs up to a copy of your self-hosted app, looks around, and then tries every page again without a login.';
 
@@ -291,6 +291,14 @@ const untested = [
           <div>
             <h3>Is every finding a mistake?</h3>
             <p>No. Some things are public on purpose, such as share links. You decide.</p>
+          </div>
+          <div>
+            <h3>Does it work with every app?</h3>
+            <p>Not by itself. Of 20 popular apps, about 1 in 3 went without help. With most others, you had to log in yourself, and a few did not work. <a href={`${docs}questions/#does-it-work-with-every-app`}>What to do then</a></p>
+          </div>
+          <div>
+            <h3>Can my coding agent use it?</h3>
+            <p>Yes, for an app that you make yourself. It can log in, and repair what unlatched finds. <a href={`${docs}agents/`}>How to set it up</a></p>
           </div>
         </div>
       </div>

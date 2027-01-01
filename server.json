@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.dutchteaa/unlatched",
+  "title": "unlatched",
+  "description": "Find what a self-hosted app shows without a login. Tests a sandboxed copy from its compose file.",
+  "websiteUrl": "https://unlatched.dev/docs/agents/",
+  "repository": {
+    "url": "https://github.com/dutchteaa/unlatched",
+    "source": "github"
+  },
+  "version": "0.7.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "unlatched",
+      "version": "0.7.0",
+      "runtimeHint": "uvx",
+      "packageArguments": [{ "type": "positional", "value": "mcp" }],
+      "transport": { "type": "stdio" }
+    }
+  ]
+}

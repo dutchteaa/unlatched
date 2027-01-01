@@ -121,6 +121,14 @@ unlatched clean
 
 This removes what earlier tests left behind, and asks before every one of them. It never touches other containers.
 
+## For a coding agent
+
+```bash
+unlatched mcp
+```
+
+You don't start this yourself: your agent does. See [With a coding agent](../agents/). With `--yes`, the agent can start an app without getting the list of changes first.
+
 ## Exit codes
 
 For use in scripts:

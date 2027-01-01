@@ -1,18 +1,22 @@
 [project]
 name = "unlatched"
-version = "0.6.0"
+version = "0.7.0"
 description = "Find out what your self-hosted apps leave open, before someone else does."
 # PyPI can't show the README: it has links to files and a diagram.
 readme = "docs/pypi.md"
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["self-hosted", "homelab", "security", "docker", "docker-compose"]
+keywords = [
+    "self-hosted", "homelab", "security", "security-testing", "authentication", "docker",
+    "docker-compose", "mcp", "mcp-server", "ai-agents", "claude-code",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Topic :: Security",
+    "Topic :: Software Development :: Testing",
 ]
 requires-python = ">=3.12"
 dependencies = [

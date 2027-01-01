@@ -44,6 +44,8 @@ unlatched docker-compose.yml --user admin --password changeme
 
 Or use [`--manual`](../options/#--manual) in a private window to do setup and sign-up yourself. Then the second account and well-known logins, such as `admin / admin`, are not tested. See [Questions](../questions/#the-browser-cant-log-in-what-now).
 
+Or let [a coding agent](../agents/) do it. It can make the second account too, and unlatched still tries the well-known logins.
+
 ## 4. Read the result
 
 Look first at confirmed findings that strangers can open from outside. A stranger needs no account, so those are the most urgent doors to close. The [report](../report/) puts confirmed before review. Inside each group, findings open from outside come first.

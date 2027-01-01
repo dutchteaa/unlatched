@@ -124,6 +124,7 @@ Does it say **The app speaks HTTPS itself**? That is only information. The sandb
 Does it say **the test is not complete**? Something stopped part of the test from running, and the exit code is `2` unless something was found (anything found before that is still in the report). The report names the reason:
 
 - **The time was up, or the browser stopped:** the app was too slow or too big, or the browser ran into a problem. Use [`--manual`](../options/#--manual) and open the pages you care about yourself.
+- **The agent took too long, or we could not see that it was logged in:** this is only with [a coding agent](../agents/). Let it start again. If it did log in, the checks that need a login can have missed something.
 - **The proxy stopped, or the recording grew too large:** open fewer pages with [`--manual`](../options/#--manual), or test again.
 - **The app stopped answering, or started to refuse everything:** the app quit, kept answering with errors, or blocked the test (for example after the wrong logins). Try again, or use [`--manual`](../options/#--manual).
 - **There was not enough memory:** the answers of the app were too large. Close other programs, or test on a computer with more memory.

@@ -1,6 +1,6 @@
 ---
 title: Test your first app
-description: Install unlatched and test a self-hosted app in a few minutes.
+description: Install unlatched, and find out in a few minutes what a self-hosted app from a docker-compose.yml shows without a login.
 ---
 
 You need the `docker-compose.yml` of an app. unlatched starts a copy of that app with empty data, uses it with an automatic browser, and shows you what still answers without a login.
@@ -59,7 +59,7 @@ unlatched unlatched/tests/apps/leaky/docker-compose.yml
 
 We tried unlatched (up to version 0.6.0, December 2026) on 20 popular apps that it had never seen. With about 1 in 3 it did everything by itself, most of the others worked with `--manual`, and a few did not work at all.
 
-Some apps ask to verify an email address (no email can arrive in the sandbox), have a captcha (unlatched doesn't solve captchas), or have a sign-up page that is too unusual for the automatic browser. unlatched tells you why it stopped and what to do next. In a terminal, it lets you do that part in your own browser and tells you what to click (without a terminal, or with `--yes`, it stops with exit code `2`, which means that the test was not complete). It also saves `unlatched-help.md` so you can share where the browser got stuck; see [Questions](questions/#the-browser-cant-log-in-what-now).
+Some apps ask to verify an email address (no email can arrive in the sandbox), have a captcha (unlatched doesn't solve captchas), or have a sign-up page that is too unusual for the automatic browser. unlatched tells you why it stopped and what to do next. In a terminal, it lets you do that part in your own browser and tells you what to click (without a terminal, or with `--yes`, it stops with exit code `2`, which means that the test was not complete). It also saves `unlatched-help.md` so you can share where the browser got stuck; see [Questions](questions/#the-browser-cant-log-in-what-now). If you make the app yourself, [a coding agent](agents/) can do that part for you.
 
 Does the app have a fixed login, such as `admin` with a password you know? Then give it to unlatched:
 
@@ -77,4 +77,4 @@ The report is on your screen, and saved as `unlatched-report.md` and `unlatched-
 
 **Not every finding is a mistake.** Some things are public on purpose. [Read the report](report/) explains how to tell the difference.
 
-If you make an app yourself, read [Before you release your app](release/).
+If you make an app yourself, read [Before you release your app](release/) and [With a coding agent](agents/).

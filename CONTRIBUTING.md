@@ -90,9 +90,10 @@ Once, before the first release:
 
 For every release (`main` only changes through a pull request with all checks passing):
 
-1. Set the version in `pyproject.toml`, and run `uv lock`.
+1. Set the version in `pyproject.toml` and twice in `server.json`, and run `uv lock`.
 2. In [CHANGELOG.md](CHANGELOG.md), write what changed, with the version and the date: `## 0.2.0 - 2027-01-31`.
 3. Open a pull request to `main`, wait until all checks pass, merge it, and wait until the checks pass on `main` too.
 4. Push the tag, such as `v0.2.0`, on a commit on `main`, and approve the release on GitHub. The release job stops if the commit is not on `main`. A GitHub rule also blocks moving or deleting `v*` tags, so a mistake in a tag means a new version.
+5. When the new version is on PyPI, tell the [MCP registry](https://registry.modelcontextprotocol.io), where agents and other lists look for servers. With [mcp-publisher](https://github.com/modelcontextprotocol/registry/releases), run `mcp-publisher login github` and `mcp-publisher publish` in this folder. A version there can't be changed anymore either.
 
 The release job builds with locked tools from the `build` group in `pyproject.toml`. To update them, run `uv lock --upgrade-package hatchling`. When you update `setup-uv` in the workflows, update the `version` of `uv` next to it in the same commit.

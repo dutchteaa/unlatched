@@ -55,7 +55,7 @@ unlatched is made for people who run apps at home and want to know:
 
 You don't need an API description, a config file or a security background.
 
-If you make an app yourself, read [Before you release your app](https://unlatched.dev/docs/release/).
+If you make an app yourself, read [Before you release your app](https://unlatched.dev/docs/release/). [Your coding agent](#with-a-coding-agent) can use unlatched too.
 
 ## How it works
 
@@ -103,6 +103,7 @@ Every finding has a label:
 - Finds the login in your compose file, the password that some apps print in their log, or the code for their setup that they save in a file.
 - Works with apps that only speak HTTPS, apps you built with `docker compose build`, apps that need their own address on `localhost`, and apps whose pages and API are on different ports.
 - Lets you take over in your own browser if the automatic one can't get in, and saves `unlatched-help.md` so you can share where it got stuck.
+- Lets [a coding agent](#with-a-coding-agent) get in for you, over MCP, for apps that you make yourself.
 - Says how to check every finding yourself, mostly with one `curl` command.
 - Writes the report to your screen, to Markdown and to JSON.
 - Shows what is new since an earlier report, for example after an update of the app.
@@ -182,7 +183,30 @@ It is on your screen, and in `unlatched-report.md` and `unlatched-report.json`.
 | `--yes` | Don't ask any questions, for example in a script |
 | `--version` | Show which version you have |
 
+`unlatched clean` removes what earlier tests left behind, and `unlatched mcp` is for [a coding agent](#with-a-coding-agent).
+
 Exit codes: `0` nothing found, `1` something found, `2` the test failed or was not complete (for example nothing behind the start page, a part stopped, or the run ended early). With `--compare`, `1` means that something new was found.
+
+## With a coding agent
+
+Do you make the app yourself? Then a coding agent, such as Claude Code or Codex, can run the test, repair what it finds, and test again. It can also sign up and log in if the automatic browser can't. unlatched still makes the sandbox, asks for the pages without a login, and decides what is a finding.
+
+In Claude Code:
+
+```bash
+claude mcp add unlatched -- unlatched mcp
+```
+
+And [the skill](skills/unlatched/SKILL.md) that tells an agent when and how to use unlatched:
+
+```bash
+npx skills add dutchteaa/unlatched
+```
+
+Then ask for it, such as "test this app with unlatched, and repair what it finds". [With a coding agent](https://unlatched.dev/docs/agents/) explains the rest, also for other agents.
+
+> [!WARNING]
+> If the agent logs in for you, it reads the pages of the app, and a page can have text that tries to make it do something. unlatched marks that text, but can't stop an agent that believes it. So only do this with an app that you make yourself. What the agent reads also goes to the company behind its model.
 
 ## What it does not test
 

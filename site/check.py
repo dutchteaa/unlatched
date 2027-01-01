@@ -23,7 +23,7 @@ SITE = Path(__file__).parent
 DIST = SITE / "dist"
 PICTURES = SITE / "dist-pictures"
 DOCS = ["docs/", "docs/report/", "docs/options/", "docs/release/", "docs/sandbox/", "docs/limits/"]
-DOCS += ["docs/questions/", "404.html"]
+DOCS += ["docs/agents/", "docs/questions/", "404.html"]
 PAGES = ["", "demo/", *DOCS]
 problems = []
 
@@ -52,6 +52,8 @@ class Page(HTMLParser):
             self.links.append(attrs["href"])
         if tag == "link" and attrs.get("rel") in ("stylesheet", "icon", "modulepreload", "preload"):
             self.loads.append(attrs["href"])
+        if tag == "link" and attrs.get("rel") in ("alternate", "describedby"):
+            self.links.append(attrs["href"])
         if tag in ("img", "script", "source", "iframe", "video") and attrs.get("src"):
             self.loads.append(attrs["src"])
         # The picture for shared links needs the whole address.
@@ -85,6 +87,20 @@ def check_links() -> None:
             anchor = unquote(urlsplit(full).fragment)
             if anchor and target in pages:
                 expect(anchor in pages[target].ids, f"{name} links to a missing part: {link}")
+
+
+def check_for_agents() -> None:
+    """What agents and search engines read has every page of the docs, and leads somewhere."""
+    root = address()
+    for name in ("llms.txt", "robots.txt"):
+        links = re.findall(re.escape(root) + r"[^\s)]*", (DIST / name).read_text())
+        expect(bool(links), f"{name} has no links")
+        for link in links:
+            expect((DIST / link.removeprefix(root)).is_file(), f"{name} has a broken link: {link}")
+    for path in DOCS[:-1]:
+        markdown = f"{root}{path}index.md"
+        expect(markdown in (DIST / "llms.txt").read_text(), f"llms.txt misses {path}")
+        expect(markdown in Page(DIST / path / "index.html").links, f"{path} hides its Markdown")
 
 
 # --- The pages in a browser, inside a container ------------------------------
@@ -651,6 +667,7 @@ def main() -> None:
     if not DIST.is_dir():
         sys.exit("Build the site first: site/node.sh npm run build")
     check_links()
+    check_for_agents()
     PICTURES.mkdir(exist_ok=True)
     command = ["docker", "run", "--rm", "--network", "none"]
     command += ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "PYTHONPATH=/p"]

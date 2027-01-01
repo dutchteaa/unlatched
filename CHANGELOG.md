@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0 - 2027-01-01
+
+- **Let a coding agent get in for you, over MCP (`unlatched mcp`).** This is new and experimental: with a real agent, we only tried it on two small test apps of our own so far. For apps that you make yourself, a coding agent such as Claude Code or Codex can run the normal automatic test, or step in when the automatic browser can't get in. unlatched keeps the sandbox, runs all checks between phases, verifies login and canary data itself, hides compose logins and setup codes behind placeholders, and cleans up even if the MCP server is killed mid-session.
+- **Agent skill and discoverability.** Added `skills/unlatched/SKILL.md` (`npx skills add dutchteaa/unlatched`), `server.json` for the MCP registry, `/llms.txt`, `/robots.txt`, plain-Markdown docs at `/docs/.../index.md`, and the [With a coding agent](https://unlatched.dev/docs/agents/) guide.
+
 ## 0.6.0 - 2026-12-27
 
 **Two things are different from 0.5.3, and can give another result for the same app:**

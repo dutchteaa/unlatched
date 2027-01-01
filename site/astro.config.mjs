@@ -19,6 +19,7 @@ export default defineConfig({
         replacesTitle: true,
       },
       favicon: '/favicon.svg',
+      routeMiddleware: './src/routeData.ts',
       customCss: ['@fontsource-variable/figtree', './src/styles/tokens.css', './src/styles/docs.css'],
       social: [
         { icon: 'discord', label: 'Discord', href: 'https://discord.gg/UuqkAwJURq' },
@@ -30,6 +31,7 @@ export default defineConfig({
         { label: 'Read the report', slug: 'docs/report' },
         { label: 'Options', slug: 'docs/options' },
         { label: 'Before you release', slug: 'docs/release' },
+        { label: 'With a coding agent', slug: 'docs/agents' },
         { label: 'The sandbox', slug: 'docs/sandbox' },
         { label: 'What it does not test', slug: 'docs/limits' },
         { label: 'Questions', slug: 'docs/questions' },

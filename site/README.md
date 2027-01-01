@@ -14,6 +14,8 @@ uv run python site/check.py              # links, keyboard, phone and no outside
 | `astro.config.mjs` | The address of the site, and the menu of the docs |
 | `src/content/docs/docs/` | The docs, in Markdown |
 | `src/pages/index.astro` | The main page |
+| `src/pages/llms.txt.ts`, `robots.txt.ts` and `[...page]/index.md.ts` | What agents and search engines read. The Markdown comes from the docs by itself |
+| `src/routeData.ts` | Puts a link to the Markdown in every page of the docs |
 | `src/pages/demo.astro` | The demo page. Cuts the run files into parts at build time and fails the build if a part is missing or the finding counts do not match `Result:` |
 | `src/scripts/demo.ts` | The steps of the demo: keys, buttons, scrolling and focus |
 | `src/styles/demo.css` | The styles of the terminal and the guide bar |

@@ -1,5 +1,7 @@
 # unlatched
 
+<!-- mcp-name: io.github.dutchteaa/unlatched -->
+
 **Find out what your self-hosted apps leave open, before someone else does.**
 
 Give it a `docker-compose.yml`. unlatched starts a copy of the app in a sandbox without internet, signs up and clicks around with an automatic browser, and then asks for the same pages again without a login. You get a report of what still answers. Your running app and your data are never touched.
@@ -22,6 +24,8 @@ unlatched unlatched/tests/apps/leaky/docker-compose.yml
 ```
 
 **It doesn't work by itself with every app.** We tried unlatched (up to version 0.6.0, December 2026) on 20 popular apps that it had never seen. About 1 in 3 went without help, most of the others worked with `--manual`, and a few did not work at all. If the browser can't get in, unlatched tells you why and [what to do next](https://unlatched.dev/docs/questions/#the-browser-cant-log-in-what-now).
+
+Do you make the app yourself? Then [a coding agent](https://unlatched.dev/docs/agents/), such as Claude Code or Codex, can run the test and get in for you, with `unlatched mcp`.
 
 Run it in a virtual machine if you don't trust the app: the sandbox is strict, but containers share the kernel of your computer, so they are not a perfect wall. [AI wrote most of the code of unlatched](https://github.com/dutchteaa/unlatched#made-with-ai).
 
