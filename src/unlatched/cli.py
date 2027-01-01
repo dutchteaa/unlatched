@@ -2,7 +2,6 @@
 
 import contextlib
 import os
-import signal
 import sys
 import traceback
 from importlib.metadata import version
@@ -25,8 +24,8 @@ from unlatched import sandbox
 from unlatched.compare import ReportError, load_report
 from unlatched.compose import ComposeError
 from unlatched.record import RecordingError
-from unlatched.report import save_report
-from unlatched.run import STOP_SIGNALS, Options, clean_up, ignore_signals, run_app
+from unlatched.report import Report, save_report
+from unlatched.run import Options, clean_up, run_app, stoppable
 from unlatched.sandbox import SandboxError, printable
 
 
@@ -56,26 +55,10 @@ class Prompts:
 
 
 @contextlib.contextmanager
-def _stoppable():
-    """Treat Ctrl+C, a closed terminal and `kill` the same: stop once, then clean up in peace."""
-
-    def stop(*_):
-        ignore_signals()
-        raise KeyboardInterrupt
-
-    previous = {number: signal.signal(number, stop) for number in STOP_SIGNALS}
-    try:
-        yield
-    finally:
-        for number, handler in previous.items():
-            signal.signal(number, handler)
-
-
-@contextlib.contextmanager
 def _exit_codes():
     """Exit with 2 for every failure, because 1 means that something was found."""
     try:
-        with _stoppable():
+        with stoppable():
             yield
     except (ComposeError, SandboxError, ReportError, RecordingError) as error:
         _fail(str(error))
@@ -100,6 +83,23 @@ def _fail(why: str) -> NoReturn:
         for output in (1, 2):
             os.dup2(nowhere, output)
     raise typer.Exit(2) from None
+
+
+# --- Saving the report ------------------------------------------------------
+
+
+def save(report: Report, folder: Path) -> tuple[str, bool]:
+    """Save the report. Return what to say about that, and if it worked."""
+    existed = any(
+        (folder / name).exists() for name in ("unlatched-report.md", "unlatched-report.json")
+    )
+    try:
+        saved = " and ".join(map(str, save_report(report, folder)))
+    except OSError as error:
+        why = str(error) if error.strerror else "the folder changed at the same moment"
+        return f"Could not save the report: {why}", False
+    note = " (replaced the earlier report; use --output to keep separate runs)" if existed else ""
+    return f"Saved as {saved}{note}", True
 
 
 # --- Commands ---------------------------------------------------------------
@@ -185,21 +185,8 @@ def run(
             compare=load_report(compare) if compare else None,
         )
         report = run_app(compose_file, Prompts(yes), options)
-        existed = any(
-            (output / name).exists() for name in ("unlatched-report.md", "unlatched-report.json")
-        )
-        try:
-            saved = " and ".join(map(str, save_report(report, output)))
-        except OSError as error:
-            why = str(error) if error.strerror else "the folder changed at the same moment"
-            typer.echo(f"\nCould not save the report: {printable(why)}", err=True)
-        else:
-            note = (
-                " (replaced the earlier report; use --output to keep separate runs)"
-                if existed
-                else ""
-            )
-            typer.echo(f"\nSaved as {printable(saved)}{note}")
+        text, worked = save(report, output)
+        typer.echo(f"\n{printable(text)}", err=not worked)
         if report.found:
             raise typer.Exit(1)
         if report.incomplete:
@@ -237,6 +224,19 @@ def clean(
             )
         if failed:
             raise typer.Exit(2)
+
+
+@app.command()
+def mcp(
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Start the app without showing the changes first.")
+    ] = False,
+) -> None:
+    """Let a coding agent use unlatched, over MCP. The agent starts this itself."""
+    from unlatched.mcp import serve  # here, because that file uses this one
+
+    with _exit_codes():
+        serve(yes)
 
 
 if __name__ == "__main__":

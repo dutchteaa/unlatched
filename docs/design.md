@@ -37,6 +37,8 @@ If the browser can't get in, say so and let the user do steps 3, 4 and 6 in thei
 
 Without a terminal to ask questions in, a failed login is a failure (exit code `2`), never a clean result. The same goes for an incomplete run — nothing behind the start page, every protected page the same with and without a login (`nothing_private`), a crashed part, `https://` addresses or internal container addresses (a name without a dot, or an IP) that didn't load, or a run that stopped early (time up, browser or proxy stopped, recording full, pages that we can't unpack, or the app stopped answering or started to refuse everything) — also with a terminal.
 
+With a coding agent, the order stays the same. See [With a coding agent](#with-a-coding-agent).
+
 Not included: a web UI, replaying POST requests, linting compose files (other tools do that), CVE lookups.
 
 ## Getting in
@@ -96,6 +98,20 @@ We can't prove that an app has no login, so never say that. Only say what happen
 - Read all of `accept`, and choose the file that fits (`files_for()`). If none does, still try the one that looks the most like it, because an app can take more than it says. If an address refused all files that we have for a field (`no_files_at`), choose nothing more for that field. Go by the address and not by the button, because the same button can send to another place on another page. After we made something, forget this once for each address.
 - **Logging out.** The words in an open menu are not those of the menu itself. If the button did nothing, open the address of a logout link. Only say that the app still showed private pages if it really got a request to log out: an address with a word such as `logout`, or a `DELETE` with `session`, `login`, `token` or `auth` in its address. Otherwise it is `"we could not log out"`. Without a normal page after it, it is `"the app gave no normal page after the logout button"`, and without a button or link `"found no logout button"`.
 
+### With a coding agent
+
+`unlatched mcp` is an MCP server over stdin and stdout. A coding agent does what the browser is bad at, which is getting in (`ByAgent`, `driver.py`). [The plan](plans/agent-mode.md) says why it works like this.
+
+- **The recording is the proof, so the agent doesn't decide what it means.** unlatched opens the pages before the login itself, because all of those count as public. It looks by itself if the agent is in, if our text came back, if there is a second account and if the logout worked. If it can't see a login, the agent may go on with `sure`, and then the test is not complete.
+- The checks run between the phases, as always. After the agent is in, `use` does its normal work first, and the agent adds what is missing. Always do `before again`, because an app that needs an agent is one where our guesses about a setup fail. Before `use`, the browser clears its cache: the agent can open pages of the app while it gets in, and a file that comes from the cache after that is not tested.
+- As the second account, the agent only signs up. It may not open an address that it knows from account 1, or a real leak looks like sharing. `look_around()` does the rest. That account only counts as an open sign-up if it has the name that we made up at that moment.
+- The agent can't log out before its phase, and can't choose a well-known password for a new account: check 4 would find that one.
+- It never gets a login from the compose file, or a code for a setup, but a name such as `{login1_password}`. `ByAgent` fills in the value, and takes it out of every answer.
+- **Everything that can have text of the app is between tags with a new random name**, for every tool. Also errors, logs and the list of changes. That is a mark and no wall, so never say that it stops prompt injection. What a person can't see on a page can still be in the snapshot.
+- Nothing starts before the agent got the list of changes: it has to send back a code made from that list, except with `--yes`.
+- `run_app` stays on the main thread, because signals only work there. Nothing but messages may go to stdout.
+- An MCP client can kill its server within a second, and cleaning up takes longer. So a second process (`Options.started`) waits until the server is gone, and then removes that one run. The time that an agent thinks counts for the hour, and it has to stop 10 minutes before the end, so there is time for the checks.
+
 ## Stack
 
 - Python 3.12+, `uv`, `typer` for the CLI, `httpx` for replay, `pyyaml` to check the raw compose file, `pytest`, `ruff`. Ask before adding a runtime dependency.
@@ -117,13 +133,15 @@ uv run ruff check . && uv run ruff format .
 ```
 src/unlatched/
   cli.py        commands and prompts, no logic
-  run.py        one complete run, by the automatic browser or by hand
+  run.py        one complete run, by the automatic browser, by hand or by a coding agent
+  mcp.py        the MCP server for a coding agent, and what cleans up if that is killed
   compose.py    read the compose file, build the sandbox version (pure functions)
   sandbox.py    start, wait until ready, clean up
   addon.py      mitmproxy addon, standalone: it runs inside the proxy container
   lookups.py    DNS server, standalone: it runs inside its own container
   automatic.py  start the automatic browser and give it commands
   browser.py    automatic browser, standalone: it runs inside the browser container
+  driver.py     what a coding agent can do in the browser, next to browser.py in that container
   record.py     load recordings and DNS lookups, split requests by phase
   replay.py     send requests with, without and with old credentials
   classify.py   decide what a response means (pure functions)
@@ -153,7 +171,9 @@ tests/
   apps/tiny/       for the tests of the sandbox and the recorder
   data/            an earlier report on `leaky`, for the tests of `--compare`
   in_parts.py      runs tests in parts at the same time, for the slow ones on GitHub
+  test_agent_mode.py  whole sessions with a fake coding agent
   test_logins_in_logs.py  tests for finding logins in container logs
+skills/unlatched/  tells a coding agent when and how to use unlatched
 docs/plans/        ideas that were worked out first, and what became different
 docs/              this file (design.md), the page on PyPI (pypi.md) and the design of the website
 site/              the website and the docs, see site/README.md

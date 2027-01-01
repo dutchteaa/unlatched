@@ -3406,7 +3406,7 @@ class Visitor:
         return answer
 
 
-def main():
+def main(more=lambda visitor: {}):  # driver.py has more commands
     from playwright.sync_api import sync_playwright  # only exists inside the browser container
 
     config = json.loads(sys.stdin.readline())
@@ -3427,6 +3427,7 @@ def main():
             "second": visitor.second_account,
             "leave": visitor.leave,
             "stranger": visitor.stranger,
+            **more(visitor),
         }
         print(json.dumps({"ok": True}), flush=True)
         for line in sys.stdin:

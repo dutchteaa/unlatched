@@ -7,10 +7,11 @@ import re
 import shlex
 import signal
 import time
-from collections.abc import Container, Iterable
+from collections.abc import Callable, Container, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import quote
 
 from unlatched import automatic, sandbox
 from unlatched.addon import HTTPS_HEADER
@@ -126,6 +127,24 @@ class Person(Protocol):
 
 
 @dataclass(frozen=True)
+class Step:
+    """What a coding agent asks for. See docs/plans/agent-mode.md."""
+
+    tool: str  # "browse", "phase" or "finish"
+    values: dict
+
+
+class Agent(Protocol):
+    """A coding agent that uses the app. Tests pass a fake one."""
+
+    def next(self, ours: str, theirs: str, seconds: float) -> Step | None:
+        """Answer the last step, and wait for the next one. None: it took too long.
+
+        `ours` is our own text. `theirs` can have text of the app in it.
+        """
+
+
+@dataclass(frozen=True)
 class Options:
     service: str | None = None
     port: int | None = None
@@ -135,6 +154,9 @@ class Options:
     login: tuple[str, str] | None = None
     compare: OldReport | None = None
     output: Path | None = None  # the folder for the help file
+    agent: Agent | None = None  # who uses the app, in place of the automatic browser
+    # Gets the run ID before anything exists, to clean up if this whole program is killed.
+    started: Callable[[str], None] | None = None
 
 
 def run_app(compose_file: Path, person: Person, options: Options = Options()) -> Report:  # noqa: B008
@@ -187,6 +209,8 @@ def run_app(compose_file: Path, person: Person, options: Options = Options()) ->
     compose = add_dns(compose, run_id=run_id, script=sandbox.LOOKUPS, notes=notes, user=user)
 
     finished = False
+    if options.started:
+        options.started(run_id)
     try:
         sandbox.create_run_dir(run_id)
         _get_ready(person, compose, options, parsed.empty_in_image)
@@ -697,7 +721,7 @@ class _Test:
 
     def get_in(self, stack: contextlib.ExitStack):
         """Get to the point where someone is logged in and has used the app."""
-        setup_code = SetupCode()
+        setup_code, agent = SetupCode(), self.options.agent
         if not self.options.manual:
             browser = AutomaticBrowser(
                 self.run_id,
@@ -709,9 +733,15 @@ class _Test:
                 login=self.options.login,
                 compose_logins=self.compose_logins,
                 limit=self.parts.replayer.limit,
+                **({"driven": True} if agent else {}),
             )
             stack.enter_context(browser)
             visitor = ByBrowser(self.person, self.recording, browser, self.parts)
+            if agent:
+                visitor = ByAgent(
+                    *(self.person, self.recording, browser, self.parts),
+                    *(self.options, self.canary, self.compose_logins),
+                )
             try:
                 visitor.use_the_app()
                 return visitor
@@ -727,12 +757,14 @@ class _Test:
                 self.save_help(str(problem), browser, visitor.setup_code.code)
                 broken = only_errors or str(problem) == NO_START
                 missing = self.missing_values() if broken else ""
-                if not self.person.interactive:
+                if agent or not self.person.interactive:
                     advice = _cannot_enter_advice(
                         str(problem),
                         other_port=problem.other_port,
                         has_login=bool(self.options.login),
                     )
+                    if agent and "--manual" in advice:
+                        advice = ""  # an agent has no browser of its own
                     raise SandboxError(
                         f"The automatic browser could not get in: {problem}. Nothing was tested."
                         + (f" {missing}" if missing else "")
@@ -819,6 +851,7 @@ class ByBrowser:
     """The automatic browser does everything."""
 
     name = "the automatic browser"
+    who = "the browser"  # who gets in
     open_app: OpenApp | None = None  # if there is no login, and we saw that visitors share things
 
     def __init__(
@@ -913,7 +946,7 @@ class ByBrowser:
     def remember(self, done: dict) -> None:
         """Show what the browser did in the app, and keep it for the report."""
         unknown = done["dropped_upload"]
-        self.uploads_failed = bool(done["failed_uploads"] and not done["uploads"] and not unknown)
+        self.remember_uploads(done)
         self.pages_left = done["pages_left"]
         did = [
             f"opened {_count(done['pages'], 'page')}, sent {_count(done['made'], 'form')}, "
@@ -924,6 +957,10 @@ class ByBrowser:
         for line in did:
             self.person.show(f"  {line}")
         self.used = ", ".join(did)
+
+    def remember_uploads(self, done: dict) -> None:
+        none = not done["uploads"] and not done["dropped_upload"]
+        self.uploads_failed = bool(done["failed_uploads"] and none)
 
     def follow_the_pages(self) -> bool:
         """Get ready what the pages ask for. Return True if that changed something."""
@@ -963,7 +1000,7 @@ class ByBrowser:
         if found.code:  # keep the old one if the app removed the file after its setup
             self.setup_code = found
             self.person.show(f"\nThe log of the app names a file with a code: {found.path}. If the")
-            self.person.show("setup asks for one, the browser uses that code.")
+            self.person.show(f"setup asks for one, {self.who} uses that code.")
 
     def log_out(self) -> str | None:
         """Log out. Return why that did not work, if it didn't."""
@@ -1003,6 +1040,334 @@ class ByBrowser:
         if not answer.pop("ok"):
             return replace(so_far, no_login=NOT_TESTED + self.why(answer))
         return replace(so_far, **answer)
+
+
+TIME_FOR_CHECKS = 10 * 60  # seconds that the agent doesn't get, because the checks still come
+MAX_LOGINS = 5  # that we tell the agent about, because a log can have many
+MAX_SNAPSHOT = 8000  # characters
+TOO_SLOW = "the agent took too long"
+NOT_SEEN = "we could not see that the agent was logged in"
+# Where the agent can go from each phase, and what we say if it wants to go somewhere else.
+NEXT = {
+    "signing_in": (
+        ["logged_in"],
+        "Nothing is tested yet. So get in first, and then go on with the phase logged_in. To stop "
+        "without a report, use unlatched_abort.",
+    ),
+    "logged_in": (
+        ["second_account", "after_logout", "finish"],
+        "The phase is still logged_in. From here, you can go on with the phase second_account or "
+        "after_logout, or use unlatched_finish.",
+    ),
+    "second_account": (
+        ["after_logout", "finish"],
+        "The phase is still second_account. From here, you can go on with the phase after_logout, "
+        "or use unlatched_finish.",
+    ),
+    "after_logout": (
+        ["finish"],
+        "The phase is still after_logout. From here, you can only use unlatched_finish.",
+    ),
+}
+NOT_IN = (
+    "The phase is still signing_in, because unlatched looked and did not see that you are logged "
+    "in. Log in first. If you are sure that you are in, use the phase logged_in again with "
+    "sure=true. Then the report says that the test is not complete."
+)
+
+
+class ByAgent(ByBrowser):
+    """A coding agent gets in and adds what we missed, and we look if that is true.
+
+    It never decides alone what counts as public or private. See docs/plans/agent-mode.md.
+    """
+
+    name = "a coding agent, with the automatic browser"
+    who = "the agent"
+
+    def __init__(
+        self,
+        person: Person,
+        recording: Recording,
+        browser: AutomaticBrowser,
+        parts: Parts,
+        options: Options,
+        canary: str,
+        compose_logins: Iterable[tuple[str, str]] = (),
+    ):
+        super().__init__(person, recording, browser, parts)
+        self.agent = options.agent
+        self.canary = canary
+        self.limit = parts.replayer.limit
+        self.opened = False  # True: the agent already had a browser before this one
+        self.wants = ""  # the next phase that the agent asked for, or "finish"
+        self.left_out = "the agent left this out"  # why a phase did not happen
+        self.actions = 0  # what the agent did, without only looking
+        # The model is at another company, so the agent gets only the names of these.
+        logins = list(dict.fromkeys([*filter(None, [options.login]), *compose_logins]))
+        self.logins = 1 if options.login else min(len(logins), MAX_LOGINS)
+        self.secrets: dict[str, str] = {}  # by name
+        self.hidden: dict[str, str] = {}  # the name of each one that no answer may have
+        private = private_passwords(logins)
+        for number, (user, password) in enumerate(logins, 1):
+            self.secrets |= {f"login{number}_user": user, f"login{number}_password": password}
+        for name, value in self.secrets.items():
+            if value in private or (name.endswith("_user") and "@" in value):
+                self.hidden.setdefault(value, name)
+
+    @property
+    def names(self) -> list[str]:
+        # The agent can type the code in a field that looks like one for a name, and the report
+        # shows names.
+        codes = {value for value, name in self.hidden.items() if name == "setup_code"}
+        return [name for name in super().names if name not in codes]
+
+    def do(self, command: str, **values) -> dict:
+        try:
+            return super().do(command, **values)
+        except CannotEnter as problem:  # the agent gets to see this one too
+            why = self.hide(str(problem))
+            raise CannotEnter(why, problem.other_port, problem.no_login) from None
+
+    def why(self, answer: dict) -> str:
+        return super().why({**answer, "why": self.hide(answer["why"])})
+
+    def works_without_login(self) -> bool:
+        return False  # that is for a run without an agent
+
+    def look_for_setup_code(self) -> None:
+        super().look_for_setup_code()
+        if code := self.setup_code.code:
+            self.secrets["setup_code"] = code
+            self.hidden[code] = "setup_code"  # next to the ones of earlier tries
+
+    def get_in(self) -> None:
+        ours = self.open_as_visitor()
+        while not self.is_in(self.drive("signing_in", ours)):
+            # With some apps, only the login itself shows which address they need.
+            if self.follow_the_pages():
+                self.recording.phases.clear()
+                ours = self.open_as_visitor()
+            else:
+                ours = NOT_IN
+        # Always, because our guess if this was a setup is wrong for the apps that need an agent.
+        # After a setup, only now the app has a start page and a login page for visitors.
+        self.do("pause")
+        self.recording.start(BEFORE_LOGIN)
+        self.do("before again")
+
+    def open_as_visitor(self) -> str:
+        """Do the part before the login ourselves. Return what the agent has to do then."""
+        self.look_for_setup_code()
+        self.person.show("\nOpening the app as a new visitor...")
+        # The browser doesn't get the code, because the agent types its name.
+        self.do("start over", address=self.own, setup_code="", https=self.parts.https())
+        self.recording.start(BEFORE_LOGIN)
+        self.do("before")
+        self.person.show("Now the agent tries to get in...")
+        # Apart, because these pages are neither public by design nor private.
+        self.recording.start(SIGNING_IN)
+        lines = []
+        if self.opened:
+            lines = [
+                "The pages need another address of the app, so unlatched opened it again there, "
+                "with a new browser. If you already made an account, log in with that one."
+            ]
+        self.opened = True
+        lines += [
+            "The phase is signing_in. You are a new visitor of the app. Get in: sign up, log in "
+            "or finish its setup.",
+            "For a new account, use the name unlatched, the email unlatched@example.com and the "
+            f"password {self.browser.password}. Don't choose another password, because unlatched "
+            "tries simple ones later.",
+            f"If you have to name something else, such as a team, use {self.canary}.",
+            "Stay logged in. As soon as you are in, go on with the phase logged_in, because "
+            "unlatched doesn't test what you open before that. Do that too if the pages don't "
+            "load: then unlatched looks if the app needs another address.",
+        ]
+        names = [
+            f"{{login{number}_user}} and {{login{number}_password}}: a login from the settings or "
+            "the log of the app"
+            for number in range(1, self.logins + 1)
+        ]
+        if self.setup_code.code:
+            names.insert(0, "{setup_code}: the code that the setup of the app can ask for")
+        if names:
+            lines += [
+                "You can use these names in a field or an address. unlatched puts in the value, "
+                "and doesn't show it to you:",
+                *(f"- {name}" for name in names),
+            ]
+        return "\n".join(lines)
+
+    def is_in(self, step: Step) -> bool:
+        if self.do("inside")["inside"]:
+            return True
+        if step.values.get("sure"):
+            self.limit.missed(NOT_SEEN)  # then the checks can have nothing to compare with
+            return True
+        return False
+
+    def use_the_app(self) -> None:
+        super().use_the_app()
+        self.actions = 0
+        step = self.drive(
+            "logged_in",
+            f"The phase is logged_in. unlatched already used the app itself: {self.used}. Now add "
+            "what it missed:\n"
+            f"- Make something new, such as a note or a project, name it {self.canary}, and open "
+            "it.\n"
+            "- If the app takes files, click on the button or the field for one. The browser "
+            "picks our test file by itself. Open that file in the app too.\n"
+            "- Open the private pages, such as a profile, settings and downloads.\n"
+            "Don't log out. Then go on with the phase second_account, if visitors can sign up. Or "
+            "with after_logout, or use unlatched_finish.",
+        )
+        while step and not step.values.get("sure"):
+            missing = what_is_missing(LOGGED_IN, self.recording.current(), self.canary)
+            if not missing:
+                break
+            step = self.drive(
+                "logged_in",
+                f"The phase is still logged_in. {missing} Save something with that text and open "
+                "it. Or ask the same again with sure=true.",
+            )
+        self.used += f", and then {_count(self.actions, 'action')} of the agent"
+        done = self.browser.do("uploads")
+        if done["ok"]:
+            self.remember_uploads(done)
+        else:
+            self.why(done)
+
+    def second_account(self) -> StrangerCheck:
+        if self.wants != "second_account":
+            return not_tested(self.left_out)
+        self.person.show("Now the agent tries to make a second account...")
+        answer = self.browser.do("pause")
+        # Only now, so nothing from the first account ends up in this part of the recording.
+        self.recording.start(LOGGED_IN, "account 2")
+        if answer["ok"]:
+            answer = self.browser.do("someone else")
+        if answer["ok"]:
+            # These come from the browser, and a page can break into that. This is no place for
+            # its text.
+            user, email, password = (
+                re.sub(r"[^a-zA-Z0-9@.-]", "", answer[name])[:50]
+                for name in ("user", "email", "password")
+            )
+            self.drive(
+                "second_account",
+                "The phase is second_account. You are someone else now, in a new browser. Only "
+                f"sign up and get in, with the name {user}, the email {email} and the password "
+                f"{password}. Don't use another one. unlatched looks around itself after that.\n"
+                "Then go on with the phase after_logout, or use unlatched_finish. Do that too if "
+                "the app doesn't let you sign up.",
+                answer,
+            )
+            answer = self.browser.do("someone else done")
+        if not answer.pop("ok"):
+            self.left_out = self.why(answer)
+            return not_tested(self.left_out)
+        return StrangerCheck(**answer)
+
+    def log_out(self) -> str | None:
+        if self.wants != "after_logout":
+            return self.left_out
+        self.person.show("Now the agent logs out, to test if the session really ends...")
+        answer = self.browser.do("back")
+        if answer["ok"]:
+            self.drive(
+                "after_logout",
+                "The phase is after_logout. You are the first account again. Log out the way "
+                "people do that in this app. Then use unlatched_finish.",
+                answer,
+            )
+            answer = self.browser.do("left")
+        return None if answer["ok"] else self.why(answer)
+
+    def drive(self, phase: str, ours: str, page: dict | None = None) -> Step | None:
+        """Let the agent use the app until it asks for a phase that can come after this one.
+
+        None: it was too slow or the browser stopped, and `left_out` says which one.
+        """
+        self.wants, start = "", 0
+        # Before the login there is no result to keep, so there an error can end the run.
+        do = self.do if phase == "signing_in" else self.browser.do
+        page = page or do("look")
+        while page["ok"]:
+            # The time that the agent thinks counts too, because maybe nobody comes back.
+            seconds = max(self.limit.left - TIME_FOR_CHECKS, 0)
+            step = self.agent.next(self.hide(ours), self.describe(page, start), seconds)
+            if step is None:
+                if phase == "signing_in":
+                    raise SandboxError("The agent took too long to get in. Nothing was tested.")
+                self.limit.missed(TOO_SLOW)
+                self.left_out = TOO_SLOW
+                return None
+            values = step.values
+            if step.tool != "browse":
+                wanted = "finish" if step.tool == "finish" else values.get("phase")
+                allowed, ours = NEXT[phase]
+                if wanted in allowed:
+                    self.wants = wanted
+                    return step
+            elif values["action"] == "look":
+                ours, start = "", values.get("start") or 0
+                page = do("look", start=start)
+            else:
+                ours, start, text = "", 0, values.get("text") or ""
+                if values["action"] in ("fill", "select", "goto"):
+                    text = self.fill_in(text, in_address=values["action"] == "goto")
+                self.actions += 1
+                page = do("act", action=values["action"], ref=values.get("ref") or "", text=text)
+        self.left_out = self.why(page)
+        return None
+
+    def fill_in(self, text: str, in_address: bool) -> str:
+        """Put in the value for each `{name}` that we know."""
+
+        def value(name: re.Match) -> str:
+            secret = self.secrets.get(name[1], name[0])
+            return quote(secret, safe="") if in_address and name[1] in self.secrets else secret
+
+        return re.sub(r"\{(\w+)\}", value, text)
+
+    def hide(self, text: str) -> str:
+        """Put `{name}` in the place of each secret, the longest one first.
+
+        An address can have `%40` for a character, and a text between quotes `\\"`.
+        """
+        secrets = sorted(self.hidden, key=len, reverse=True)
+        if not secrets:
+            return text
+
+        def any_form(character: str) -> str:
+            in_address = "".join(f"%{byte:02x}" for byte in character.encode(errors="replace"))
+            return rf"(?:\\?{re.escape(character)}|{in_address})"
+
+        pattern = "|".join(f"({''.join(map(any_form, secret))})" for secret in secrets)
+        names = [f"{{{self.hidden[secret]}}}" for secret in secrets]
+        return re.sub(pattern, lambda found: names[found.lastindex - 1], text, flags=re.I)
+
+    def describe(self, page: dict, start: int) -> str:
+        """Write down a page for the agent, without our secrets.
+
+        Cut it here too, because a page can break into the browser. And only after the secrets are
+        gone, or the first half of one could stay.
+        """
+        snapshot = self.hide(page["snapshot"])
+        left = page["left"] + snapshot.count("\n", MAX_SNAPSHOT)
+        snapshot = snapshot[:MAX_SNAPSHOT]
+        lines = [
+            f"Address: {self.hide(one_line(page['page']))[:300]}",
+            f"Title: {self.hide(one_line(page['title']))[:200]}",
+        ]
+        if problem := self.hide(one_line(page["problem"]))[:500]:
+            lines.append(f"Problem: {problem}")
+        if left > 0:
+            after = start + snapshot.count("\n") + 1
+            lines.append(f"{left} more lines. To see them, use the action look with start={after}.")
+        return "\n".join([*lines, "", snapshot])
 
 
 class ByHand:
@@ -1563,6 +1928,22 @@ def tunnel_command(ssh_connection: str, user: str, port: int) -> str | None:
 def ignore_signals() -> None:
     for number in STOP_SIGNALS:
         signal.signal(number, signal.SIG_IGN)
+
+
+@contextlib.contextmanager
+def stoppable():
+    """Treat Ctrl+C, a closed terminal and `kill` the same: stop once, then clean up in peace."""
+
+    def stop(*_):
+        ignore_signals()
+        raise KeyboardInterrupt
+
+    previous = {number: signal.signal(number, stop) for number in STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
 
 def clean_up(run_id: str) -> None:

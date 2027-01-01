@@ -30,6 +30,7 @@ from unlatched.replay import PROXY_STOPPED, TIME_IS_UP, TimeLimit
 from unlatched.sandbox import SandboxError, run_dir
 
 SCRIPT = Path(__file__).with_name("browser.py")
+DRIVER = Path(__file__).with_name("driver.py")
 # Version 1.66.1, about 4 GB on disk with the newest Docker.
 IMAGE = (
     "mcr.microsoft.com/playwright/python"
@@ -65,9 +66,12 @@ TIMEOUT = 300 + LONG_WAITS  # seconds for one command, because all long waits ca
 LOOK_AT_PROXY = 5  # seconds. How often we look, while the browser is busy
 # A page of the app could break into the browser, and then it can say anything to us.
 MAX_SAID = 10 * 1024 * 1024  # characters in the whole run. Normally it is less than 1 MB
+# An agent gets a page after every action, and a letter that is not English counts as 6 here.
+MORE_FOR_AGENTS = 5
 MAX_LOG = 1024 * 1024  # characters in the file with its errors
 SIGN_UP_ANSWER = {"sign_up": str, "no_sign_up": str, "sign_up_page": str}
-# What must be in the answer to these commands if they worked.
+PAGE = {"page": str, "title": str, "snapshot": str, "problem": str, "left": int}
+# What must be in the answer to these commands if they worked. Those of driver.py come last.
 ANSWERS = {
     "before": {"title": str, "setup": bool},
     "use": {
@@ -77,6 +81,10 @@ ANSWERS = {
     "visit": {"open": bool, "page": str, "password_page": str},
     "second": SIGN_UP_ANSWER,
     "stranger": {"login": str, "no_login": str, "tried": int, "login_page": str},
+    **{"look": PAGE, "act": PAGE, "back": PAGE, "inside": {"inside": bool}},
+    "someone else": {**PAGE, "user": str, "email": str, "password": str},
+    "someone else done": SIGN_UP_ANSWER,
+    "uploads": {"uploads": int, "failed_uploads": int, "dropped_upload": bool},
 }
 # What can also be in an answer.
 LISTS = ("contacted", "asked", "not_loaded", "not_reached", "names")
@@ -354,6 +362,8 @@ def proxy_address(run_id: str) -> str:
 class AutomaticBrowser:
     """The browser container. Use it with `with`, and give it one command at a time."""
 
+    driven = False
+
     def __init__(
         self,
         run_id: str,
@@ -366,8 +376,10 @@ class AutomaticBrowser:
         login: tuple[str, str] | None = None,
         compose_logins: list[tuple[str, str]] | None = None,
         limit: TimeLimit | None = None,
+        driven: bool = False,  # True: a coding agent uses the app, with the commands of driver.py
     ):
         self.limit = limit or TimeLimit()
+        self.driven = driven
         self.run_id = run_id
         self.name = f"unlatched-{run_id}-browser"
         dns = sandbox.dns_address(run_id)
@@ -388,6 +400,11 @@ class AutomaticBrowser:
             "common_logins": COMMON_LOGINS,
         }
         packages = download_packages()
+        scripts = {SCRIPT: "/unlatched/browser.py"}
+        path, program = "/unlatched/packages", ("/unlatched/browser.py",)
+        if driven:  # in a folder with our name, so driver.py can import browser.py in the usual way
+            scripts = {file: f"/unlatched/unlatched/{file.name}" for file in (SCRIPT, DRIVER)}
+            path, program = f"{path}:/unlatched", ("-m", "unlatched.driver")
         self.command = [
             *("docker", "run", "--rm", "--interactive", "--name", self.name),
             *("--label", f"{LABEL}={run_id}"),
@@ -401,12 +418,12 @@ class AutomaticBrowser:
             *("--oom-score-adj", "1000"),  # see `add_limits`
             *("--log-driver", "none"),  # we read what it says ourselves, and only a part of it
             *("--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp"),
-            *("--env", "PYTHONPATH=/unlatched/packages"),
+            *("--env", f"PYTHONPATH={path}"),
             # Docker gives the proxy from the user's settings to every container that it starts.
             *(part for name in PROXY_SETTINGS for part in ("--env", f"{name}=")),
-            *("--volume", f"{SCRIPT}:/unlatched/browser.py:ro"),
+            *(part for file, to in scripts.items() for part in ("--volume", f"{file}:{to}:ro")),
             *("--volume", f"{packages}:/unlatched/packages:ro"),
-            *(IMAGE, "python3", "/unlatched/browser.py"),
+            *(IMAGE, "python3", *program),
         ]
         # The user may need these, when they have to go on by hand.
         self.user = "unlatched or unlatched@example.com"
@@ -525,7 +542,7 @@ class AutomaticBrowser:
         return {"ok": False, "why": self.broken, "broken": True}
 
     def _read(self) -> None:
-        left = MAX_SAID
+        left = MAX_SAID * (MORE_FOR_AGENTS if self.driven else 1)
         with contextlib.suppress(ValueError, RecursionError):  # this is not from our script
             while line := self.process.stdout.readline(left):
                 left -= len(line)

@@ -13,11 +13,10 @@ import pytest
 from conftest import TINY, FakePerson, docker_objects, eventually
 
 from unlatched import run, sandbox
-from unlatched.cli import _stoppable
 from unlatched.compose import ComposeError, RealAddress, one_line
 from unlatched.record import BEFORE_LOGIN, LOGGED_IN, Exchange
 from unlatched.replay import before_login
-from unlatched.run import Options, Recording, run_app
+from unlatched.run import Options, Recording, run_app, stoppable
 from unlatched.sandbox import Parsed, SandboxError
 
 UNLATCHED = [sys.executable, "-m", "unlatched.cli"]
@@ -314,7 +313,7 @@ def test_a_cleanup_that_fails_does_not_hide_a_finished_report(docker_calls, monk
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows does not have these signals")
 @pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"])
 def test_every_way_to_stop_from_the_keyboard_cleans_up_first(name):
-    with pytest.raises(KeyboardInterrupt), _stoppable():
+    with pytest.raises(KeyboardInterrupt), stoppable():
         os.kill(os.getpid(), getattr(signal, name))
 
 
