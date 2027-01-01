@@ -390,6 +390,7 @@ class Server:
         if waits:
             self.shown, self.kept = [], []
         elif keep:
+            self.shown = []
             self.kept.append(f"The last session ended while no call was waiting. {text}")
 
     # One run

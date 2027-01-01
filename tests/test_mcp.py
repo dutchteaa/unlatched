@@ -486,7 +486,7 @@ def test_a_session_that_ended_while_the_agent_was_away_is_told_later(fake):
         said, failed = client.call("unlatched_browse", action="look")
         assert failed and "no session" in said
         assert "ended while no call was waiting" in said
-        assert "the whole report" in said and "Saved as" in said
+        assert said.count("the whole report") == 1 and "Saved as" in said
         assert "report" not in client.call("unlatched_browse", action="look")[0]  # only once
 
     talk(play, yes=True)

@@ -159,7 +159,7 @@ class Driver:
         except Refused as why:
             problem = str(why)
         except Exception as error:
-            problem = short(error, text if action == "fill" else "")
+            problem = short(error, text if action in ("fill", "select", "goto") else "")
         if visitor.asked_out and not self.may_log_out:
             problem = MAYBE_OUT
         answer = self.look(problem=problem)
