@@ -925,6 +925,7 @@ class Visitor:
     unclear = False  # True: after a login or a sign-up, we could not tell if it worked
     pages_left = False  # True: there was no time to open every page
     more_pages = False  # True: the last time that we looked around, there were too many pages
+    sent_at = frozenset()  # the pages where we made something, or sent a file
     noting = False  # tell each step, for the file that people can share when we can't get in
     https_port = None  # the one of those where the pages send us with https://
     https = ()  # the addresses of the app, such as `localhost:8443`, where it speaks HTTPS itself
@@ -1366,8 +1367,10 @@ class Visitor:
         return len(self.password_fields(page, in_frames=self.login_in_frame))
 
     def here(self) -> str:
-        """Return the address of this page, without the host if it is in the part that we open."""
-        url = self.page.url
+        return self.short(self.page.url)
+
+    def short(self, url: str) -> str:
+        """Return the address of a page, without the host if it is in the part that we open."""
         return (
             url.removeprefix(self.base) or "/" if (url + "/").startswith(self.base + "/") else url
         )
@@ -2674,11 +2677,15 @@ class Visitor:
         self.start = self.page.url
         seen = self.visit_pages([self.start, *self.open_menus()], create=True, limit=25)
         # Once more, because the lists now show what we made.
-        self.visit_pages([self.start, *seen], create=False, limit=60)
+        again = self.visit_pages([self.start, *seen], create=False, limit=60)
         refused = self.uploads - self.accepted  # or never sent
         counts = {"uploads": self.accepted, "failed_uploads": self.failed_uploads + refused}
         counts["dropped_upload"] = self.dropped
         counts["pages_left"] = self.pages_left or self.more_pages
+        counts["opened"] = [
+            self.short(address) + " (sent something)" * (address in self.sent_at)
+            for address in dict.fromkeys([*seen, *again])
+        ]
         return {"ok": True, "pages": len(seen), "made": self.made, **counts}
 
     def clear_the_way(self):
@@ -2775,7 +2782,10 @@ class Visitor:
                 continue
             links = self.links()
             if create:
+                before = self.made, self.accepted
                 self.create_things(address)
+                if before != (self.made, self.accepted):
+                    self.sent_at |= {address}
                 # Some links are only there while there is nothing yet, and others only after that.
                 links += self.links()
             links += self.menu_links
@@ -3060,6 +3070,7 @@ class Visitor:
         self.chosen_for = ()
 
     files_on = ""  # the page where we choose files now
+    picked = None  # if we chose a file in the last window that asked for one
     chosen_for = ()  # the fields that got a file now, each with which file
     sends_to = {}  # for each field: the address that its file went to
     no_files_at = frozenset()  # each address that refused a file, with which file
@@ -3115,11 +3126,11 @@ class Visitor:
         for name in info:
             with suppress(Exception):
                 info[name] = chooser.element.get_attribute(name) or ""
-        field = self.file_field(info)
+        field, self.picked = self.file_field(info), False
         for picture in files_for(info["accept"]):
             if (self.sends_to.get(field), picture) not in self.no_files_at:
                 self.chosen_for = ((field, picture),)
-                self.upload(chooser.set_files, picture)
+                self.picked = self.upload(chooser.set_files, picture)
                 break
 
     def upload(self, choose, picture: bool) -> bool:

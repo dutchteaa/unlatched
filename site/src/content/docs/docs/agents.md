@@ -54,5 +54,5 @@ A test takes at most an hour, also if the agent forgets about it. If your agent 
 ## What is different in the report
 
 - It says that a coding agent opened the pages.
-- If the agent left out the second account or the logout, those checks are "not tested".
+- If the agent left out the second account or the logout, those checks are "not tested". A second account that doesn't get in is "not tested" too, because unlatched can't see if the app refused it on purpose.
 - An agent doesn't open the same pages every time. So when you compare, more can be "not tested this time".

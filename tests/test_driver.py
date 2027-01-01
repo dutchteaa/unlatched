@@ -225,6 +225,38 @@ def test_an_app_that_answers_with_an_error_is_a_problem():
     assert act(Driver(visitor), "goto", text="/") == driver.DID_NOT_OPEN
 
 
+@pytest.fixture
+def upload():
+    """A page with a button for a file, as the agent and the browser see it."""
+    button = Element("Choose File", kind="file")
+    visitor = FakeVisitor(button, Element("Save"))
+    visitor.canary_file = lambda picture: {"name": f"{CANARY}.txt", "buffer": b""}
+    window = SimpleNamespace(set_files=lambda file: None, element=None)
+    button.click = lambda: visitor.choose_files(window)
+    return Driver(visitor), visitor, window
+
+
+def test_the_agent_hears_that_we_chose_a_file(upload):
+    # The page doesn't show that by itself.
+    driven, _, _ = upload
+    for ref, chosen in (("e2", False), ("e1", True), ("e2", False)):
+        answer = driven.act("click", ref)
+        assert is_answer("act", answer)
+        assert (answer["file"], answer["problem"]) == (chosen, "")
+
+
+@pytest.mark.parametrize("why", ["refused before", "broken"])
+def test_the_agent_hears_that_we_chose_no_file(upload, why):
+    driven, visitor, window = upload
+    if why == "broken":
+        window.set_files = None
+    else:
+        visitor.no_files_at = {(None, False), (None, True)}
+    answer = driven.act("click", "e1")
+    assert (answer["file"], answer["problem"]) == (False, driver.NO_FILE)
+    assert driven.act("click", "e2")["problem"] == ""
+
+
 # --- The page ---------------------------------------------------------------
 
 
@@ -350,7 +382,10 @@ def test_a_second_account_needs_our_name_and_password():
         ("someone", {}, "nobody signed up with the name that we made up"),
         ("guest1", {"app_failed": True}, "the app answered with an error"),
         ("guest1", {"unclear": True}, "the app did not show if it made a second account"),
-        ("guest1", {}, "the agent did not get in with a second account"),
+        (
+            *("guest1", {}),
+            "the second account did not get in, and maybe the app doesn't allow one",
+        ),
     ],
 )
 def test_an_agent_that_did_not_get_in_says_nothing_about_the_sign_up(name, state, why):
@@ -420,6 +455,7 @@ def test_the_agent_hears_it_if_files_can_still_come_from_the_cache():
 
 PAGE = {"ok": True, "page": "/", "title": "", "snapshot": "", "problem": "", "left": 0}
 UPLOADS = {"ok": True, "uploads": 1, "failed_uploads": 0, "dropped_upload": False}
+USED = {**UPLOADS, "pages": 2, "made": 1, "pages_left": False}
 
 
 @pytest.mark.parametrize(
@@ -430,6 +466,12 @@ UPLOADS = {"ok": True, "uploads": 1, "failed_uploads": 0, "dropped_upload": Fals
         ("look", {**PAGE, "left": "0"}, False),
         ("act", {**PAGE, "snapshot": ["- main"]}, False),
         ("act", {**PAGE, "more": "text"}, False),
+        ("act", {**PAGE, "file": True}, True),
+        ("act", {**PAGE, "file": "a.txt"}, False),
+        ("use", USED, True),
+        ("use", {**USED, "opened": ["/", "/notes"]}, True),
+        ("use", {**USED, "opened": "/"}, False),
+        ("use", {**USED, "opened": ["/", 5]}, False),
         ("back", {"ok": True}, False),
         ("inside", {"ok": True, "inside": True}, True),
         ("inside", {"ok": True, "inside": "yes"}, False),
@@ -557,10 +599,13 @@ def test_an_agent_uses_the_app_with_two_accounts(run_id):
         assert visitor.names == ["unlatched", "mail@example.com"]
         before = agent.do("use")
         assert before["made"] and before["uploads"]
+        assert {"/", "/files (sent something)"} <= {*before["opened"]}
         assert agent.do("uploads")["uploads"] == before["uploads"]
         assert agent.act("goto", text="/files") == ""
         assert agent.act("click", 'button "Choose File"') == ""
+        assert agent.page["file"]
         assert agent.act("click", 'button "Upload"') == ""
+        assert not agent.page["file"]
         assert agent.do("uploads")["uploads"] == before["uploads"] + 1
         assert agent.act("goto", text="/notes/1") == ""
         assert agent.act("click", 'link "Log out"') == driver.NOT_YET

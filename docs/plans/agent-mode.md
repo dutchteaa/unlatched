@@ -94,7 +94,7 @@ On top of the commands of `browser.py`. `PAGE` is `page`, `title`, `snapshot` an
 | Command | Answer |
 | --- | --- |
 | `look` (`start`: the first line) | `PAGE` |
-| `act` (`action`, `ref`, `text`) | `PAGE`. What the agent did wrong is in `problem`, and doesn't end the session |
+| `act` (`action`, `ref`, `text`) | `PAGE`, and `file`: if the page asked for a file and we chose ours. What the agent did wrong is in `problem`, and doesn't end the session |
 | `inside` | `inside`: if the app lets us in |
 | `someone else` | `PAGE`, and the `user`, `email` and `password` of a new visitor |
 | `someone else done` | The same as `second` in `browser.py` |
@@ -146,6 +146,7 @@ What is left is an agent that also has a shell. So `SKILL.md` and the docs say: 
 
 - **The browser clears its cache when `logged_in` starts.** The first whole session on `leaky` missed a finding: the agent had opened pages of the app while it got in, and after that their files came from the cache. So they were not in the part of the recording that we test. The agent also hears that it has to go on as soon as it is in.
 - **Wrong arguments for a tool are a normal answer with `isError`**, and not an error of the protocol. MCP asks for that, because then the model sees what was wrong.
+- **The agent hears more about what unlatched did.** In the first test with a real agent, it could not see that a file was chosen, or which pages `use` had opened, so it did the same things again. Now `use` also has a list of those pages (`opened`), with where it sent something. They come from the app, so they are between the tags.
 - **Nothing that unlatched starts can read stdin.** `docker compose` could take a message of the agent away.
 - **The second process starts with `python -P`.** Without that, Python also loads files from the current folder, and that is the user's project.
 

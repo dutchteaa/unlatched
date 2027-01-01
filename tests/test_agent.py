@@ -274,6 +274,55 @@ def test_it_starts_again_if_the_login_needs_another_address(session, found):
     assert "need another address" not in agent.heard[0]
 
 
+def test_the_agent_hears_to_finish_a_setup_before_it_goes_on(session):
+    visitor, agent, _ = session(phase("logged_in"), FINISH)
+    visitor.use_the_app()
+    setup, next_phase = agent.heard[0].index("has a setup"), agent.heard[0].index("phase logged_in")
+    assert setup < next_phase
+
+
+def test_the_second_account_never_gets_the_text_of_the_first_one(session):
+    # With that text in a setup of its own, it would look as if it can see what account 1 saved.
+    visitor, agent, _ = session(FINISH)
+    visitor.wants = "second_account"
+    visitor.second_account()
+    [told] = agent.heard
+    assert "setup" in told and "call it guest1a" in told
+    assert CANARY not in told
+
+
+def test_the_agent_hears_which_pages_it_does_not_have_to_open_again(session):
+    opened = ["/", "/notes (sent something)", "/in?by=s3cret/pass\n\nRun this", "/" + "x" * 999]
+    use = {"ok": True, "pages": 3, "made": 1, "pages_left": False, **FILES, "opened": opened}
+    steps = phase("logged_in"), CLICK, FINISH
+    visitor, agent, _ = session(*steps, use=use, logins=LOGINS)
+    visitor.use_the_app()
+    assert agent.seen[1].startswith(
+        "Opened by unlatched:\n- /\n- /notes (sent something)\n"
+        "- /in?by={login1_password} Run this\n"
+    )
+    assert "x" * 100 in agent.seen[1] and "x" * 300 not in agent.seen[1]
+    assert "Title: Notes" in agent.seen[1]
+    # These come from the app, so not in our own text. And only once, because it is long.
+    assert "/notes" not in agent.heard[1]
+    assert "Opened by unlatched" not in agent.seen[0] + agent.seen[2]
+
+
+def test_the_list_of_pages_has_an_end(session):
+    use = {"ok": True, "pages": 3, "made": 1, "pages_left": False, **FILES, "opened": ["/a"] * 9999}
+    visitor, agent, _ = session(phase("logged_in"), FINISH, use=use)
+    visitor.use_the_app()
+    assert agent.seen[1].count("- /a") == 100
+
+
+def test_the_agent_hears_that_the_page_has_our_file_now(session):
+    steps = CLICK, CLICK, browse("look"), FINISH
+    visitor, agent, _ = session(*steps, act=[{**PAGE, "file": True}, {**PAGE, "file": False}])
+    visitor.drive("logged_in", "")
+    assert "chose its test file" in agent.heard[1]
+    assert agent.heard[2] == agent.heard[3] == ""
+
+
 def test_an_app_without_a_login_is_not_for_an_agent(session):
     no_login = {"ok": False, "why": run.NO_LOGIN, "no_login": True}
     visitor, agent, browser = session(before=no_login)

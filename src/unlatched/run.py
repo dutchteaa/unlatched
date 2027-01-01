@@ -1045,6 +1045,11 @@ class ByBrowser:
 TIME_FOR_CHECKS = 10 * 60  # seconds that the agent doesn't get, because the checks still come
 MAX_LOGINS = 5  # that we tell the agent about, because a log can have many
 MAX_SNAPSHOT = 8000  # characters
+MAX_OPENED = 100  # addresses. The browser opens less, but a page can break into it
+FILE_CHOSEN = (
+    "The page asked for a file, and unlatched chose its test file. Not every page shows that. If "
+    "there is a button to send the file, click on it."
+)
 TOO_SLOW = "the agent took too long"
 NOT_SEEN = "we could not see that the agent was logged in"
 # Where the agent can go from each phase, and what we say if it wants to go somewhere else.
@@ -1103,6 +1108,7 @@ class ByAgent(ByBrowser):
         self.wants = ""  # the next phase that the agent asked for, or "finish"
         self.left_out = "the agent left this out"  # why a phase did not happen
         self.actions = 0  # what the agent did, without only looking
+        self.seen: list[str] = []  # the pages that the browser opened, in the words of the app
         # The model is at another company, so the agent gets only the names of these.
         logins = list(dict.fromkeys([*filter(None, [options.login]), *compose_logins]))
         self.logins = 1 if options.login else min(len(logins), MAX_LOGINS)
@@ -1131,6 +1137,10 @@ class ByAgent(ByBrowser):
 
     def why(self, answer: dict) -> str:
         return super().why({**answer, "why": self.hide(answer["why"])})
+
+    def remember(self, done: dict) -> None:
+        super().remember(done)
+        self.seen = done.get("opened", [])[:MAX_OPENED]
 
     def works_without_login(self) -> bool:
         return False  # that is for a run without an agent
@@ -1175,15 +1185,15 @@ class ByAgent(ByBrowser):
             ]
         self.opened = True
         lines += [
-            "The phase is signing_in. You are a new visitor of the app. Get in: sign up, log in "
-            "or finish its setup.",
+            "The phase is signing_in. You are a new visitor of the app. Get in: sign up or log in. "
+            "If the app has a setup, or first steps that you can't skip, finish those too.",
             "For a new account, use the name unlatched, the email unlatched@example.com and the "
             f"password {self.browser.password}. Don't choose another password, because unlatched "
             "tries simple ones later.",
             f"If you have to name something else, such as a team, use {self.canary}.",
-            "Stay logged in. As soon as you are in, go on with the phase logged_in, because "
-            "unlatched doesn't test what you open before that. Do that too if the pages don't "
-            "load: then unlatched looks if the app needs another address.",
+            "Stay logged in. As soon as you can use the app, go on with the phase logged_in, "
+            "because unlatched doesn't test what you open before that. Do that too if the pages "
+            "don't load: then unlatched looks if the app needs another address.",
         ]
         names = [
             f"{{login{number}_user}} and {{login{number}_password}}: a login from the settings or "
@@ -1211,17 +1221,22 @@ class ByAgent(ByBrowser):
     def use_the_app(self) -> None:
         super().use_the_app()
         self.actions = 0
+        opened = "".join(f"- {self.hide(one_line(page))[:200]}\n" for page in self.seen)
         step = self.drive(
             "logged_in",
-            f"The phase is logged_in. unlatched already used the app itself: {self.used}. Now add "
-            "what it missed:\n"
-            f"- Make something new, such as a note or a project, name it {self.canary}, and open "
-            "it.\n"
-            "- If the app takes files, click on the button or the field for one. The browser "
-            "picks our test file by itself. Open that file in the app too.\n"
-            "- Open the private pages, such as a profile, settings and downloads.\n"
+            f"The phase is logged_in. unlatched already used the app itself: {self.used}. Every "
+            "page that it opened is in a list below, also the ones that it only found when it "
+            "looked around once more. You don't have to do those again. Now add what it missed:\n"
+            "- Make something new of each kind that it did not make, such as a note or a project, "
+            f"name it {self.canary}, and open it.\n"
+            "- If the app takes files at a place where it sent none, click on the button or the "
+            "field for one. The browser picks our test file by itself. Open that file in the app "
+            "too.\n"
+            "- Open the private pages that are not in the list, such as a profile, settings and "
+            "downloads.\n"
             "Don't log out. Then go on with the phase second_account, if visitors can sign up. Or "
             "with after_logout, or use unlatched_finish.",
+            more=f"Opened by unlatched:\n{opened}\n",
         )
         while step and not step.values.get("sure"):
             missing = what_is_missing(LOGGED_IN, self.recording.current(), self.canary)
@@ -1259,7 +1274,9 @@ class ByAgent(ByBrowser):
                 "second_account",
                 "The phase is second_account. You are someone else now, in a new browser. Only "
                 f"sign up and get in, with the name {user}, the email {email} and the password "
-                f"{password}. Don't use another one. unlatched looks around itself after that.\n"
+                f"{password}. Don't use another one. If there is a setup that you can't skip, "
+                f"finish it, and if you have to name something there, call it {user}. unlatched "
+                "looks around itself after that.\n"
                 "Then go on with the phase after_logout, or use unlatched_finish. Do that too if "
                 "the app doesn't let you sign up.",
                 answer,
@@ -1285,10 +1302,11 @@ class ByAgent(ByBrowser):
             answer = self.browser.do("left")
         return None if answer["ok"] else self.why(answer)
 
-    def drive(self, phase: str, ours: str, page: dict | None = None) -> Step | None:
+    def drive(self, phase: str, ours: str, page: dict | None = None, more: str = "") -> Step | None:
         """Let the agent use the app until it asks for a phase that can come after this one.
 
-        None: it was too slow or the browser stopped, and `left_out` says which one.
+        `more` comes before the first page, and can have text of the app in it. None: it was too
+        slow or the browser stopped, and `left_out` says which one.
         """
         self.wants, start = "", 0
         # Before the login there is no result to keep, so there an error can end the run.
@@ -1297,7 +1315,8 @@ class ByAgent(ByBrowser):
         while page["ok"]:
             # The time that the agent thinks counts too, because maybe nobody comes back.
             seconds = max(self.limit.left - TIME_FOR_CHECKS, 0)
-            step = self.agent.next(self.hide(ours), self.describe(page, start), seconds)
+            step = self.agent.next(self.hide(ours), more + self.describe(page, start), seconds)
+            more = ""
             if step is None:
                 if phase == "signing_in":
                     raise SandboxError("The agent took too long to get in. Nothing was tested.")
@@ -1320,6 +1339,8 @@ class ByAgent(ByBrowser):
                     text = self.fill_in(text, in_address=values["action"] == "goto")
                 self.actions += 1
                 page = do("act", action=values["action"], ref=values.get("ref") or "", text=text)
+                if page.get("file"):
+                    ours = FILE_CHOSEN
         self.left_out = self.why(page)
         return None
 

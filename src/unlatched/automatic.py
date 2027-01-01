@@ -89,6 +89,13 @@ ANSWERS = {
 # What can also be in an answer.
 LISTS = ("contacted", "asked", "not_loaded", "not_reached", "names")
 ALSO = {**dict.fromkeys(LISTS, list), "ok": bool, "changed": str}
+TEXTS = (*LISTS, "opened")
+MORE = {
+    "enter": {"how": str},
+    "use": {"opened": list},
+    "act": {"file": bool},
+    "stranger": SIGN_UP_ANSWER,  # if every login works, a stranger also got an account
+}
 COMMON_LOGINS = [
     ("admin", "admin"),
     ("admin", "password"),
@@ -301,15 +308,14 @@ def is_answer(command: str, answer) -> bool:
         known = {**ALSO, **needed, **dict.fromkeys(("other_port", "broken", "no_login"), bool)}
     else:
         needed = ANSWERS.get(command, {})
-        # If every login works, a stranger also got an account.
-        more = {"enter": {"how": str}, "stranger": SIGN_UP_ANSWER}.get(command, {})
+        more = MORE.get(command, {})
         known = {**ALSO, **needed, **more}
         if needed and not answer.keys() <= known.keys():
             return False
     return (
         needed.keys() <= answer.keys()
         and all(type(value) is known.get(name, type(value)) for name, value in answer.items())
-        and all(isinstance(text, str) for name in LISTS for text in answer.get(name, []))
+        and all(isinstance(text, str) for name in TEXTS for text in answer.get(name, []))
     )
 
 

@@ -20,9 +20,10 @@ unlatched starts a copy of the app in a sandbox without internet, uses it with a
 2. **Call `unlatched_run`** with the compose file. This starts nothing yet. You get what unlatched changes, and a code.
 3. **Show that list to the user.** If it is fine, call it again with the code in `confirm`. Another list has another code. Does the app need values for variables? Put test values in a new file and use `env_file`. Never use the real `.env`.
 4. **If the automatic browser can't get in, call `unlatched_start`.** Then you do that part:
-   - Sign up or log in with the account that you get. `unlatched_browse` gives the page after every action, and a ref such as `e12` for what you can use.
+   - Sign up or log in with the account that you get. If the app has a setup, or first steps that you can't skip, finish those too. `unlatched_browse` gives the page after every action, and a ref such as `e12` for what you can use.
    - For a secret you get a name, such as `{setup_code}` or `{login1_password}`. Type that name. You don't need the value.
-   - `unlatched_phase` with `logged_in`, as soon as you are in. What you open before that is not tested. Then open the parts of the app that unlatched missed, and save something with its test text.
+   - `unlatched_phase` with `logged_in`, as soon as you can use the app. What you open before that is not tested. Then you get a list of the pages that unlatched opened by itself, and where it sent something. Open the parts that it missed, and save something there with its test text.
+   - To upload a file, click on the button for it. unlatched chooses the file, and says so, because most pages don't show it.
    - `unlatched_phase` with `second_account`. Sign up with the new account. unlatched looks around by itself.
    - `unlatched_phase` with `after_logout`. Log out.
    - `unlatched_finish`. To stop without a report, use `unlatched_abort`.

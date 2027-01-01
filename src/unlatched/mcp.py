@@ -153,8 +153,9 @@ TOOLS = [
         phase={
             "type": "string",
             "enum": ["logged_in", "second_account", "after_logout"],
-            "description": "logged_in: you are in. Then open what unlatched missed, and save its "
-            "test text. second_account: you get another account, so sign up with that one. "
+            "description": "logged_in: you are in, and the setup of the app is done. Then open "
+            "what unlatched missed, and save its test text. second_account: you get another "
+            "account, so sign up with that one. "
             "after_logout: you are the first account again, so log out.",
         },
         sure=SURE,

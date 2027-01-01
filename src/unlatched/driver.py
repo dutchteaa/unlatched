@@ -58,6 +58,10 @@ NOT_BY_ITSELF = (
 )
 WELL_KNOWN = "don't make an account with a well-known password, because we test for those later"
 NOT_OURS = "use the password of this visitor. Another one can let you in as someone who is not new"
+NO_FILE = (
+    "the page asked for a file, but we chose none: the app refused ours here before, or choosing it"
+    " failed"
+)
 DID_NOT_OPEN = "this page did not open"
 STUCK = "this page doesn't answer anymore, so we closed it. Open another one"
 
@@ -137,7 +141,7 @@ class Driver:
             self.ways_in |= {visitor.here(), visitor.here().partition("?")[0]}
         if not self.may_log_out:
             visitor.asked_out = False
-        visitor.files_on = visitor.page.url
+        visitor.files_on, visitor.picked = visitor.page.url, None
         try:
             if action == "goto":
                 self.goto(text)
@@ -158,7 +162,10 @@ class Driver:
             problem = short(error, text if action == "fill" else "")
         if visitor.asked_out and not self.may_log_out:
             problem = MAYBE_OUT
-        return self.look(problem=problem)
+        answer = self.look(problem=problem)
+        if visitor.picked is False:
+            answer["problem"] = answer["problem"] or NO_FILE
+        return {**answer, "file": bool(visitor.picked)}
 
     def is_getting_in(self) -> bool:
         return self.now is self.owner and not self.used
@@ -338,7 +345,11 @@ class Driver:
             elif guest.unclear:
                 answer["no_sign_up"] = f"not tested: {UNCLEAR} it made a second account"
             else:
-                answer["no_sign_up"] = "not tested: the agent did not get in with a second account"
+                # Not that the app refused it, because we didn't see why.
+                answer["no_sign_up"] = (
+                    "not tested: the second account did not get in, and maybe the app doesn't"
+                    " allow one"
+                )
             answer["sign_up_page"] = guest.sign_up_page or "/"
         finally:
             self.close_guest()
