@@ -25,6 +25,7 @@ const here = new URL(Astro.url.pathname, Astro.site);
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={here} />
+    <link rel="describedby" href={`${home}llms.txt`} type="text/plain" />
     <link rel="icon" href={`${home}favicon.svg`} type="image/svg+xml" />
     <meta name="theme-color" content="#0e121a" />
     <meta property="og:type" content="website" />

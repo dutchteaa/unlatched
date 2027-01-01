@@ -33,9 +33,12 @@ People should try unlatched. The site shows in a few seconds what it does, and t
 | `/docs/report/` | Confirmed and review, how to check a finding, how to report it privately |
 | `/docs/options/` | Every option with an example, and the exit codes |
 | `/docs/release/` | For makers: test your own app before you release it |
+| `/docs/agents/` | Let a coding agent get into the app, and what goes to that agent |
 | `/docs/sandbox/` | What happens to the compose file, and what to do if an app won't start |
 | `/docs/limits/` | What is not tested, and why |
 | `/docs/questions/` | Common questions |
+| `/llms.txt` | For agents: what unlatched is, when to use it and when not, and links to the docs |
+| `/docs/.../index.md` | The same pages of the docs, as Markdown |
 
 The README stays complete enough to use the tool, and links to the docs for the details.
 
@@ -49,7 +52,7 @@ The idea: **every page of an app is a door in a dark hallway. Take the login awa
 4. **Every finding comes with proof.** The findings of the run as a list that opens, with the reason, the addresses and how to check it.
 5. **Your own data stays out of it.** A compose file next to what unlatched starts instead.
 6. **The doors it doesn't try.** The same hallway with closed doors, one for each thing that isn't tested, and why "nothing found" doesn't mean "safe".
-7. **Good to know.** Four questions with their answers.
+7. **Good to know.** Six questions with their answers.
 8. **Try it on one of your apps.** The two commands with a copy button, next to one large open door.
 
 Look: night blue, white, a light grey, and one accent colour, the brass `#ffb638` of the light. The accent is only for light, the main button and what leaks. One free font, served from our own site; the mockup uses a stand-in. No other decoration: the hallway is the picture.
