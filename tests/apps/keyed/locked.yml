@@ -1,0 +1,10 @@
+# A notes app where the page talks to the database with a public key. See server.py.
+services:
+  app:
+    image: python:3-alpine
+    command: ["python3", "/srv/server.py"]
+    environment:
+      LEAKY: "0"
+    ports: ["8000:8000"]
+    volumes:
+      - ./server.py:/srv/server.py:ro

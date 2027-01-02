@@ -350,3 +350,25 @@ def test_a_session_that_ends_because_of_the_second_account_is_noticed(web):
     web.pages["/me"] = page((401, {}, ""), "bob")
     look_again(Replayer(web.url, SECRET, pause=0), first)
     assert first.session_ended
+
+
+# A database shows a new account no rows, and also not a stranger who has its public key.
+@pytest.mark.parametrize("made_up, tested", [((401, {}, "bad token"), 1), ("[]", 0)])
+def test_a_token_proves_the_login_if_a_made_up_one_is_refused(web, made_up, tested):
+    key = ("apikey", "public-key-that-every-visitor-can-read")
+
+    def rows(request):
+        if request.headers.get("apikey") != key[1]:
+            return 401, {}, "no API key"
+        answers = {None: "[]", "Bearer bob": "[]", "Bearer alice": f"note {CANARY}"}
+        return answers.get(request.headers.get("Authorization"), made_up)
+
+    web.pages.update({"/rows": rows, "/start": key[1]})
+    result = run(
+        web,
+        "/rows",
+        headers=(key, ("Authorization", "Bearer alice")),
+        bob=[get("/rows", key, ("Authorization", "Bearer bob"), started=21)],
+        before=[get("/start", started=1)],
+    )
+    assert (result.tested, result.not_tested is None) == (tested, bool(tested))

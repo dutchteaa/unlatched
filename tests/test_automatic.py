@@ -6092,6 +6092,21 @@ def test_an_app_made_of_web_components_is_tested_completely():
 
 
 @pytest.mark.docker
+@pytest.mark.parametrize("plans, open_table", [("docker-compose", True), ("locked", False)])
+def test_data_behind_a_public_key_is_only_found_if_it_is_open(plans, open_table):
+    report = run_app(APPS / "keyed" / f"{plans}.yml", FakePerson(interactive=False))
+    found = {finding.title: finding for finding in report.findings}
+    assert report.canary_seen
+    assert ("Anyone can read this without logging in" in found) == open_table
+    assert "You stay logged in after logging out" not in found
+    if open_table:
+        assert "-H 'apikey: " in found["Anyone can read this without logging in"].curl
+        assert "sec-ch-ua" not in found["Anyone can read this without logging in"].curl
+    else:
+        assert "could not open any of the" in report.other_accounts
+
+
+@pytest.mark.docker
 def test_a_setup_that_asks_for_a_code_from_a_file_is_tested_completely(monkeypatch):
     found = []
 

@@ -73,6 +73,10 @@ unlatched only tries a few logins that many apps start with, such as `admin / ad
 
 unlatched tries 10 fixed headers, such as `Remote-User` and `X-Forwarded-For`, on up to 5 private pages that have our test text on them. You can't add your own, so an app that only listens to another header name won't show up. With [`--manual`](../options/#--manual), unlatched doesn't know the name of your account and only tries `admin`. If an app blocks our address during the test, for example after the wrong logins, unlatched sees that visitors can't open any page anymore. It then marks the test as not complete (exit code `2`), instead of calling this check "not accepted". It can miss this if the block ends again before unlatched looks, or if the app has only one page for visitors and answers with a normal page (status `200`) that says you are blocked.
 
+## Public keys
+
+Some pages talk to a database themselves, with a key that every visitor gets. unlatched sends that key without a login too, if it is in a page or script for visitors, exactly as the app sends it. It doesn't see a key that the app puts together in code, that only comes after the login, or that is sent in `Authorization`. Then data that anyone can read can look closed. The sandbox has no internet, so the database has to run in your compose file.
+
 ## Known vulnerabilities
 
 unlatched doesn't check if the software has known problems. Use a scanner such as [Trivy](https://github.com/aquasecurity/trivy) for that.
