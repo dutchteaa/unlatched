@@ -580,6 +580,18 @@ def test_the_command_gets_a_key_that_a_visitor_already_sent(web):
     assert result.needs == (("apikey", KEY),)
 
 
+def test_the_command_only_gets_what_the_page_needs(web):
+    keyed_api(web)
+    # A browser sends such headers on every request, also before the login.
+    browser, key = ("sec-ch-ua", '"Browser";v="1"'), ("apikey", KEY)
+    report = check(
+        web, [get("/rows", browser, key, ALICE_TOKEN)], [get("/", browser, key, started=1)]
+    )
+    [result] = report.results
+    assert result.needs == (key,)
+    assert "sec-ch-ua" not in result.reason
+
+
 def test_the_command_leaves_out_a_header_that_the_page_does_not_need(web):
     web.pages["/rows"] = f"<li>{CANARY}</li>"
     version = ("X-Api-Version", "2")

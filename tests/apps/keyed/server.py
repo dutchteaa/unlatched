@@ -83,6 +83,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/rest/"):
             if not self.refused():
+                if self.token() not in (KEY, "") and self.token() not in TOKENS:
+                    return self.send(401, {"message": "bad token"})
                 mine = TOKENS.get(self.token())
                 self.send(200, [note for note in NOTES if LEAKY or note["owner"] == mine])
         elif self.path.split("?")[0] in ("/", "/login", "/signup"):

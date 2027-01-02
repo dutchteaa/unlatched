@@ -895,12 +895,20 @@ def _needed_for_command(
     replayer: Replayer, path: str, headers: list, answer: Answer, place: list
 ) -> list[tuple[str, str]]:
     """Return what our command has to send too, such as a public key. `place` is added anyway."""
-    extra = [h for h in headers if h[0].lower() not in HARMLESS_HEADERS and h not in place]
-    if not extra:
-        return []
-    bare = replayer.get(path, [h for h in headers if h not in extra])
-    same = bare and bare.status == answer.status and same_page(bare, [answer])
-    return [] if same else extra
+    extra = [
+        h
+        for h in headers
+        if h[0].lower() not in HARMLESS_HEADERS and not h[0].lower().startswith("sec-")
+        if h not in place
+    ]
+    # Leave out one at a time, because a browser also sends headers that no page needs.
+    needed = list(extra)
+    for header in extra:
+        fewer = [h for h in headers if h != header and (h not in extra or h in needed)]
+        bare = replayer.get(path, fewer)
+        if bare and bare.status == answer.status and same_page(bare, [answer]):
+            needed.remove(header)
+    return needed
 
 
 def _as_visitor(
@@ -1771,6 +1779,15 @@ def _gets_in(
             continue
         if answer and answer.ok and not same_page(answer, nobody):
             return True
+        # A new account can see as little as a stranger with the public key. Then its token is
+        # still a login if the app refuses one that we changed.
+        if answer and answer.ok and session.authorization:
+            sent = as_someone_else(page, second, session)
+            changed = session.authorization[:-8] + secrets.token_hex(4)
+            sent = [(n, changed if n == "Authorization" else v) for n, v in sent]
+            refused = replayer.get(page.path, sent)
+            if refused and refused.status in (401, 403):
+                return True
     return False
 
 

@@ -6101,6 +6101,9 @@ def test_data_behind_a_public_key_is_only_found_if_it_is_open(plans, open_table)
     assert "You stay logged in after logging out" not in found
     if open_table:
         assert "-H 'apikey: " in found["Anyone can read this without logging in"].curl
+        assert "sec-ch-ua" not in found["Anyone can read this without logging in"].curl
+    else:
+        assert "could not open any of the" in report.other_accounts
 
 
 @pytest.mark.docker
