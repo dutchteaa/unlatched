@@ -502,6 +502,92 @@ def test_a_header_from_before_login_is_harmless_if_the_value_is_the_same():
     assert without_login(exchange, before) == [("X-Api-Version", "2")]
 
 
+# --- A key that is no secret ------------------------------------------------
+
+KEY = "public-key-that-every-visitor-can-read"
+ALICE_TOKEN = ("Authorization", "Bearer alice")
+
+
+def keyed_api(web, *, locked=None):
+    """Refuses whoever has no key, as Supabase does. Someone without the login gets `locked`."""
+
+    def rows(request):
+        if request.headers.get("apikey") != KEY:
+            return 401, {}, "no API key"
+        if locked and request.headers.get("Authorization") != ALICE_TOKEN[1]:
+            return locked
+        return f"<li>{CANARY}</li>"
+
+    web.pages["/rows"] = rows
+
+
+def sent_without_login(web, path):
+    return [h for h in web.headers_for(path) if "authorization" not in h]
+
+
+@pytest.mark.parametrize("where", ["/", "/assets/app.js"])
+def test_a_key_that_every_visitor_can_read_goes_along_without_a_login(web, where):
+    keyed_api(web)
+    web.pages["/"] = "<script src=/assets/app.js></script>"
+    web.pages["/assets/app.js"] = "start()"
+    web.pages[where] = f'<script>const key = "{KEY}"</script>'
+    before = [get("/", started=1), get("/assets/app.js", started=1)]
+    report = check(web, [get("/rows", ("apikey", KEY), ALICE_TOKEN)], before)
+    [result] = report.results
+    assert result.verdict == Verdict.CONFIRMED
+    assert result.needs == (("apikey", KEY),)
+    assert "apikey" in result.reason
+
+
+def test_a_key_that_a_visitor_can_not_read_stays_out(web):
+    keyed_api(web)
+    web.pages["/"] = "welcome"
+    report = check(web, [get("/rows", ("apikey", KEY), ALICE_TOKEN)], [get("/", started=1)])
+    assert verdicts(report) == {"/rows": Verdict.PROTECTED}
+    assert not any("apikey" in h for h in sent_without_login(web, "/rows"))
+
+
+# An empty list, or an error if the page asked for exactly one row.
+@pytest.mark.parametrize("answer", ["[]", (406, {}, '{"message": "no rows"}')])
+def test_rows_that_need_the_login_too_are_protected(web, answer):
+    keyed_api(web, locked=answer)
+    web.pages["/"] = KEY
+    report = check(web, [get("/rows", ("apikey", KEY), ALICE_TOKEN)], [get("/", started=1)])
+    assert verdicts(report) == {"/rows": Verdict.PROTECTED}
+
+
+def test_an_empty_list_without_a_public_key_is_still_something_to_review(web):
+    web.pages["/rows"] = lambda r: "[1]" if "session=s1" in r.headers.get("Cookie", "") else "[]"
+    assert verdicts(check(web, [get("/rows", COOKIE)])) == {"/rows": Verdict.REVIEW}
+
+
+def test_a_short_value_is_no_key(web):
+    # Such as a number. It is on a page by chance, and says who we are.
+    web.pages = {"/": "1 new message", "/rows": private("mine")}
+    report = check(web, [get("/rows", COOKIE, ("X-User-Id", "1"))], [get("/", started=1)])
+    assert verdicts(report) == {"/rows": Verdict.PROTECTED}
+    assert not any("x-user-id" in h for h in web.headers_for("/rows") if "cookie" not in h)
+
+
+def test_the_command_gets_a_key_that_a_visitor_already_sent(web):
+    keyed_api(web)
+    report = check(
+        web,
+        [get("/rows", ("apikey", KEY), ALICE_TOKEN)],
+        [get("/settings", ("apikey", KEY), started=1)],
+    )
+    [result] = report.results
+    assert result.needs == (("apikey", KEY),)
+
+
+def test_the_command_leaves_out_a_header_that_the_page_does_not_need(web):
+    web.pages["/rows"] = f"<li>{CANARY}</li>"
+    version = ("X-Api-Version", "2")
+    report = check(web, [get("/rows", version, ALICE_TOKEN)], [get("/", version, started=1)])
+    [result] = report.results
+    assert (result.verdict, result.needs) == (Verdict.CONFIRMED, ())
+
+
 @pytest.mark.parametrize(
     ("path", "clean"),
     [

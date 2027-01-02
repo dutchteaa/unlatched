@@ -86,6 +86,7 @@ NOT_REPEATED = {
 # These are about the request itself or the page that sent it, and never have a login of their own.
 FROM_THE_BROWSER = {"cache-control", "content-type", "pragma", "priority", "origin", "referer"}
 COPY_THIS = "<copy-from-your-browser>"  # in place of a value that can be a secret
+SHORTEST_KEY = 20  # a shorter value can be on a page by chance
 CREDENTIAL_PARAMETERS = re.compile(
     r"(access|auth|refresh|id|session|api|x)?[_-]?(token|api[_-]?key|apikey|jwt|sig|signature)"
     r"|auth(orization)?|(j|php)?sess(ion)?[_-]?(id)?|sid|password|passwd|passphrase|pass|pwd|pw|secret",
@@ -494,15 +495,46 @@ def private_passwords(logins: Iterable[tuple[str, str]], addresses: Iterable[str
     return {p for _, p in logins if len(p) >= (12 if p.isalpha() else 6) and not is_address(p)}
 
 
-def without_login(exchange: Exchange, before: list[Exchange]) -> list[tuple[str, str]]:
-    """Keep only what can't log anyone in: known headers, and what was sent before login too."""
-    known = {(name.lower(), value) for e in before for name, value in e.request_headers}
+def without_login(
+    exchange: Exchange, before: list[Exchange], public: set[tuple[str, str]] = frozenset()
+) -> list[tuple[str, str]]:
+    """Keep only what can't log anyone in: known headers, and what was sent before login too.
+
+    `public` are the headers of `public_headers`.
+    """
+    known = {(name.lower(), value) for e in before for name, value in e.request_headers} | public
     return [
         (name, value)
         for name, value in exchange.request_headers
         if name.lower() not in NEVER_WITHOUT_LOGIN | NOT_REPEATED
         and (name.lower() in HARMLESS_HEADERS or (name.lower(), value) in known)
     ]
+
+
+def public_headers(replayer: Replayer, recorded: Recorded) -> set[tuple[str, str]]:
+    """Return the headers of an account whose value every visitor can read, such as a public key.
+
+    An app often only sends its key after the login, but a stranger has it too. Without it, we would
+    call open data protected.
+    """
+    # shortcut: the value has to be in a page or a script as it is, and never in `Authorization`.
+    not_a_key = NEVER_WITHOUT_LOGIN | NOT_REPEATED | HARMLESS_HEADERS | FROM_THE_BROWSER
+    wanted = {
+        (name.lower(), value)
+        for phase, exchanges in recorded.items()
+        if phase.account
+        for e in exchanges
+        for name, value in e.request_headers
+        if name.lower() not in not_a_key and len(value) >= SHORTEST_KEY
+    }
+    before = before_login(recorded)
+    found = set()
+    for path, exchange in replayer.limit.each({e.path: e for e in _opened(before)}.items()):
+        if not wanted - found:
+            break
+        if answer := replayer.get(path, without_login(exchange, before)):
+            found |= {(n, v) for n, v in wanted if answer.ok and v in answer.text}
+    return found
 
 
 def unknown_headers(exchange: Exchange, sent: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -705,6 +737,7 @@ def check_logged_out(
         opened = None
 
     with replayer.limit.keep_results():
+        keys = public_headers(replayer, recorded)
         pages = _KnownPages(replayer, before)
         report.for_visitors, report.login_pages = pages.for_visitors, pages.login_pages
         for phase, exchanges in recorded.items():
@@ -721,7 +754,7 @@ def check_logged_out(
                 known_secrets = session.secrets | {*passwords, setup_code} - {""}
                 clean = partial(without_credentials, secrets=known_secrets, tokens=session.tokens)
                 path = clean(exchange.path)
-                headers = without_login(exchange, before)
+                headers = without_login(exchange, before, keys)
                 anonymous = known = None
                 echoes, behind, unknown, needed = [], None, [], []
                 if control and control.status < 400:
@@ -781,6 +814,16 @@ def check_logged_out(
                     and pages.show_this_now(anonymous, known, headers)
                 ):
                     result = Classified(Verdict.PROTECTED)
+                with_key = any((name.lower(), value) in keys for name, value in headers)
+                if result.verdict == Verdict.REVIEW and with_key and _gave_no_rows(anonymous):
+                    result = Classified(Verdict.PROTECTED)
+                sent = []
+                if result.verdict == Verdict.CONFIRMED:
+                    sent = _needed_for_command(replayer, path, headers, anonymous, needed)
+                if sent:
+                    names = " and ".join(name for name, _ in sent)
+                    reason = f"{result.reason}, with the header {names} that every visitor gets"
+                    result = replace(result, reason=reason)
                 if needed and result.verdict == Verdict.REVIEW:
                     result = Classified(Verdict.SKIPPED, ONLY_A_PART)
                 elif needed and result.verdict == Verdict.CONFIRMED:
@@ -797,7 +840,7 @@ def check_logged_out(
                     if not (again := replayer.get(exchange.path, fewer)) or not again.ok:
                         result = Classified(Verdict.SKIPPED, SAME_ADDRESS)
                 reason = ("after a redirect, " if behind else "") + result.reason
-                needs = tuple(needed) if result.verdict == Verdict.CONFIRMED else ()
+                needs = (*sent, *needed) if result.verdict == Verdict.CONFIRMED else ()
                 found = Result(path, result.verdict, reason, phase.account, bool(behind), needs)
                 if anonymous:
                     read = not (anonymous.unreadable or anonymous.cut)
@@ -838,6 +881,26 @@ def check_logged_out(
                     samples = [control, again]
                     report.private.append(Private(path, exchange, session, samples, headers))
     return report
+
+
+def _gave_no_rows(answer: Answer) -> bool:
+    """Tell if this is how a database says no to someone who has its public key.
+
+    One that the page talks to itself gives an empty list, or a 406 if the page asked for one row.
+    """
+    return answer.status == 406 or (answer.ok and answer.body.strip() == b"[]")
+
+
+def _needed_for_command(
+    replayer: Replayer, path: str, headers: list, answer: Answer, place: list
+) -> list[tuple[str, str]]:
+    """Return what our command has to send too, such as a public key. `place` is added anyway."""
+    extra = [h for h in headers if h[0].lower() not in HARMLESS_HEADERS and h not in place]
+    if not extra:
+        return []
+    bare = replayer.get(path, [h for h in headers if h not in extra])
+    same = bare and bare.status == answer.status and same_page(bare, [answer])
+    return [] if same else extra
 
 
 def _as_visitor(

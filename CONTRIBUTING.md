@@ -48,6 +48,7 @@ The last command tests an app with mistakes on purpose. It should find ten.
 | [tests/apps/homemade](tests/apps/homemade) | A tiny app built from a Dockerfile, with no `image:` line |
 | [tests/apps/crowded](tests/apps/crowded) | An app that has all its pages on one address. In `open.yml`, it has a few mistakes |
 | [tests/apps/parts](tests/apps/parts) | An app without mistakes, made of web components. Its setup starts with only a button |
+| [tests/apps/keyed](tests/apps/keyed) | A page that talks to its database with a public key. It has one mistake: the rows are open to anyone with that key. In `locked.yml`, they are not |
 | [tests/apps/picky](tests/apps/picky) | An app that nobody can get into and that repeats settings and input, to test `unlatched-help.md` |
 | [docs/plans](docs/plans) | Plans for what may come next |
 | [site](site) | The website and the docs |
